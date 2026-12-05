@@ -3142,6 +3142,14 @@ class EXPORT_OT_vtmb_mdl_scratch(bpy.types.Operator, ExportHelper):
             _pair(box, "eye position", "%.1f %.1f %.1f, the armature's" % eye if eye
                   else "0 0 0, the model's origin", icon="NONE" if eye else "INFO")
 
+        kept = _remembered(context)
+        if kept:
+            box = _section(lay, "vtmb_s_asked", "Questions", icon="QUESTION")
+            if box is not None:
+                box.label(text="Remembered: " + ", ".join(
+                    "%s = %s" % kv for kv in sorted(kept.items())))
+                box.prop(self, "forget_answers")
+
         box = _section(lay, "vtmb_s_drops", "Not written", icon="LOCKED")
         if box is not None:
             seqs = _scratch_sequences(obj, actions)
