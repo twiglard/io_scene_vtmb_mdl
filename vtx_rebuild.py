@@ -261,7 +261,8 @@ def _repartition(mesh, src_mesh, new, verts, v, lod, fixed_function, force_no_fl
     return out
 
 
-def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None):
+def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None,
+           meshes_to_redeal=None):
     """One .vtx re-emitted with new triangles for the cells named and the rest untouched.
 
     `mdl` is the model as it will be written, since a changed mesh's bone bindings come out
@@ -276,7 +277,10 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
     a flex record of which names a vertex that a donor group without SG_IS_FLEXED draws, in
     a LOD with a flagged group, since the engine morphs only those (`st["redealt_unflexed"]`),
     and one whose flexed hardware-skinned group has a triangle the written model binds to
-    more than one bone, which such a strip cannot draw (`st["redealt_multibone"]`).
+    more than one bone, which such a strip cannot draw (`st["redealt_multibone"]`), and
+    every mesh `meshes_to_redeal` names, {(bodypart, model, mesh)} by the donor's numbering,
+    whose vertices the written model weights to other bones
+    (`st["redealt_changed_binding"]`).
 
     `lod0_only` is for an export that cuts the file to one LOD next, which a renumbering rebuild
     forces: there the lower LODs name vertices by the donor's numbering, so they are left
@@ -299,7 +303,8 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
     if fixed_function is None:
         fixed_function = os.path.basename(vtx_path).endswith(".dx7_2bone.vtx")
     st = dict(groups=0, revised=0, tris_out=0, verts_out=0, strips=0, boned=0,
-              redealt_unflexed=0, redealt_multibone=0)
+              redealt_unflexed=0, redealt_multibone=0,
+              redealt_changed_binding=0)
     ri = 0
     for i, bp in enumerate(v.bodyparts):
         for j, model in enumerate(bp.models):
@@ -345,6 +350,9 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
                                                             v.maxbones_vert):
                         new = flat
                         st["redealt_multibone"] += 1
+                    if new is None and (i, j, k) in (meshes_to_redeal or ()):
+                        new = flat
+                        st["redealt_changed_binding"] += 1
                     if new is None:
                         cells = [(g, ids, tris) for g, ids, tris in donor if g.numverts]
                     else:

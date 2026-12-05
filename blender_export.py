@@ -1252,9 +1252,30 @@ def _skinning(weights, bones):
     return sorted((x, bone) for x, bone in zip(q, bones) if x)
 
 
+def _weighted_slots(weights, bones):
+    """((slot, bone), ...) for each slot a record weights. A donor `.vtx` record pairs its
+    bone slot i with weight i of the `.mdl` vertex (BUGS 197)."""
+    q = mesh_mod.u8_weights(weights)
+    q.append(255 - sum(q))
+    return tuple((s, bone) for s, (x, bone) in enumerate(zip(q, bones)) if x)
+
+
+def meshes_with_changed_bindings(model, donor, written):
+    """The model's mesh indices holding a vertex weighted to other bones, or in other slots,
+    than the donor's `.vtx` binds it by."""
+    out = set()
+    for k, e in enumerate(model.meshes):
+        for i in range(e.vertexoffset, e.vertexoffset + e.numvertices):
+            if (_weighted_slots(written[i].weights, written[i].bones)
+                    != _weighted_slots(donor[i].weights, donor[i].bones)):
+                out.add(k)
+                break
+    return out
+
+
 def _one_skin(v, groups, bone_index, stash):
     """(weights, bones, count, whether a binding was lost) for one vertex, keeping the
-    file's slot order where it still describes the same skinning -- the order is not
+    file's slot order where the vertex keeps the file's bones -- the order is not
     derivable, so losing it would move bytes on a rewrite that changed nothing.
 
     A vertex the file binds to nothing keeps its stash outright. 5716 shipped vertices
@@ -1281,6 +1302,12 @@ def _one_skin(v, groups, bone_index, stash):
         sb = [int(x) for x in sb]
         if (not n and not sn) or _skinning(sw, sb) == _skinning(w, b):
             return list(sw), sb, sn, False
+        weighted = [s for s, _bone in _weighted_slots(sw, sb)]
+        if n and len(set(b[:n])) == n and sorted(sb[s] for s in weighted) == sorted(b[:n]):
+            # The same bones at new weights stay in the file's slots, so the donor's .vtx
+            # still draws the vertex right.
+            weight_of = dict(zip(b[:n], w[:n]))
+            return [weight_of[sb[s]] if s in weighted else 0.0 for s in range(4)], sb, sn, False
     if not n:
         return [1.0, 0.0, 0.0, 0.0], [0, 0, 0, 0], 1, True
     return w, b, n, False
@@ -6360,9 +6387,11 @@ def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, con
                  "geometry": geometry_moved}, **extra)
 
 
-def revise_vtx(source, dest, data, revised, flavours=("dx80",), drop=None):
-    """Rewrite the .vtx for a model whose geometry moved, or whose flex records name a
-    vertex the donor draws unmorphed (`unflexed_records`), and return what each cost.
+def revise_vtx(source, dest, data, revised, flavours=("dx80",), drop=None,
+               meshes_to_redeal=None):
+    """Rewrite the .vtx for a model whose geometry moved, whose flex records name a vertex
+    the donor draws unmorphed (`unflexed_records`), or whose meshes `meshes_to_redeal` names,
+    and return what each cost.
 
     The donor's own file supplies every strip group the edit did not touch, so a change to
     one mesh leaves the others byte for byte as the compiler emitted them. Each flavour is
@@ -6381,7 +6410,8 @@ def revise_vtx(source, dest, data, revised, flavours=("dx80",), drop=None):
         src = donor_vtx(source, flavour)
         if not os.path.exists(src):
             continue
-        blob, st = vtxr_mod.revise(written, src, revised, lod0_only=True, drop=drop)
+        blob, st = vtxr_mod.revise(written, src, revised, lod0_only=True, drop=drop,
+                                   meshes_to_redeal=meshes_to_redeal)
         path = vtx_path(dest, flavour)
         with open(path, "wb") as f:
             f.write(blob)
@@ -6841,7 +6871,7 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "flex_carried": [], "flex_gone": [], "flex_unkeyed": [],
             "stray_groups": [], "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": []}
-    revised = {}
+    revised, meshes_to_redeal = {}, set()
     placed = placed or {}
     scene_objs = mesh_objects(m, source)
     place_of = {k: placed[o.name] for k, o in scene_objs.items() if o.name in placed}
@@ -6896,6 +6926,9 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["rebased"].append((scene_objs[(bi, mi)].name, mo.filetype))
             place = None
         rec.extra["verts"], n = mesh_mod.pack_model(mo, verts, mesh_fields, was_vb)
+        if "weights" in mesh_fields and mo.filetype not in mdl_mod.QUANT_MAX:
+            meshes_to_redeal |= set(
+                (bi, mi, k) for k in meshes_with_changed_bindings(mo, m.vertices(mo), verts))
         # _must_rebuild sends every changed triangle set to the rebuild, so on this
         # path the donor's triangles are still the written vertices' own.
         tri = donor_faces.get((bi, mi))
@@ -7052,9 +7085,10 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     elif foreign:
         touched = []
     else:
-        touched = (revise_vtx(source, dest, data, revised, own, drops)
+        touched = (revise_vtx(source, dest, data, revised, own, drops, meshes_to_redeal)
                    if (revised or removed or added_bones or cloth_removed or drops
-                       or unflexed_records(source, data, own, drops)) else [])
+                       or meshes_to_redeal or unflexed_records(source, data, own, drops))
+                   else [])
     remade = []
     if dx7 and mismatched_dx7 == "remake":
         at = next((x["path"] for x in touched if x["flavour"] == "dx80"), donor_vtx(source))
@@ -7105,8 +7139,8 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             # `drops` with the rest: a model or eye mesh written with no mesh moves every
             # flavour's tree, so a .vtx this pass did not rewrite no longer matches.
             "stale": (stale_flavours(dest, [x["flavour"] for x in touched + remade])
-                      if (revised or removed or added_bones or cloth_removed or drops)
-                      else []),
+                      if (revised or removed or added_bones or cloth_removed or drops
+                          or meshes_to_redeal) else []),
             "cloth": cloth, "cloth_edits": cloth_was, "cloth_removed": cloth_removed,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "phy": phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,
