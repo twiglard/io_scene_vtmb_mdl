@@ -654,7 +654,8 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0):
     me.calc_loop_triangles()
     blocks = list(keys.key_blocks)
     base = [tuple(v.co) for v in blocks[0].data]
-    base_n = export_mod._vertex_normals(me, base)
+    weld = export_mod._seam_weld_map(me, base)
+    base_n = export_mod._vertex_normals(me, base, weld)
     names = list(obj.get("vtmb_flex_names") or [])
     descs = obj.get("vtmb_flex_descs")
     targets = obj.get("vtmb_flex_targets") or []
@@ -663,7 +664,8 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0):
         co = [tuple(v.co) for v in kb.data]
         moved = export_mod.moved_vertices(co, base)
         per_mesh = {}
-        for vi, delta, ndelta in export_mod.key_deltas(me, co, base, base_n, moved, scale):
+        for vi, delta, ndelta in export_mod.key_deltas(me, co, base, base_n, moved, scale,
+                                                       weld):
             for k, j in copies.get(vi, ()):
                 per_mesh.setdefault(k, []).append((j, delta, ndelta))
         if not per_mesh:

@@ -1730,8 +1730,37 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     return faces, unskinned, kept, edits
 
 
-def _vertex_normals(me, coords):
-    """Per-vertex normals off `coords`, area-weighted over the mesh's own triangles.
+# Hard edges in the 195 flexed models start at 5 degrees between the copies' normals.
+SEAM_MAX_NORMAL_DEGREES = 1.0
+
+
+def _seam_weld_map(me, coords):
+    """For each vertex, the first vertex at its exact position in `coords` whose written normal
+    lies within SEAM_MAX_NORMAL_DEGREES of its own, or else itself (BUGS 189)."""
+    cos_max = math.cos(math.radians(SEAM_MAX_NORMAL_DEGREES))
+    count = len(me.vertices)
+    normals = _one_normal(me, count, _stashed(me, NORMAL_ATTR, count, width=3,
+                                              field="vector"))[0]
+    out = list(range(count))
+    roots = {}
+    for vi in range(count):
+        n = normals[vi]
+        length = math.sqrt(sum(c * c for c in n)) if n else 0.0
+        if not length:
+            continue
+        here = roots.setdefault(tuple(coords[vi]), [])
+        for wi, m, m_length in here:
+            if sum(a * b for a, b in zip(n, m)) >= cos_max * length * m_length:
+                out[vi] = wi
+                break
+        else:
+            here.append((vi, n, length))
+    return out
+
+
+def _vertex_normals(me, coords, weld_map=None):
+    """Per-vertex normals off `coords`, area-weighted over the mesh's own triangles. Every
+    vertex `weld_map` sends to one vertex gets the normal of their summed triangles.
 
     The file's own normals are not the base here: what a flex record adds is the CHANGE
     a morph makes, so both sides have to be computed the same way for the difference to
@@ -1751,6 +1780,12 @@ def _vertex_normals(me, coords):
             acc[i][0] += n[0]
             acc[i][1] += n[1]
             acc[i][2] += n[2]
+    if weld_map is not None:
+        for vi, wi in enumerate(weld_map):
+            if wi != vi:
+                for c in range(3):
+                    acc[wi][c] += acc[vi][c]
+        acc = [acc[wi] for wi in weld_map]
     out = []
     for n in acc:
         L = (n[0] ** 2 + n[1] ** 2 + n[2] ** 2) ** 0.5
@@ -1787,9 +1822,9 @@ def moved_vertices(co, base):
             if max(abs(co[i][c] - base[i][c]) for c in range(3)) > 1e-6]
 
 
-def key_deltas(me, co, base, base_n, moved, scale=1.0):
+def key_deltas(me, co, base, base_n, moved, scale=1.0, weld_map=None):
     """[(Blender vertex, position delta, normal delta)] in file units, over every vertex
-    once `moved` is not empty.
+    once `moved` is not empty. `weld_map` is the one `base_n` was computed with.
 
     A vertex that stays put still turns when a face around it moves, and studiomdl writes
     it with a zero position delta; looking at `moved` alone dropped that ring (BUGS 187).
@@ -1797,7 +1832,7 @@ def key_deltas(me, co, base, base_n, moved, scale=1.0):
     """
     if not moved:
         return []
-    morph_n = _vertex_normals(me, co)
+    morph_n = _vertex_normals(me, co, weld_map)
     moved = set(moved)
     out = []
     for vi in range(len(co)):
@@ -1856,7 +1891,8 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0):
 
     blocks = list(keys.key_blocks)
     base = [tuple(v.co) for v in blocks[0].data]
-    base_n = _vertex_normals(me, base)
+    weld = _seam_weld_map(me, base)
+    base_n = _vertex_normals(me, base, weld)
     targets = obj.get("vtmb_flex_targets") or []
     names = list(obj.get("vtmb_flex_names") or [])
     descs = obj.get("vtmb_flex_descs")
@@ -1897,7 +1933,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0):
         if not moved:
             continue
         per_mesh = {}
-        for vi, delta, ndelta in key_deltas(me, co, base, base_n, moved, scale):
+        for vi, delta, ndelta in key_deltas(me, co, base, base_n, moved, scale, weld):
             at = local.get(vi)
             if at is None:
                 skipped += 1
