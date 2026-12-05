@@ -1780,9 +1780,13 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         if mr.extra.get("cloth"):
             carries.append("a cloth binding, which is one entry per vertex per row")
         if carries:
-            raise build_mod.Refused(
+            ask("vertex_numbering_not_recovered", obj.name,
                 "%s: the file's own vertex numbering could not be recovered -- %s -- and "
-                "this model carries %s" % (obj.name, why, " and ".join(carries)))
+                "this model carries %s" % (obj.name, why, " and ".join(carries)),
+                [("keep", "Keep the file's mesh",
+                  "%s's model is written as the file has it, and the rest as the scene has it"
+                  % obj.name)])
+            return None
     if len(runs) != len(mr.kids):
         ask("mesh_count_changed", obj.name,
             "%d meshes in the scene against %d in bodypart %d model %d; the file's mesh "
@@ -5941,8 +5945,9 @@ def read_hulls(arm_obj, m, data, scale, names):
 
     `names` is {armature bone name: file bone name} over the bones being written. A hull
     on a bone the armature lost is left to `drop_solids`. Raises `SceneRefused` on a
-    dent, a part that makes no convex piece, two objects claiming one solid, or two
-    solids on one bone, before anything is written.
+    part that makes no convex piece, two objects claiming one solid, or two solids on one
+    bone, before anything is written. A dent asks, and {} is the user keeping the donor's
+    `.phy`.
 
     {"surfaces": {ordinal: rebuilt Surface}, "values": {ordinal: {key: text}}, "joints":
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
@@ -6047,13 +6052,16 @@ def read_hulls(arm_obj, m, data, scale, names):
         if surf is not None:
             out["add"].append((fb, surf, o))
     if dents:
-        raise SceneRefused(
+        ask("hull_part_concave", None,
             "every loose part of a collision hull is written as its convex hull, and %s. "
             "Move those vertices back out, or cut the part into convex pieces, each a loose "
             "part of the same object. Nothing was written"
             % "; ".join("%s (solid %r) loose part %d is concave at %d %s"
                         % (o, label, n, c, "vertex" if c == 1 else "vertices")
-                        for o, label, n, c in dents))
+                        for o, label, n, c in dents),
+            [("keep", "Keep the file's .phy",
+              "The .phy is written as the file has it, and no hull edit is")])
+        return {}
     return out
 
 
@@ -6334,8 +6342,8 @@ def scene_hulls(arm_obj, m, source, content, scale):
     """`read_hulls` over the donor's `.phy`, or None when the armature has no hull object
     or the donor no `.phy`, which `hulls_phy` then makes from the hull objects. Raises
     `SceneRefused` on an import that did not give every solid its object, so no hull can be
-    matched to its solid, or when the import made the hulls and every one is gone, which
-    would leave a `.phy` of no solid. {} where the user kept the donor's `.phy`."""
+    matched to its solid. {} where the user kept the donor's `.phy`, which is also the only
+    answer when the import made the hulls and every one is gone."""
     objs = hull_objects(arm_obj)
     try:
         _where, data = donor_phy(source, content)
@@ -6344,10 +6352,14 @@ def scene_hulls(arm_obj, m, source, content, scale):
     if data is None:
         return None
     if not objs and arm_obj.get("vtmb_phy_solids"):
-        raise SceneRefused(
+        ask("all_hull_objects_deleted", None,
             "every collision hull object the import made is gone, and a .phy of no solid "
             "is not something this export writes: undo the deletion, or keep one hull. "
-            "Nothing was written")
+            "Nothing was written",
+            [("keep", "Keep the file's .phy",
+              "The .phy is written as the file has it, and the deletion of the hull "
+              "objects is not")])
+        return {}
     if not objs:
         return None
     if not arm_obj.get("vtmb_phy_solids"):
@@ -6977,8 +6989,14 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if drop not in names:
             raise SceneRefused("%s has no animation %r to remove"
                                % (os.path.basename(source), drop))
-        seqs, _left = build_mod.remove_animation(d, names.index(drop))
-        dropped = {"anim": drop, "seqs": seqs}
+        stop = build_mod.animation_removal_stop(d, names.index(drop))
+        if stop is not None:
+            ask("removed_animation_in_blend", drop, stop,
+                [("keep", "Keep the animation",
+                  "%r stays in the file, and the rest is written as the scene has it" % drop)])
+        else:
+            seqs, _left = build_mod.remove_animation(d, names.index(drop))
+            dropped = {"anim": drop, "seqs": seqs}
 
     # Last, so `drop` resolves against the name the file still carried and every blend cell
     # has already been written as an index. A renamed animation the same export dropped is

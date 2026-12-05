@@ -706,9 +706,9 @@ def _drop_items(self, context):
     for i, (n, nf) in enumerate(_base_anims(_base_path(self, context))):
         items.append((n, "[%d] %s" % (i, n),
                       "Remove %s, %d frames long, and every sequence left with nothing "
-                      "to play. A sequence that blends it alongside others is refused "
-                      "instead, since one corner of a blend grid cannot be left empty"
-                      % (n, nf)))
+                      "to play. Where a sequence blends it alongside others the export asks "
+                      "whether to keep it, since one corner of a blend grid cannot be left "
+                      "empty" % (n, nf)))
     _DROP_ITEMS = items
     return _DROP_ITEMS
 
@@ -1186,8 +1186,8 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
         description="One animation to remove from the file, taken after everything "
                     "else so the slots above still mean what they said. The sequences "
                     "it leaves with nothing to play go with it -- the engine reaches an "
-                    "animation only through a sequence -- and a sequence that blends it "
-                    "alongside others is refused rather than left with a hole. The action "
+                    "animation only through a sequence -- and where a sequence blends it "
+                    "alongside others the export asks whether to keep it. The action "
                     "stays in the blend; delete that too if you do not want it appended "
                     "back")
     write_vmt: bpy.props.BoolProperty(

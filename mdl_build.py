@@ -3529,6 +3529,19 @@ def encode_events(events, where=""):
     return out
 
 
+def animation_removal_stop(d, i):
+    """The text naming the first sequence that blends animation `i` beside others, which
+    `remove_animation(d, i)` cannot leave with a hole, or None."""
+    for r in d.seqs:
+        cites = _seq_anims(r.raw)
+        others = sorted(set(cites) - {i})
+        if i in cites and others:
+            return ("sequence %r blends animation %r with %d other%s, so removing it would "
+                    "leave a hole in the blend grid"
+                    % (r.name, d.anims[i].name, len(others), "" if len(others) == 1 else "s"))
+    return None
+
+
 def remove_animation(d, i):
     """Drop animation `i` and every sequence left with nothing to play.
 
@@ -3543,18 +3556,10 @@ def remove_animation(d, i):
     """
     if not 0 <= i < len(d.anims):
         raise Refused("no animation %d to remove: the file has %d" % (i, len(d.anims)))
-    name = d.anims[i].name
-    doomed = []
-    for k, r in enumerate(d.seqs):
-        cites = _seq_anims(r.raw)
-        if i not in cites:
-            continue
-        others = sorted(set(cites) - {i})
-        if others:
-            raise Refused("sequence %r blends animation %r with %d other%s, so removing it "
-                          "would leave a hole in the blend grid"
-                          % (r.name, name, len(others), "" if len(others) == 1 else "s"))
-        doomed.append(k)
+    stop = animation_removal_stop(d, i)
+    if stop is not None:
+        raise Refused(stop)
+    doomed = [k for k, r in enumerate(d.seqs) if i in _seq_anims(r.raw)]
     gone = set(doomed)
 
     for k in reversed(doomed):
