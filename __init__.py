@@ -3336,11 +3336,6 @@ class EXPORT_OT_vtmb_mdl_scratch(bpy.types.Operator, ExportHelper):
         return {"FINISHED"}
 
 
-CLASSES = ([VTMB_AddonPreferences, IMPORT_OT_vtmb_mdl, EXPORT_OT_vtmb_mdl,
-            EXPORT_OT_vtmb_mdl_scratch, VTMB_OT_mismatched_vtx, VTMB_OT_chained_actions,
-            VTMB_OT_export_question]
-           + list(blender_templates.CLASSES) + list(blender_panel.CLASSES))
-
 if hasattr(bpy.types, "FileHandler"):
     class IO_FH_vtmb_mdl(bpy.types.FileHandler):
         bl_idname = "IO_FH_vtmb_mdl"
@@ -3352,7 +3347,16 @@ if hasattr(bpy.types, "FileHandler"):
         def poll_drop(cls, context):
             return context.area and context.area.type == "VIEW_3D"
 
-    CLASSES.append(IO_FH_vtmb_mdl)
+
+def _classes_to_register():
+    return ([VTMB_AddonPreferences, IMPORT_OT_vtmb_mdl, EXPORT_OT_vtmb_mdl,
+             EXPORT_OT_vtmb_mdl_scratch, VTMB_OT_mismatched_vtx, VTMB_OT_chained_actions,
+             VTMB_OT_export_question]
+            + list(blender_templates.CLASSES) + list(blender_panel.CLASSES)
+            + ([IO_FH_vtmb_mdl] if hasattr(bpy.types, "FileHandler") else []))
+
+
+CLASSES = _classes_to_register()
 
 
 def _menu(self, context):
@@ -3399,6 +3403,9 @@ def register():
     # Tolerate a half-registered state left by an edit-and-re-enable cycle: a stale
     # class of the same bl_idname otherwise makes register_class raise.
     unregister()
+    # CLASSES still names the classes blender_panel and blender_templates had before the reload.
+    global CLASSES
+    CLASSES = _classes_to_register()
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     blender_panel.register_props()
