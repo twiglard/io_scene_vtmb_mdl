@@ -2323,8 +2323,9 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
         for inc, acts in sorted(groups.items()):
             dest = _include_dest(inc, source, content)
             try:
-                blob = content.find(inc.split("!", 1)[1])[1] if "!" in inc else None
-                m = mdl_mod.Mdl(inc, blob)
+                # A loose copy an earlier export wrote shadows the pack, as it does in the engine.
+                path, blob = content.find(inc.split("!", 1)[1]) if "!" in inc else (inc, None)
+                m = mdl_mod.Mdl(path or inc, blob)
             except (OSError, ValueError, TypeError) as exc:
                 out.append((inc, [], "unreadable: %s" % exc))
                 continue
