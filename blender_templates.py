@@ -5,6 +5,7 @@ bones and the `vtmb_*` properties the scratch exporter reads back.
 """
 
 import os
+import struct
 
 import bpy
 from bpy_extras.io_utils import ImportHelper
@@ -373,6 +374,10 @@ class OBJECT_OT_vtmb_merge_skeleton(bpy.types.Operator, ImportHelper):
         arm = _armature_of(context)
         try:
             m = mdl_mod.Mdl(self.filepath)
+        except (OSError, ValueError, struct.error) as exc:
+            self.report({"ERROR"}, "cannot read %s: %s" % (self.filepath, exc))
+            return {"CANCELLED"}
+        try:
             r = merge_skeleton(context, arm, m)
         except tpl_mod.Refused as exc:
             self.report({"ERROR"}, "refused: %s" % exc)
