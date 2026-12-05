@@ -5385,6 +5385,27 @@ def unmeshed_text(source):
             % os.path.basename(source))
 
 
+def missing_vtx_text(source):
+    return ("%s: no .dx80.vtx of it was found beside it, on a content root or in a pack, and "
+            "the game draws no geometry for a model without one. Nothing was written. Pass "
+            "missing_vtx=\"keep\" to write the .mdl with no .vtx, or missing_vtx=\"rewrite\" to "
+            "write one from the scene's meshes" % os.path.basename(source))
+
+
+REWRITE_VTX_CHOICE = ("rewrite", "Write a new .vtx from the scene's meshes",
+                      "Every model is rebuilt from the scene, and a model the scene has no "
+                      "mesh of is written with no mesh")
+ANIMATIONS_ONLY_CHOICE = ("animations_only", "Export the animations only",
+                          "Only the armature's bones and the animations are written. The .vtx "
+                          "is copied as it is, so the game still draws no geometry for this "
+                          "model")
+REMAKE_DX7_CHOICE = ("remake", "Remake the .dx7_2bone.vtx (recommended)",
+                     "Written from nothing off the triangles of the .dx80.vtx")
+KEEP_DX7_CHOICE = ("keep", "Keep it as it is",
+                   "Under -dxlevel 70 the game draws no geometry for this model")
+NO_VTX_CHOICE = ("keep", "Export without a .vtx", "The game draws no geometry for this model")
+
+
 def scratch_vtx(dest, data, revised, flavours, drop, replaced):
     """Every flavour written from nothing off the model as written, in place of a `.vtx`
     that was another model's. `revised` is keyed by the donor's mesh numbering, which
@@ -6399,7 +6420,8 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     for a `.phy` that is not beside it.
 
     `mismatched_vtx` says what the export does when the `.dx80.vtx` beside the source has
-    another checksum than the .mdl's: "stop" refuses before anything is written. "rewrite"
+    another checksum than the .mdl's: "stop" takes the answer `ask` finds for
+    "mismatched_vtx", and with none refuses before anything is written. "rewrite"
     rebuilds every model from the scene and writes every flavour that sat beside the source
     from nothing, a model with no scene mesh written with no mesh; it refuses when no model
     has one. "animations_only" writes the armature's bones and the animations and nothing
@@ -6408,28 +6430,36 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     `missing_vtx` says what it does when no `.dx80.vtx` of the source is found beside it, on
     a content root or in a pack: "keep" writes the .mdl with no .vtx and reports it, "rewrite"
-    rebuilds every model as "rewrite" above does.
+    rebuilds every model as "rewrite" above does, and "ask" takes the answer for "missing_vtx"
+    as "stop" does.
 
     `mismatched_dx7` does the same for a `.dx7_2bone.vtx` with another checksum beside a
-    `.dx80.vtx` that is the model's own: "stop", "remake" from the `.dx80.vtx` written, or
-    "keep" it as it is.
+    `.dx80.vtx` that is the model's own: "stop", asking under "mismatched_dx7", "remake" from
+    the `.dx80.vtx` written, or "keep" it as it is.
     """
     if mismatched_vtx not in ("stop", "rewrite", "animations_only"):
         raise ValueError("mismatched_vtx=%r" % (mismatched_vtx,))
     if mismatched_dx7 not in ("stop", "remake", "keep"):
         raise ValueError("mismatched_dx7=%r" % (mismatched_dx7,))
-    if missing_vtx not in ("keep", "rewrite"):
+    if missing_vtx not in ("keep", "rewrite", "ask"):
         raise ValueError("missing_vtx=%r" % (missing_vtx,))
     m = mdl_mod.Mdl(source)
     find_donor_vtx(source, content)
     mismatched = mismatched_vtx_files(source)
     foreign = mismatched if any(f == "dx80" for f, *_r in mismatched) else []
     dx7 = [] if foreign else [r for r in mismatched if r[0] == "dx7_2bone"]
-    if foreign and mismatched_vtx == "stop":
-        raise SceneRefused(mismatched_vtx_text(foreign, source))
-    if dx7 and mismatched_dx7 == "stop":
-        raise SceneRefused(mismatched_dx7_text(dx7, source))
     missing = not os.path.exists(donor_vtx(source))
+    if foreign and mismatched_vtx == "stop":
+        mismatched_vtx = ask(
+            "mismatched_vtx", None, mismatched_vtx_text(foreign, source),
+            ([REWRITE_VTX_CHOICE] if meshed_models(m, source) else []) + [ANIMATIONS_ONLY_CHOICE])
+    if dx7 and mismatched_dx7 == "stop":
+        mismatched_dx7 = ask("mismatched_dx7", None, mismatched_dx7_text(dx7, source),
+                             ([] if missing else [REMAKE_DX7_CHOICE]) + [KEEP_DX7_CHOICE])
+    if missing and missing_vtx == "ask":
+        missing_vtx = ask(
+            "missing_vtx", None, missing_vtx_text(source),
+            ([REWRITE_VTX_CHOICE] if meshed_models(m, source) else []) + [NO_VTX_CHOICE])
     rewrite = ((bool(foreign) and mismatched_vtx == "rewrite")
                or (missing and missing_vtx == "rewrite"))
     anim_only = bool(foreign) and mismatched_vtx == "animations_only"

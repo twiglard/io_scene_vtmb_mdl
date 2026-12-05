@@ -843,7 +843,9 @@ class VTMB_OT_export_question(bpy.types.Operator):
         pend = _pending.pop(self.token, None)
         if pend is None or self.choice == "NONE":
             return {"CANCELLED"}
-        if self.remember:
+        if self.remember and pend["site"] in _ASKED:
+            context.scene[_ASKED[pend["site"]]] = self.choice.upper()
+        elif self.remember:
             kept = _remembered(context)
             kept[pend["site"]] = self.choice
             context.scene[_ANSWERS_KEY] = json.dumps(kept, sort_keys=True)
@@ -1018,6 +1020,24 @@ def _asked_default(prop):
     return "STOP" if prop.startswith("mismatched") else "ASK"
 
 
+def _chained_actions_text(chained, base):
+    files = sorted({os.path.basename(a["vtmb_source"].split("!")[-1]) for a in chained})
+    return ("%d action%s came from %s, which %s includes: %s.\n"
+            "Written into %s, they would replace %s animations of the same index."
+            % (len(chained), "" if len(chained) == 1 else "s", " and ".join(files),
+               os.path.basename(base),
+               ", ".join(a.name for a in chained[:3])
+               + ("" if len(chained) <= 3 else " and %d more" % (len(chained) - 3)),
+               "them" if len(files) > 1 else "it",
+               "their" if len(files) > 1 else "its"))
+
+
+CHAINED_ACTIONS_CHOICES = (
+    ("skip", "Skip them (recommended)", "Only this model's own actions are written"),
+    ("write", "Write each into its included model",
+     "Animations only, poses matched by bone name, the included model's animation names kept"))
+
+
 class VTMB_OT_chained_actions(bpy.types.Operator):
     """Ask whether the export writes actions of included models into those models"""
     bl_idname = "vtmb.chained_actions"
@@ -1026,10 +1046,7 @@ class VTMB_OT_chained_actions(bpy.types.Operator):
 
     choice: bpy.props.EnumProperty(
         name="Choice", options={"SKIP_SAVE"},
-        items=(("SKIP", "Skip them (recommended)", "Only this model's own actions are written"),
-               ("WRITE", "Write each into its included model",
-                "Animations only, poses matched by bone name, the included model's animation "
-                "names kept")))
+        items=tuple((v.upper(), label, d) for v, label, d in CHAINED_ACTIONS_CHOICES))
     remember: bpy.props.BoolProperty(
         name="Remember", options={"SKIP_SAVE"},
         description="Save this answer in the .blend. The export dialog's Questions section "
@@ -1459,17 +1476,8 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
         chained = (blender_export.skipped_actions(_export_armature(context), base)
                    if base and self.chained_actions == "ASK" else [])
         if chained:
-            files = sorted({os.path.basename(a["vtmb_source"].split("!")[-1]) for a in chained})
-            bpy.ops.vtmb.chained_actions(
-                "INVOKE_DEFAULT",
-                lines="%d action%s came from %s, which %s includes: %s.\n"
-                      "Written into %s, they would replace %s animations of the same index."
-                      % (len(chained), "" if len(chained) == 1 else "s", " and ".join(files),
-                         os.path.basename(base),
-                         ", ".join(a.name for a in chained[:3])
-                         + ("" if len(chained) <= 3 else " and %d more" % (len(chained) - 3)),
-                         "them" if len(files) > 1 else "it",
-                         "their" if len(files) > 1 else "its"))
+            bpy.ops.vtmb.chained_actions("INVOKE_DEFAULT",
+                                         lines=_chained_actions_text(chained, base))
             return {"CANCELLED"}
         self.reading = ("%s (the active action's)" % os.path.basename(base)
                         if why == "action" else os.path.basename(base) or "(none)")
@@ -1767,6 +1775,18 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                     self.write_vmt, self.write_tth))
 
             _set_answers(self, context)
+            # A script that leaves these two radios at Ask gets Keep and Skip, as their
+            # descriptions say.
+            missing_vtx = {"REWRITE": "rewrite", "KEEP": "keep"}.get(
+                self.missing_vtx, "ask" if self.options.is_invoke
+                or "missing_vtx" in blender_export.answers else "keep")
+            chained_actions = self.chained_actions.lower()
+            if chained_actions == "ask" and self.target != NONE and (
+                    self.options.is_invoke or "chained_actions" in blender_export.answers):
+                skipped = blender_export.skipped_actions(obj, src)
+                chained_actions = (blender_export.ask(
+                    "chained_actions", None, _chained_actions_text(skipped, src),
+                    CHAINED_ACTIONS_CHOICES) if skipped else "skip")
             with blender_export.placed(objs, obj) as moved:
                 r = blender_export.export_actions(
                     context, obj, src, self.filepath, actions, scale=arm_scale,
@@ -1795,7 +1815,7 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                     content=blender_import.Content(paths.roots(src, *_prefs(context))),
                     mismatched_vtx=self.mismatched_vtx.lower(),
                     mismatched_dx7=self.mismatched_dx7.lower(),
-                    missing_vtx="rewrite" if self.missing_vtx == "REWRITE" else "keep")
+                    missing_vtx=missing_vtx)
         except blender_export.Question as exc:
             return _question(self, context, exc)
         except _refused() as exc:
@@ -1813,7 +1833,7 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
         _report_unkeepable(self, r.get("unkeepable"))
         if self.target != NONE:
             written = set(actions.values()) | set(adds)
-            if self.chained_actions == "WRITE":
+            if chained_actions == "write":
                 _report_includes(self, blender_export.write_include_actions(
                     context, obj, src, arm_scale,
                     content=blender_import.Content(paths.roots(src, *_prefs(context))),
