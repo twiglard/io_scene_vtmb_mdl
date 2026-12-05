@@ -1897,7 +1897,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0):
     `two` names the keys carried whole. `gone` names each of the file's (flexdesc,
     target) records no key claims any more, which go unwritten, and `unkeyed` is how many
     records a model with no shape key at all keeps as the file had them. Keys an import
-    before 2026-10-15 made raise Refused (`prestamp_flexes`).
+    before 2026-10-15 made ask (`prestamp_flexes`), and Keep leaves the file's records.
     """
     from . import blender_scratch as scratch_mod
     me = obj.data
@@ -1908,7 +1908,11 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0):
         two["unkeyed"] = sum(len(x.kids) for x in d.bodyparts[bi].kids[mi].kids)
         return 0, 0, 0, None, two
     if prestamp_flexes(obj):
-        raise build_mod.Refused(_summed_keys(obj.name))
+        ask("shape_keys_summed_by_old_import", obj.name, _summed_keys(obj.name),
+            [("keep", "Keep the file's flex records",
+              "%s's flex records are written as the file has them, as unticking Write flexes "
+              "would for this object alone" % obj.name)])
+        return 0, 0, 0, None, two
     runs = scratch_mod.original_runs(obj, me)
     if runs is None:
         why = []
@@ -4242,10 +4246,15 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
            "mouth_removed": False, "eye_gone": {}}
     stray = stray_eyeballs(m, arm_obj)
     if stray:
-        raise build_mod.Refused(
+        ask("eyeball_empty_unparented", None,
             "eyeball empty %s is not parented to a bone, so nothing says which bone it moves "
             "with. Parent it to one of the model's bones (Ctrl+P > Bone, or Object properties "
-            "> Relations), or %s" % (", ".join(repr(n) for n in stray), _DELETE["eyeball"]))
+            "> Relations), or %s" % (", ".join(repr(n) for n in stray), _DELETE["eyeball"]),
+            [("keep", "Keep the file's eyeball records",
+              "Each eyeball whose empty has no bone is written as the file has it, and the "
+              "empty's edits are not")])
+    eyes_kept_from_file = {(str(bpy.data.objects[n].get("vtmb_eyeball_model") or ""),
+                            int(bpy.data.objects[n]["vtmb_eyeball"])) for n in stray}
     eyes = eyeball_objects(arm_obj, renamed)
     used = set()
     at, added, gone = {}, [], {}
@@ -4262,7 +4271,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
             have = parts.get((bi, mi), {})
             keep = []
             for i, rec, obj in _eye_pairs(recs, named or eyes.get("") or []):
-                if obj is None and not removal:
+                if obj is None and (not removal or (model.name, i) in eyes_kept_from_file):
                     out["eye_records"].append((model.name, i))
                     keep.append((i, rec, None))
                     continue
@@ -4552,8 +4561,12 @@ def _apply_mouth(d, m, arm_obj, out):
     if bone:
         bi = next((b.index for b in m.bones if b.name == bone), None)
         if bi is None:
-            raise SceneRefused("the mouth is on bone %r, which is not one this model "
-                               "carries" % bone)
+            ask("mouth_bone_not_in_model", None,
+                "the mouth is on bone %r, which is not one this model carries" % bone,
+                [("keep", "Keep the file's mouth bone",
+                  "The mouth stays on the bone the file gives it, and its direction and flex "
+                  "are written as the scene has them")])
+            bi = have[0]
     fwd = (tuple(float(c) for c in mouth["forward"])
            if mouth.get("forward") is not None else have[1:4])
     flex = str(mouth.get("flex") or "")
@@ -4980,26 +4993,6 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
     # Resolved to the record OBJECT before anything is dropped: a removal renumbers every
     # later ordinal, and a `src` names the file as the import read it.
     byord = list(d.seqs)
-    for label, src in seq_tombstones(arm_obj):
-        if src is not None and 0 <= src < len(byord):
-            at = [k for k, r in enumerate(d.seqs) if r is byord[src]]
-        else:
-            at = [k for k, r in enumerate(d.seqs) if (r.name or "") == label]
-        if not at:
-            # The donor no longer has it, so the tombstone has nothing to answer. Reported
-            # rather than refused: an export to another path leaves the mark standing, and
-            # the next export to that path removes the sequence off the donor again.
-            moves["missing"].append(label)
-            continue
-        was, lost, orphans, naming = build_mod.remove_sequence(d, at[0])
-        moves["removed"].append(was)
-        if label and label != was:
-            moves["scene_label"][was] = label
-        moves["autolayers_lost"] += lost
-        moves["dangling"] += naming
-        moves["orphans"] = [a for a in orphans if a not in was_orphan]
-        n += 1
-
     fresh = 0
     while fresh < len(stash) and stash[len(stash) - 1 - fresh].get("new"):
         fresh += 1
@@ -5009,10 +5002,37 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
             raise SceneRefused("the armature's sequence %d of %d is one the scene added, and "
                                "an added sequence is appended, so it has to be the last"
                                % (k, len(stash)))
-    if len(head) > len(d.seqs):
-        raise SceneRefused("the armature carries %d sequence%s the file is supposed to already "
-                           "have, %d of them marked as added, and the file has %d"
-                           % (len(head), "" if len(head) == 1 else "s", fresh, len(d.seqs)))
+    # Before any removal, so a Keep answer leaves the file's list as it was.
+    left = list(d.seqs)
+    for label, src in seq_tombstones(arm_obj):
+        at = _tombstoned_index(left, byord, label, src)
+        if at is not None:
+            del left[at]
+    if len(head) > len(left):
+        ask("sequences_past_file", None,
+            "the armature carries %d sequence%s the file is supposed to already have, %d of "
+            "them marked as added, and the file has %d"
+            % (len(head), "" if len(head) == 1 else "s", fresh, len(left)),
+            [("keep", "Keep the file's sequence list",
+              "The file's sequences are written as it has them, and every sequence edit in "
+              "the scene is not")])
+        return 0, [], moves
+    for label, src in seq_tombstones(arm_obj):
+        at = _tombstoned_index(d.seqs, byord, label, src)
+        if at is None:
+            # The donor no longer has it, so the tombstone has nothing to answer. Reported
+            # rather than refused: an export to another path leaves the mark standing, and
+            # the next export to that path removes the sequence off the donor again.
+            moves["missing"].append(label)
+            continue
+        was, lost, orphans, naming = build_mod.remove_sequence(d, at)
+        moves["removed"].append(was)
+        if label and label != was:
+            moves["scene_label"][was] = label
+        moves["autolayers_lost"] += lost
+        moves["dangling"] += naming
+        moves["orphans"] = [a for a in orphans if a not in was_orphan]
+        n += 1
 
     live = {id(r): k for k, r in enumerate(d.seqs)}
     want, keyed = [], bool(head)
@@ -5089,8 +5109,13 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
                     continue
                 a = index.get(name, -1)
                 if a < 0:
-                    raise SceneRefused("sequence %r blends animation %r, which the file does "
-                                       "not have" % (rec.name, name))
+                    ask("blend_animation_not_in_file", rec.name,
+                        "sequence %r blends animation %r, which the file does not have"
+                        % (rec.name, name),
+                        [("keep", "Keep the file's animation in that cell",
+                          "The cell keeps the animation the file gives it, and the sequence's "
+                          "other edits are written")])
+                    continue
                 if name in carried_twice:
                     # The name cannot say which copy, and `index` holds the last: the
                     # stash's own index where it still names this animation, else the
@@ -5123,6 +5148,16 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
                       for a, c in sorted(_cited_counts(d).items())
                       if c > 1 and was_cited.get(a, 0) < 2]
     return n, out_of_range, moves
+
+
+def _tombstoned_index(seqs, byord, label, src):
+    """The index in `seqs` of the record a tombstone names, or None. `byord` is the file's
+    list as the import read it, which `src` indexes."""
+    if src is not None and 0 <= src < len(byord):
+        at = [k for k, r in enumerate(seqs) if r is byord[src]]
+    else:
+        at = [k for k, r in enumerate(seqs) if (r.name or "") == label]
+    return at[0] if at else None
 
 
 def _cited_counts(d):
@@ -5284,20 +5319,26 @@ def _apply_knockbacks(rec, kbs, bones):
         return 0
     have = rec.extra.get("knockbacks") or []
     if len(kbs) != len(have):
-        raise build_mod.Refused(
+        ask("knockback_count_changed", rec.name,
             "sequence %r carries %d knockback record(s) in the scene and %d in the file; "
             "the rest of each record is not in the scene, so the count cannot change"
-            % (rec.name, len(kbs), len(have)))
+            % (rec.name, len(kbs), len(have)),
+            [("keep", "Keep the file's knockback records",
+              "This sequence's knockback records are written as the file has them")])
+        return 0
     n = 0
     for k, (src, dst) in enumerate(zip(kbs, have)):
         name = str(src.get("bone") or "")
+        at = bones.get(name)
         if name not in bones:
-            raise build_mod.Refused(
+            ask("knockback_bone_not_in_file", rec.name,
                 "knockback %d of sequence %r drives bone %r, which the file has not got and "
                 "the scene did not delete. The stash names a bone by the name the file gave "
                 "it, so a stash written against another model reaches this"
-                % (k, rec.name, name))
-        at = bones[name]
+                % (k, rec.name, name),
+                [("keep", "Keep the file's knockback bone",
+                  "The record keeps the bone the file gives it, and its cycle end and "
+                  "activities are written as the scene has them")])
         # None is a bone the scene deleted, and the record has already been rebound to that
         # bone's parent by `remove_bone` and reported, so the file's own index stands. Cycle
         # end and the activity grid below are still written: those are the scene's whatever
@@ -6242,7 +6283,7 @@ def scene_hulls(arm_obj, m, source, content, scale):
     or the donor no `.phy`, which `hulls_phy` then makes from the hull objects. Raises
     `SceneRefused` on an import that did not give every solid its object, so no hull can be
     matched to its solid, or when the import made the hulls and every one is gone, which
-    would leave a `.phy` of no solid."""
+    would leave a `.phy` of no solid. {} where the user kept the donor's `.phy`."""
     objs = hull_objects(arm_obj)
     try:
         _where, data = donor_phy(source, content)
@@ -6258,12 +6299,16 @@ def scene_hulls(arm_obj, m, source, content, scale):
     if not objs:
         return None
     if not arm_obj.get("vtmb_phy_solids"):
-        raise SceneRefused(
+        ask("hulls_without_solids", None,
             "the armature has %d collision hull object%s and its import did not make one "
             "per solid of the file's .phy (Collision was off, or a solid names a bone the "
             "armature has not got), so none can be matched to its solid. Re-import with "
             "Collision on, or delete the hull objects to keep the .phy as it is. Nothing "
-            "was written" % (len(objs), "" if len(objs) == 1 else "s"))
+            "was written" % (len(objs), "" if len(objs) == 1 else "s"),
+            [("keep", "Keep the file's .phy",
+              "The .phy is written as the file has it and the hull objects are ignored, as "
+              "deleting them would do")])
+        return {}
     names = {v: k for k, v in bone_map(m, arm_obj).items()}
     return read_hulls(arm_obj, m, data, scale, names)
 
