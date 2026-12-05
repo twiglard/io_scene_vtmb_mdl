@@ -1409,8 +1409,12 @@ def read_mesh(obj, model, bone_index, fields):
     if "uvs" in fields:
         uv_layer = uv_layer_of(obj)[0]
         if uv_layer is None:
-            raise SceneRefused("%s has no UV layer" % obj.name)
-        uvs = _one_uv(me, n, uv_layer)
+            ask("no_uv_layer", obj.name, "%s has no UV layer, and UVs is ticked" % obj.name,
+                [("keep", "Keep the file's UVs",
+                  "%s's UVs are written as the file has them, and its other ticked fields "
+                  "as the scene has them" % obj.name)])
+        else:
+            uvs = _one_uv(me, n, uv_layer)
     if "normals" in fields:
         normals, edited, blind = _one_normal(
             me, n, _stashed(me, NORMAL_ATTR, n, width=3, field="vector"))
@@ -2596,7 +2600,7 @@ def sync_skin_table(arm_obj, objs, materials):
 
 def resolve_skin_table(d, arm_obj):
     """The armature's skin table with every record index resolved against `d`, and the
-    names of the records it had to add.
+    names of the records it had to add, or None where the user kept the file's table.
 
     A file record keeps its index; a record a cell added is found by name, else appended
     with no skinref of its own, the form 648 shipped models carry. A file wider than the
@@ -2607,17 +2611,23 @@ def resolve_skin_table(d, arm_obj):
     have = {t.name: k for k, t in enumerate(d.textures)}
     added, out = [], []
     width = len(d.skin[0]) if d.skin else 0
+    choices = [("keep", "Keep the file's skin table",
+             "The file's skin families and texture names are written as it has them, and the "
+             "scene's edits to either are not")]
     if rows and len(rows[0]) > width:
-        raise SceneRefused("the armature's skin table has %d texture positions and the file "
-                           "has %d, so its families do not fit this file"
-                           % (len(rows[0]), width))
+        ask("skin_table_too_wide", None,
+            "the armature's skin table has %d texture positions and the file has %d, so its "
+            "families do not fit this file" % (len(rows[0]), width), choices)
+        return None
     for f, row in enumerate(rows):
         new = []
         for r, idx in enumerate(row):
             if 0 <= idx < nfile:
                 if idx >= len(d.textures):
-                    raise SceneRefused("skin family %d draws texture record %d at position "
-                                       "%d, and the file has %d" % (f, idx, r, len(d.textures)))
+                    ask("skin_cell_past_file_textures", None,
+                        "skin family %d draws texture record %d at position %d, and the file "
+                        "has %d" % (f, idx, r, len(d.textures)), choices)
+                    return None
                 new.append(idx)
                 continue
             name = names[idx] if 0 <= idx < len(names) else ""
@@ -2866,7 +2876,7 @@ def read_materials(m, source, family=0, rows=None):
     A deleted slot leaves the file's own name standing, because every mesh names an
     `mstudiotexture_t` and there is no way to spell "no material" in the format.
     """
-    out, moved, gone = {}, 0, []
+    out, moved, gone, refs_with_file_name = {}, 0, [], set()
     for (bi, mi), obj in sorted(mesh_objects(m, source).items()):
         stash = obj.get("vtmb_meshes")
         if not stash:
@@ -2888,9 +2898,18 @@ def read_materials(m, source, family=0, rows=None):
             if row and 0 <= ref < len(row):
                 ref = row[ref]
             name = mats[slot].name
+            if ref in refs_with_file_name:
+                continue
             if out.get(ref, name) != name:
-                raise SceneRefused("texture %d is named both %r and %r by the scene's "
-                                   "materials" % (ref, out[ref], name))
+                ask("texture_named_twice", str(ref),
+                    "texture %d is named both %r and %r by the scene's materials"
+                    % (ref, out[ref], name),
+                    [("keep", "Keep the file's name",
+                      "Texture %d keeps the name the file gives it, and neither name is "
+                      "written" % ref)])
+                del out[ref]
+                refs_with_file_name.add(ref)
+                continue
             out[ref] = name
     return out, moved, gone
 
@@ -2977,7 +2996,8 @@ def spring_end_bone(arm_obj, end):
 
 
 def spring_endbone(k, start, end, m):
-    """The `mstudiospringbone_t.endbone` a named end bone resolves to, or a refusal.
+    """The `mstudiospringbone_t.endbone` a named end bone resolves to, or None where the user
+    kept the file's end bone.
 
     -1 is the sentinel and the only value 600 of 600 shipped records carry: the chain
     descends first-child from its start bone, `client.dll 0x100ac243`. A name takes the
@@ -2993,21 +3013,27 @@ def spring_endbone(k, start, end, m):
             j = b.index
             break
     else:
-        raise build_mod.Refused(
+        ask("spring_end_bone_not_in_file", str(k),
             "spring bone chain %d ends at %r, which the file has no bone called. Empty "
-            "means the chain runs to the leaf; delete the property and the file's own "
-            "end bone is kept" % (k, end))
+            "means the chain runs to the leaf" % (k, end), _SPRING_END_BONE_CHOICES)
+        return None
     up, steps = j, 0
     while up >= 0 and up != start and steps <= len(m.bones):
         up = m.bones[up].parent
         steps += 1
     if up != start:
-        raise build_mod.Refused(
+        ask("spring_end_bone_not_below_start", str(k),
             "spring bone chain %d starts at %r and ends at %r, which is not below it. The "
             "engine walks up from the end bone and stops at the start bone's index, so "
             "the chain it builds would not contain %r"
-            % (k, m.bones[start].name, end, m.bones[start].name))
+            % (k, m.bones[start].name, end, m.bones[start].name), _SPRING_END_BONE_CHOICES)
+        return None
     return j
+
+
+_SPRING_END_BONE_CHOICES = [("keep", "Keep the file's end bone",
+                             "The chain keeps the end bone the file gives it, as "
+                             "deleting vtmb_spring_end does")]
 
 
 def spring_chains(arm_obj):
@@ -3135,7 +3161,10 @@ def apply_springbones(d, m, arm_obj):
             # +0x00 carries the start bone as -1-bone when the chain starts disabled, and
             # want0 is the form this export is writing rather than the one it read.
             want = spring_endbone(k, want0 if want0 >= 0 else -1 - want0, fname, m)
-            out["ends"] += 1
+            if want is None:
+                want = have
+            else:
+                out["ends"] += 1
         else:
             want = -1
         if have != want:
@@ -6764,17 +6793,22 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     else:
         if len(skin_table(arm_obj)[0]) > 1:
             sync_skin_table(arm_obj, armature_meshes(context.scene, arm_obj), bpy.data.materials)
-        if skin_edited(arm_obj):
-            d.skin, added = resolve_skin_table(d, arm_obj)
+        resolved_skin = resolve_skin_table(d, arm_obj) if skin_edited(arm_obj) else None
+        if resolved_skin is not None:
+            d.skin, added = resolved_skin
             scene["skin_families"] = len(d.skin)
             scene["added_materials"] += added
-        if skin_edited(arm_obj):
             named, scene["slots_moved"], scene["slots_gone"] = read_materials(
                 m, source, skin_family(m, arm_obj), rows=d.skin)
+            named.update(skin_renames(d, arm_obj, set(named)))
+        elif skin_edited(arm_obj):
+            # The slots show a row of the armature's table. Read through the file's table,
+            # their names would rename other records.
+            named, scene["slots_moved"], scene["slots_gone"] = {}, 0, []
         else:
             named, scene["slots_moved"], scene["slots_gone"] = read_materials(
                 m, source, skin_family(m, arm_obj))
-        named.update(skin_renames(d, arm_obj, set(named)))
+            named.update(skin_renames(d, arm_obj, set(named)))
         for ref, name in sorted(named.items()):
             if 0 <= ref < len(d.textures) and d.textures[ref].name != name:
                 d.textures[ref].name = name
