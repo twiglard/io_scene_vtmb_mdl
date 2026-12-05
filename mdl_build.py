@@ -1810,53 +1810,11 @@ def remove_bone(d, i):
     """
     if not 0 <= i < len(d.bones):
         raise Refused("no bone %d to remove: the file has %d" % (i, len(d.bones)))
-    if len(d.bones) == 1:
-        raise Refused("bone %r is the file's only one" % d.bones[i].name)
+    stop = bone_removal_stop(d, i)
+    if stop is not None:
+        raise Refused(stop[1])
     name = d.bones[i].name
-
-    for k, r in enumerate(d.bonecontrollers):
-        if struct.unpack_from("<i", r.raw, 0x00)[0] == i:
-            raise Refused("bone controller %d drives bone %r, and the engine resolves it "
-                          "by index with nothing to fall back on" % (k, name))
-    for r in d.ikchains:
-        links = r.extra.get("links") or b""
-        for j in range(len(links) // 28):
-            if struct.unpack_from("<i", links, j * 28)[0] == i:
-                raise Refused("IK chain %r link %d is bone %r" % (r.name, j, name))
-    for k, r in enumerate(d.springbones):
-        # +0x00 is -1-bone when the sign is set (client.dll:0x100ac115); +0x04's -1 is the
-        # walk-to-the-leaf sentinel, not an encoded index, so it is compared raw.
-        v, e = struct.unpack_from("<2i", r.raw, 0x00)
-        if (v if v >= 0 else -1 - v) == i or e == i:
-            raise Refused("spring bone chain %d is anchored to bone %r" % (k, name))
-
     parent = struct.unpack_from("<i", d.bones[i].raw, 0x04)[0]
-    if parent < 0:
-        # Raised here rather than where the record is patched: the walk below mutates as it
-        # goes, and every other refusal in this function runs before anything is written.
-        bound = []
-        for k, r in enumerate(d.hitboxsets):
-            bound += ["hitbox %d.%d" % (k, j) for j, x in enumerate(r.kids)
-                      if struct.unpack_from("<i", x.raw, 0x00)[0] == i]
-        bound += ["attachment %r" % r.name for r in d.attachments
-                  if struct.unpack_from("<i", r.raw, 0x08)[0] == i]
-        bound += ["mouth %d" % k for k, r in enumerate(d.mouths)
-                  if struct.unpack_from("<i", r.raw, 0x00)[0] == i]
-        for bi, bp in enumerate(d.bodyparts):
-            for mi, mr in enumerate(bp.kids):
-                where = _model_label(bi, mi, mr)
-                bound += ["eyeball %d of %s" % (j, where)
-                          for j, x in enumerate(mr.extra.get("eyes") or [])
-                          if struct.unpack_from("<i", x.raw, 0x04)[0] == i]
-                for key, stride, fields in (("clothcollide", 36, (0x00, 0x04)),
-                                            ("clothsphere", 20, (0x00,))):
-                    buf = mr.extra.get(key) or b""
-                    bound += ["%s %d of %s" % (key, j, where)
-                              for j in range(len(buf) // stride) for f in fields
-                              if struct.unpack_from("<i", buf, j * stride + f)[0] == i]
-        if bound:
-            raise Refused("bone %r is a root, so there is no parent to pass %d record(s) "
-                          "to: %s" % (name, len(bound), ", ".join(bound[:4])))
 
     old = _skeleton(d)
     tracks = []
@@ -1982,6 +1940,65 @@ def remove_bone(d, i):
         r.extra["block"] = W._anim_block(new, t)
         r.extra["block_bones"] = len(d.bones)
     return name, kids, moved, rigid, rebound
+
+
+def bone_removal_stop(d, i):
+    """(site, text) for the first record that stops `remove_bone(d, i)`, or None. Every one
+    is found before the removal writes anything, so a caller can keep the bone instead."""
+    if len(d.bones) == 1:
+        return "only_bone_deleted", "bone %r is the file's only one" % d.bones[i].name
+    name = d.bones[i].name
+    for k, r in enumerate(d.bonecontrollers):
+        if struct.unpack_from("<i", r.raw, 0x00)[0] == i:
+            return ("deleted_bone_has_controller",
+                    "bone controller %d drives bone %r, and the engine resolves it by index "
+                    "with nothing to fall back on" % (k, name))
+    for r in d.ikchains:
+        links = r.extra.get("links") or b""
+        for j in range(len(links) // 28):
+            if struct.unpack_from("<i", links, j * 28)[0] == i:
+                return ("deleted_bone_in_ik_chain",
+                        "IK chain %r link %d is bone %r" % (r.name, j, name))
+    for k, r in enumerate(d.springbones):
+        # +0x00 is -1-bone when the sign is set (client.dll:0x100ac115); +0x04's -1 is the
+        # walk-to-the-leaf sentinel, not an encoded index, so it is compared raw.
+        v, e = struct.unpack_from("<2i", r.raw, 0x00)
+        if (v if v >= 0 else -1 - v) == i or e == i:
+            return ("deleted_bone_anchors_spring_chain",
+                    "spring bone chain %d is anchored to bone %r" % (k, name))
+    if struct.unpack_from("<i", d.bones[i].raw, 0x04)[0] >= 0:
+        return None
+    # Every record kind the patch in `remove_bone` passes to the parent, less those checked above.
+    bound = ["procedural bone %r" % r.name for r in d.bones
+             if r.extra.get("proc") and struct.unpack_from("<i", r.extra["proc"], 0x00)[0] == i]
+    for k, r in enumerate(d.hitboxsets):
+        bound += ["hitbox %d.%d" % (k, j) for j, x in enumerate(r.kids)
+                  if struct.unpack_from("<i", x.raw, 0x00)[0] == i]
+    bound += ["attachment %r" % r.name for r in d.attachments
+              if struct.unpack_from("<i", r.raw, 0x08)[0] == i]
+    bound += ["mouth %d" % k for k, r in enumerate(d.mouths)
+              if struct.unpack_from("<i", r.raw, 0x00)[0] == i]
+    for k, r in enumerate(d.seqs):
+        bound += ["knockback %d of sequence %r" % (j, r.name if r.name else k)
+                  for j, x in enumerate(r.extra.get("knockbacks") or [])
+                  if struct.unpack_from("<i", x.raw, 0x08)[0] == i]
+    for bi, bp in enumerate(d.bodyparts):
+        for mi, mr in enumerate(bp.kids):
+            where = _model_label(bi, mi, mr)
+            bound += ["eyeball %d of %s" % (j, where)
+                      for j, x in enumerate(mr.extra.get("eyes") or [])
+                      if struct.unpack_from("<i", x.raw, 0x04)[0] == i]
+            for key, stride, fields in (("clothcollide", 36, (0x00, 0x04)),
+                                        ("clothsphere", 20, (0x00,))):
+                buf = mr.extra.get(key) or b""
+                bound += ["%s %d of %s" % (key, j, where)
+                          for j in range(len(buf) // stride) for f in fields
+                          if struct.unpack_from("<i", buf, j * stride + f)[0] == i]
+    if bound:
+        return ("deleted_root_bone_has_records",
+                "bone %r is a root, so there is no parent to pass %d record(s) to: %s"
+                % (name, len(bound), ", ".join(bound[:4])))
+    return None
 
 
 def _hold_removed(t, old, i, kids):

@@ -331,12 +331,16 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
     importer built -- no reconstruction from matrix_basis needed.
 
     `keep_missing` with `anim`: a bone of `m` the armature lacks keeps `anim`'s own pose.
+    A bone the user kept in the file after deleting it keeps `anim`'s pose, or its rest
+    where there is no `anim`.
     """
     bmap = bone_map(m, arm_obj)
     missing = [b.name for b in m.bones if b.name not in bmap]
-    if missing and not (keep_missing and anim is not None):
+    kept = getattr(m, "deleted_bones_kept", ())
+    refused = [n for n in missing if n not in kept]
+    if refused and not (keep_missing and anim is not None):
         raise SceneRefused("armature has no bone %s (and %d more)"
-                           % (missing[0], len(missing) - 1))
+                           % (refused[0], len(refused) - 1))
     pbs = [arm_obj.pose.bones[bmap[b.name]] if b.name in bmap else None for b in m.bones]
     scene = context.scene
     out = []
@@ -344,7 +348,8 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
         scene.frame_set(f)
         own = None
         if missing:
-            own = m.local_pose(anim, min(max(f - frames[0], 0), anim.numframes - 1))
+            own = (m.local_pose(anim, min(max(f - frames[0], 0), anim.numframes - 1))
+                   if anim is not None else [(list(b.pos), list(b.quat)) for b in m.bones])
             own_world = m.world_matrices(own)
         world = [_rows(pb.matrix, scale) if pb is not None else own_world[i]
                  for i, pb in enumerate(pbs)]
@@ -407,7 +412,7 @@ def moved_from_file(m, b, pos, quat):
                 and all(abs(x - y) <= REST_QUAT_EPS for x, y in zip(quat, b.quat)))
 
 
-def reparented(m, k, db, file_of):
+def reparented(m, k, db, file_of, kept=()):
     """The file bone index Blender's parent names, or None where it agrees with the file.
 
     Raises where the edit cannot be written. The engine walks the bone array in order and
@@ -417,7 +422,8 @@ def reparented(m, k, db, file_of):
 
     A deletion is a reparent too, and reaches this in agreement rather than as an edit:
     `drop_missing_bones` rebinds the children in `d` and `_EditedBones` puts that chain
-    back in `m` before the first reader runs.
+    back in `m` before the first reader runs. Blender hands the children of a bone
+    `kept` names to its parent, so that parent agrees with the file too.
     """
     b = m.bones[k]
     name = db.parent.name if db.parent is not None else None
@@ -427,7 +433,10 @@ def reparented(m, k, db, file_of):
             "bone %r is parented to %r, which the file has no bone for -- parent it to "
             "one the file carries, or let the export add %r first"
             % (b.name, name, name))
-    if now == b.parent:
+    want = b.parent
+    while want >= 0 and m.bones[want].name in kept:
+        want = m.bones[want].parent
+    if now == want:
         return None
     if now >= k:
         was = m.bones[b.parent].name if b.parent >= 0 else "nothing"
@@ -458,25 +467,46 @@ def read_bones(m, arm_obj, scale, blind=None):
     """
     dbs = arm_obj.data.bones
     bmap = bone_map(m, arm_obj)
-    missing = [b.name for b in m.bones if b.name not in bmap]
+    kept = getattr(m, "deleted_bones_kept", ())
+    missing = [b.name for b in m.bones if b.name not in bmap and b.name not in kept]
     if missing:
         raise SceneRefused("armature has no bone %s (and %d more)"
                            % (missing[0], len(missing) - 1))
-    file_of = {bmap[b.name]: k for k, b in enumerate(m.bones)}
+    file_of = {bmap[b.name]: k for k, b in enumerate(m.bones) if b.name in bmap}
+    rest_of_kept = {}
+
+    def rest(k):
+        """Armature-space rest of file bone `k`, composed off the file's record where the
+        armature no longer has the bone."""
+        b = m.bones[k]
+        if b.name in bmap:
+            return dbs[bmap[b.name]].matrix_local
+        if k not in rest_of_kept:
+            q = mathutils.Quaternion((b.quat[3],) + tuple(b.quat[:3]))
+            own = (mathutils.Matrix.Translation(mathutils.Vector(b.pos) * scale)
+                   @ q.to_matrix().to_4x4())
+            rest_of_kept[k] = own if b.parent < 0 else rest(b.parent) @ own
+        return rest_of_kept[k]
+
     out = {}
     for k, b in enumerate(m.bones):
-        parent = reparented(m, k, dbs[bmap[b.name]], file_of)
+        if b.name not in bmap:
+            continue
+        parent = reparented(m, k, dbs[bmap[b.name]], file_of, kept)
         pk = b.parent if parent is None else parent
         local = dbs[bmap[b.name]].matrix_local
         if pk >= 0:
-            local = dbs[bmap[m.bones[pk].name]].matrix_local.inverted() @ local
+            local = rest(pk).inverted() @ local
         pos, quat = to_file(local, scale)
         flags = bone_flags(arm_obj, bmap[b.name])
         # A quaternion and its negation are one rotation, so the nearer sign wins or a bone
         # the importer flipped reads as moved.
         if sum(x * y for x, y in zip(quat, b.quat)) < 0:
             quat = tuple(-x for x in quat)
-        base = rest_baseline(arm_obj, bmap[b.name])
+        # The stashed baseline is against the parent's import-time matrix_local, which a
+        # kept bone no longer has, and its composed rest misses it by float32 storage loss.
+        base = (rest_baseline(arm_obj, bmap[b.name])
+                if pk < 0 or m.bones[pk].name in bmap else None)
         if base is None:
             moved = moved_from_file(m, b, pos, quat)
             if (blind is not None and not moved
@@ -520,9 +550,11 @@ class _EditedBones(object):
     list to `mdl_write`, and `blender_scratch` already passes it where an `Mdl` is expected.
     """
 
-    def __init__(self, m, d):
+    def __init__(self, m, d, deleted_bones_kept=()):
         self._m = m
         self.bones = build_mod._skeleton(d).bones
+        self.deleted_bones_kept = (set(getattr(m, "deleted_bones_kept", ()))
+                                   | set(deleted_bones_kept))
         # {removed bone: its parent}, both file names, carried across a second wrap.
         have = {b.name for b in self.bones}
         self.gone = dict(getattr(m, "gone", {}))
@@ -542,17 +574,26 @@ def drop_missing_bones(d, m, arm_obj):
     reparented chain afterwards, which is Blender's own geometry.
 
     Descending, because an index is stated against the file as it was and `remove_bone`
-    renumbers everything above the bone it takes and nothing below. `Refused` is left to
-    reach the operator, which reports it.
+    renumbers everything above the bone it takes and nothing below. A record that stops the
+    removal asks, and Keep leaves the bone in the file. Returns (the removals, the names
+    of the bones kept).
     """
     gone = [k for k, b in enumerate(m.bones) if b.name not in bone_map(m, arm_obj)]
-    out = []
+    out, kept = [], []
     for k in reversed(gone):
+        stop = build_mod.bone_removal_stop(d, k)
+        if stop is not None:
+            ask(stop[0], m.bones[k].name, stop[1],
+                [("keep", "Keep the bone in the file",
+                  "The file still holds bone %r with its records as the donor had them, and "
+                  "the rest is written as the scene has it" % m.bones[k].name)])
+            kept.append(m.bones[k].name)
+            continue
         name, kids, slots, rigid, rebound = build_mod.remove_bone(d, k)
         out.append({"name": name, "children": kids, "slots": slots, "rigid": rigid,
                     "rebound": rebound})
     out.reverse()
-    return out
+    return out, kept
 
 
 def add_surplus_bones(d, m, arm_obj, scale):
@@ -1723,7 +1764,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     reversed changes Blender's corner normal on every vertex it touches, and the split
     would take that as an edit and write it -- on an export that never asked for normals.
 
-    `empty` names file meshes written with no vertex, for the caller to drop.
+    `empty` names file meshes written with no vertex, for the caller to drop. None where the
+    user kept the file's mesh.
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -1741,6 +1783,14 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             raise build_mod.Refused(
                 "%s: the file's own vertex numbering could not be recovered -- %s -- and "
                 "this model carries %s" % (obj.name, why, " and ".join(carries)))
+    if len(runs) != len(mr.kids):
+        ask("mesh_count_changed", obj.name,
+            "%d meshes in the scene against %d in bodypart %d model %d; the file's mesh "
+            "partition is what the .vtx indexes" % (len(runs), len(mr.kids), bi, mi),
+            [("keep", "Keep the file's mesh",
+              "%s's model is written as the file has it, and the rest as the scene has it"
+              % obj.name)])
+        return None
     # `origins` is one list per run and the written model-local numbering is the runs
     # concatenated in that order, which is the order `replace_model` is handed.
     vertex = [vi for run in origins for vi in run]
@@ -3378,7 +3428,8 @@ def _accessory_bone(obj, m, arm_obj, bmap, what):
     """The file bone index an accessory empty is mounted on.
 
     An empty whose bone Blender deleted passes to the first surviving ancestor, which is
-    where `remove_bone` already put the file's own record.
+    where `remove_bone` already put the file's own record. One on a deleted bone the user
+    kept in the file stays on that bone.
     """
     fix = ("Parent it to one of the model's bones (Ctrl+P > Bone, or Object properties > "
            "Relations), or %s" % _DELETE.get(what, "delete it"))
@@ -3387,7 +3438,8 @@ def _accessory_bone(obj, m, arm_obj, bmap, what):
         raise build_mod.Refused("%s %r is not parented to a bone, so nothing says which bone "
                                 "it moves with. %s" % (what, obj.name, fix))
     for b in m.bones:
-        if bmap.get(b.name) == want:
+        if bmap.get(b.name) == want or (b.name == want and b.name not in bmap
+                                        and want in getattr(m, "deleted_bones_kept", ())):
             return b.index
     gone = getattr(m, "gone", {})
     name = want
@@ -6651,9 +6703,9 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # to leave the description here or it never reaches the writer.
     d = build_mod.from_bytes(bytes(m.d))
     donor_pose = {b.name: b.posetobone for b in m.bones}
-    removed = drop_missing_bones(d, m, arm_obj)
-    if removed:
-        m = _EditedBones(m, d)
+    removed, deleted_bones_kept = drop_missing_bones(d, m, arm_obj)
+    if removed or deleted_bones_kept:
+        m = _EditedBones(m, d, deleted_bones_kept)
     # After the removal and before the rename: an index is stated against the bone list
     # that will be written, and a bone added here has no stash, so its file name is its
     # Blender name and `renamed_bones` has nothing to say about it.
@@ -7031,10 +7083,13 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                         off_bone0(obj, mo, bone_index)
                                         if "weights" in mesh_fields else 0))
         tri = donor_faces.get((bi, mi))
-        faces, unskinned, kept, edits = rebuild_cell(
+        rebuilt = rebuild_cell(
             d, obj, bi, mi, bone_index, mesh_fields,
             list(tri.elements()) if tri else None, place=placed.get(obj.name),
             empty=eye_drops.get((bi, mi), ()))
+        if rebuilt is None:
+            continue
+        faces, unskinned, kept, edits = rebuilt
         if (bi, mi) in eye_drops:
             drops[(bi, mi)] = set(eye_drops[(bi, mi)])
         for k, tris in enumerate(faces):
