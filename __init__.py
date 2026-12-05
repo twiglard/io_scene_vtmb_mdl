@@ -25,7 +25,7 @@ bl_info = {
 
 from . import (checksum, cloth, mdl, mdl_build, mdl_rebuild, mdl_write, mesh_write,
                normal_table, paths, phy,
-               relocs, sections, tth, vmt_write, vpk, vtx, vtx_rebuild, vtx_write,
+               relocs, sections, tth, vfe, vmt_write, vpk, vtx, vtx_rebuild, vtx_write,
                bone_templates, blender_dialogs,
                blender_import, blender_export, blender_flex_preview, blender_scratch,
                blender_templates,
@@ -2677,6 +2677,8 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                         "delete and was not taken either" % name)
         for line in _cloth_bumps(context, obj, self.filepath):
             self.report({"WARNING"}, line)
+        for line in _expression_key_warnings(context, obj, self.filepath):
+            self.report({"WARNING"}, line)
         self.report({"INFO"}, "wrote %d of %d animations over %d bones and %d sequences, "
                               "%d -> %d bytes: %s%s"
                               % (len(r["wrote"]), r["anims"], r["bones"], r["sequences"],
@@ -2823,6 +2825,45 @@ def _cloth_bumps(context, arm_obj, filepath):
         out.append("%s mesh %d is cloth and %s %s a $bumpmap: %s"
                    % (name, k, ", ".join(mats), "carries" if len(mats) == 1 else "carry",
                       "; ".join(said)))
+    return out
+
+
+def _expression_key_warnings(context, arm_obj, filepath):
+    """A WARNING line naming each key of the expression files the written model loads that
+    names none of its flex controllers, and one per file that cannot be read."""
+    try:
+        m = mdl.Mdl(filepath)
+    except (OSError, ValueError):
+        return []
+    controllers = [c.name for c in m.flexcontrollers]
+    roots = _roots(context, arm_obj, filepath)
+    if not controllers or not roots:
+        return []
+    content = blender_import.Content(roots)
+    base = os.path.splitext(os.path.basename(m.name.replace("\\", "/")))[0]
+    out, files, read = [], [], []
+    for rel in ("expressions/%s_expressions.vfe" % base, "expressions/expressions.vfe"):
+        b = content.read(rel)
+        if b is None:
+            continue
+        name = os.path.basename(content.where(rel).split("!")[-1])
+        try:
+            files.append(vfe.read_flex_settings(b))
+            read.append(name)
+        except ValueError as e:
+            out.append("%s could not be read, so its keys were not checked: %s" % (name, e))
+    unnamed = vfe.keys_naming_no_controller(controllers, files)
+    if unnamed:
+        said = ["%s (%s%s)" % (key, ", ".join(users[:3]),
+                               " and %d more" % (len(users) - 3) if len(users) > 3 else "")
+                for key, users in unnamed.items()]
+        out.append("%d key%s of %s name%s no flex controller of %s, so the game puts %s "
+                   "weight on controller 0, %s: %s%s"
+                   % (len(said), "" if len(said) == 1 else "s", " and ".join(read),
+                      "s" if len(said) == 1 else "", os.path.basename(filepath),
+                      "its" if len(said) == 1 else "their", controllers[0],
+                      ", ".join(said[:8]),
+                      " and %d more" % (len(said) - 8) if len(said) > 8 else ""))
     return out
 
 
@@ -3320,6 +3361,8 @@ class EXPORT_OT_vtmb_mdl_scratch(bpy.types.Operator, ExportHelper):
                                said))
         for line in _cloth_bumps(context, obj, self.filepath):
             self.report({"WARNING"}, line)
+        for line in _expression_key_warnings(context, obj, self.filepath):
+            self.report({"WARNING"}, line)
         _report_inverted(self, r.get("hull_inverted"))
         if hull is not None and typed is not None:
             self.report({"INFO"}, "the hull was fitted to the mesh, %.0f %.0f %.0f .. %.0f "
@@ -3395,7 +3438,7 @@ def register():
     # Dependency order: a module has to be reloaded before anything that imports it, or the
     # importer keeps the old object and the reload buys nothing.
     for m in (checksum, sections, relocs, normal_table, cloth, mdl, mdl_write, mdl_build,
-              mdl_rebuild, mesh_write, paths, phy, tth, vmt_write, vpk, vtx, vtx_write,
+              mdl_rebuild, mesh_write, paths, phy, tth, vfe, vmt_write, vpk, vtx, vtx_write,
               vtx_rebuild, bone_templates, blender_dialogs,
               blender_import, blender_export, blender_flex_preview, blender_scratch,
               blender_templates, blender_panel):
