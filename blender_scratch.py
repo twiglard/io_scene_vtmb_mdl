@@ -863,13 +863,20 @@ def scene_hitboxes(d, arm_obj, bone_index, scale=1.0):
         for obj in boxes.get(k, ()):
             want = obj.parent_bone if obj.parent_type == "BONE" else ""
             if want not in bone_index:
-                raise Refused("hitbox %r is on bone %r, which is not being written"
-                              % (obj.name, want or "<none>"))
+                export_mod.ask("accessory_bone_not_written", obj.name,
+                               "hitbox %r is on bone %r, which is not being written"
+                               % (obj.name, want or "<none>"), [_leave_out_choice(obj)])
+                continue
             lo, hi = export_mod.hitbox_extent(obj, scale)
             recs.append((bone_index[want], int(obj.get("vtmb_hitbox_group") or 0), lo, hi))
         build_mod.add_hitbox(d, recs, names.get(k, "default"))
         nbox += len(recs)
     return nbox, len(ords)
+
+
+def _leave_out_choice(obj):
+    return ("leave", "Leave it out", "%s is left out of the file, and the rest is written as "
+            "the scene has it" % obj.name)
 
 
 def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
@@ -935,8 +942,10 @@ def add_attachments(d, arm_obj, bone_index, scale=1.0):
     for obj in export_mod.accessory_objects(arm_obj)[0]:
         want = obj.parent_bone if obj.parent_type == "BONE" else ""
         if want not in bone_index:
-            raise Refused("attachment %r is on bone %r, which is not being written"
-                          % (obj.name, want or "<none>"))
+            export_mod.ask("accessory_bone_not_written", obj.name,
+                           "attachment %r is on bone %r, which is not being written"
+                           % (obj.name, want or "<none>"), [_leave_out_choice(obj)])
+            continue
         local = export_mod.bone_space(obj)
         rows = [[local[r][c] / (scale if c == 3 else 1.0) for c in range(4)]
                 for r in range(3)]
@@ -1403,7 +1412,8 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
     build_mod.set_cdtextures(d, paths_mod.cdtexture_list(cdtexture))
     stray = export_mod.stray_accessories(arm_obj, eyes=True)
     if stray:
-        raise Refused(export_mod.stray_text(stray))
+        export_mod.ask("stray_empties", None, export_mod.stray_text(stray),
+                       [export_mod.LEAVE_STRAY_OBJECTS_CHOICE])
     bone_index = add_bones(d, arm_obj, scale, surfaceprop)
     if not bone_index:
         raise Refused("the armature has no bones")

@@ -3394,6 +3394,11 @@ def stray_accessories(arm_obj, eyes=False):
     return sorted(out)
 
 
+LEAVE_STRAY_OBJECTS_CHOICE = ("leave", "Leave them out",
+                              "Each object named is written as deleted, and the rest as the "
+                              "scene has it")
+
+
 def stray_text(stray):
     one = len(stray) == 1
     names = ", ".join("%s %r" % x for x in stray[:6])
@@ -3466,17 +3471,23 @@ def _record_ordinal(obj):
     return None if None in got else (keys, tuple(int(x) for x in got))
 
 
-def _refuse_or_keep(site, obj, can_keep_file_record, text):
-    if not can_keep_file_record:
+def _ask_about_empty(site, obj, text, can_keep_file_record, can_leave_out):
+    choices = ([("keep", "Keep the file's record",
+                 "%s is written as the file has it, and the rest as the scene has it"
+                 % obj.name)] if can_keep_file_record else [])
+    if can_leave_out:
+        choices.append(("leave", "Leave it out",
+                       "%s is left out of the file, as deleting it would, and the rest is "
+                       "written as the scene has it" % obj.name))
+    if not choices:
         raise build_mod.Refused(text)
-    ask(site, obj.name, text,
-        [("keep", "Keep the file's record",
-          "%s is written as the file has it, and the rest as the scene has it" % obj.name)])
+    return ask(site, obj.name, text, choices)
 
 
-def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False):
-    """The file bone index an accessory empty is mounted on, or None where the user kept
-    the file's record, which only `can_keep_file_record` offers.
+def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False,
+                    can_leave_out=False):
+    """The file bone index an accessory empty is mounted on, or the user's answer "keep" or
+    "leave", which only `can_keep_file_record` and `can_leave_out` offer.
 
     An empty whose bone Blender deleted passes to the first surviving ancestor, which is
     where `remove_bone` already put the file's own record. One on a deleted bone the user
@@ -3486,9 +3497,10 @@ def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False):
            "Relations), or %s" % _DELETE.get(what, "delete it"))
     want = obj.parent_bone if obj.parent_type == "BONE" else ""
     if not want:
-        return _refuse_or_keep("accessory_empty_unparented", obj, can_keep_file_record,
-                               "%s %r is not parented to a bone, so nothing says which bone "
-                               "it moves with. %s" % (what, obj.name, fix))
+        return _ask_about_empty("accessory_empty_unparented", obj,
+                                "%s %r is not parented to a bone, so nothing says which bone "
+                                "it moves with. %s" % (what, obj.name, fix),
+                                can_keep_file_record, can_leave_out)
     for b in m.bones:
         if bmap.get(b.name) == want or (b.name == want and b.name not in bmap
                                         and want in getattr(m, "deleted_bones_kept", ())):
@@ -3499,9 +3511,10 @@ def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False):
         name = gone[name]
         if name in bmap:
             return next(b.index for b in m.bones if b.name == name)
-    return _refuse_or_keep("accessory_bone_not_in_model", obj, can_keep_file_record,
-                           "%s %r is on bone %r, which is not one this model carries. %s"
-                           % (what, obj.name, want, fix))
+    return _ask_about_empty("accessory_bone_not_in_model", obj,
+                            "%s %r is on bone %r, which is not one this model carries. %s"
+                            % (what, obj.name, want, fix),
+                            can_keep_file_record, can_leave_out)
 
 
 def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()):
@@ -3518,9 +3531,10 @@ def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()
             if rec is not None:
                 out.append(rec)
             continue
-        bi = _accessory_bone(obj, m, arm_obj, bmap, "attachment", rec is not None)
-        if bi is None:
+        bi = _accessory_bone(obj, m, arm_obj, bmap, "attachment", rec is not None, True)
+        if bi == "keep":
             out.append(rec)
+        if bi in ("keep", "leave"):
             continue
         local = bone_space(obj)
         out.append((str(obj.get("vtmb_attachment") or obj.name),
@@ -3579,9 +3593,10 @@ def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
                 if rec is not None:
                     recs.append(rec)
                 continue
-            bi = _accessory_bone(obj, m, arm_obj, bmap, "hitbox", rec is not None)
-            if bi is None:
+            bi = _accessory_bone(obj, m, arm_obj, bmap, "hitbox", rec is not None, True)
+            if bi == "keep":
                 recs.append(rec)
+            if bi in ("keep", "leave"):
                 continue
             lo, hi = hitbox_extent(obj, scale)
             recs.append((bi, int(obj.get("vtmb_hitbox_group") or 0), lo + hi))
@@ -6789,18 +6804,18 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         raise build_mod.Refused(_stale_stamps_text(stale, source))
     stray = stray_accessories(arm_obj)
     kept_stray_empties = []
-    if stray and {k for k, _n in stray} <= {"attachment", "hitbox", "hitbox set"}:
-        ask("stray_accessories", None, stray_text(stray),
-            [("keep", "Keep the file's records",
-              "Each empty named is written as the file has it, as if it were still under "
-              "the armature, and one the scene added is left out")])
+    keepable = {k for k, _n in stray} <= {"attachment", "hitbox", "hitbox set"}
+    if stray and ask("stray_accessories", None, stray_text(stray),
+                     ([("keep", "Keep the file's records",
+                        "Each empty named is written as the file has it, as if it were still "
+                        "under the armature, and one the scene added is left out")]
+                      if keepable else [])
+                     + [LEAVE_STRAY_OBJECTS_CHOICE]) == "keep":
         # No stamp names the armature a stray came from, so one whose record this
         # armature's own empties still hold belongs to another armature.
         own = {_record_ordinal(o) for o in arm_obj.children_recursive} | {None}
         kept_stray_empties = [o for o in (bpy.data.objects[n] for _k, n in stray)
                               if _record_ordinal(o) not in own]
-    elif stray:
-        raise build_mod.Refused(stray_text(stray))
     # Before anything is read off the scene: Shift+D copies the stamps, so two objects can
     # claim one model and the file has one mesh per model to put them in. A copy the export
     # can tell apart is dropped and reported; one it cannot is refused, since taking either
