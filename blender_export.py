@@ -7565,7 +7565,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # list and that is the whole of a default export rather than a scene that belongs
         # to another file. A file of no vertex at all, null.mdl's form, has nothing to
         # supply.
-        raise SceneRefused("no scene mesh belongs to %s" % os.path.basename(source))
+        ask("no_scene_mesh_of_file", None,
+            "no scene mesh belongs to %s" % os.path.basename(source),
+            [("carry", "Write it with no mesh field ticked",
+              "Every model is carried from the file as unticking Positions, Normals, UVs and "
+              "Weights would, and the animations and other edits are written")])
+        mesh_fields = ()
     # Decision 21: a removed eyeball's mesh and a deleted object's model leave the file.
     # Dropped just before the emit, so every pass above walks the donor's mesh numbering.
     drops = {}
