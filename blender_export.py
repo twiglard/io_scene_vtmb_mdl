@@ -260,7 +260,8 @@ def bone_map(m, arm_obj):
     before this did.
 
     A record more than one pose bone claims goes to `_one_claimant` rather than to whichever
-    came first in `pose.bones`, whose order is the armature's and not the user's.
+    came first in `pose.bones`, whose order is the armature's and not the user's. Where it
+    names none, the export asks to append every claimant as a new bone.
     """
     dbs = arm_obj.data.bones
     claims = _stash_claims(arm_obj)
@@ -271,12 +272,17 @@ def bone_map(m, arm_obj):
             continue
         got = _one_claimant(b.name, names)
         if got is None:
-            raise build_mod.Refused(
+            listed = ", ".join(repr(n) for n in sorted(names))
+            ask("bones_claim_one_file_bone", b.name,
                 "%d bones say they came from %r -- %s -- and none of them is still called "
                 "that, so nothing in the scene says which one is the record. Rename one "
                 "back to %r, or clear vtmb_bone_name on the copies to have them appended "
-                "as new bones instead"
-                % (len(names), b.name, ", ".join(repr(n) for n in sorted(names)), b.name))
+                "as new bones instead" % (len(names), b.name, listed, b.name),
+                [("append", "Append them all as new bones",
+                  "%s are written as new bones and file bone %r is removed, its weights and "
+                  "records passing to its parent, as clearing vtmb_bone_name on them would "
+                  "do, and the rest as the scene has it" % (listed, b.name))])
+            continue
         stash[b.name] = got
     out, taken = {}, set()
     for b in m.bones:
