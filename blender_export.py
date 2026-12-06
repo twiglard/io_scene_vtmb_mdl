@@ -108,7 +108,7 @@ answers = {}
 _ignored_stale_objects = set()
 # Pointers of the objects the user picked, for the running export, to write a model that
 # several objects claim. The other claimants are left out.
-_picked_model_objects = set()
+picked_model_objects = set()
 
 
 def ask(site, instance, text, choices):
@@ -744,8 +744,27 @@ def _one_model(objs):
     own = [o for o in objs if o.data.get("vtmb_model_label") == o.data.name]
     if len(own) == 1:
         return own[0]
-    picked = [o for o in objs if o.as_pointer() in _picked_model_objects]
+    picked = [o for o in objs if o.as_pointer() in picked_model_objects]
     return picked[0] if len(picked) == 1 else None
+
+
+def pick_model_claimants(m, source):
+    """Asks which object writes each model that several objects claim, none of them the one
+    the import made, and records the pick for the running export. The operator calls it
+    before listing the meshes to place, so the picked object's Object-mode move is written."""
+    for label, names in duplicate_models(m, source)[1]:
+        text = ("%s claim model %r and none of them is the one the import made -- its mesh "
+                "datablock is still called what vtmb_model_label says. The file holds one "
+                "mesh per model, so unparent all but one from the armature, or clear "
+                "vtmb_index and the bodypart stamps on the copies"
+                % (", ".join(repr(n) for n in names), label))
+        got = ask("objects_claim_one_model", label, text,
+                  [(n, "Write %s" % n,
+                    "%s is written as model %r, %s left out of the file, and the rest as "
+                    "the scene has it" % (n, label, " and ".join(x for x in names if x != n)
+                                          + (" is" if len(names) == 2 else " are")))
+                   for n in names[:3]])
+        picked_model_objects.add(bpy.data.objects[got].as_pointer())
 
 
 def duplicate_models(m, source):
@@ -916,7 +935,7 @@ def new_model_objects(m, source, arm_obj):
     for objs in _model_claims(m, source).values():
         claimed |= set(id(o) for o in objs)
         got = _one_model(objs) if len(objs) > 1 else None
-        if got is not None and got.as_pointer() not in _picked_model_objects:
+        if got is not None and got.as_pointer() not in picked_model_objects:
             copies |= set(id(o) for o in objs if o is not got)
     return sorted((o for o in arm_obj.children
                    if o.type == "MESH" and not o.get("vtmb_phy_hull")
@@ -2843,7 +2862,7 @@ def scratch_skin_rows(d, arm_obj, mesh_objs):
         raise SceneRefused("the armature's skin family is %d, but its skin table holds %d"
                            % (fam, len(rows)))
     have = {t.name: k for k, t in enumerate(d.textures)}
-    col_ref = {}
+    col_ref, one_family = {}, False
     for obj in mesh_objs:
         refs = [int(x) for x in obj.get("vtmb_skinrefs") or ()]
         moves = slot_moves(obj)[0]
@@ -2863,7 +2882,9 @@ def scratch_skin_rows(d, arm_obj, mesh_objs):
                     [("one_family", "Write only the skin family on screen",
                       "The file carries one skin family, family %d, which the scene shows, "
                       "and the other %d are not written" % (fam, len(rows) - 1))])
-                return len(d.skin)
+                one_family = True
+    if one_family:
+        return len(d.skin)
     width = len(d.skin[0])
     out = []
     for f, row in enumerate(rows):
@@ -6256,6 +6277,27 @@ def _mesh_local_choice(obj):
             "cleared, and the rest as the scene has it" % obj.name)
 
 
+def _pick_hull_on_bone(hulls):
+    """The one of `hulls`, all on one bone, that the user picks to write as its solid."""
+    names = [h.name for h in hulls]
+    bone = hulls[0].parent_bone
+    if len(names) == 2:
+        text = ("%s and %s are both collision hulls on bone %r, and the engine finds a "
+                "bone's solid by name, first match winning: delete one of the two. Nothing "
+                "was written" % (names[0], names[1], bone))
+    else:
+        text = ("%s are all collision hulls on bone %r, and the engine finds a bone's solid "
+                "by name, first match winning: delete all but one. Nothing was written"
+                % (", ".join(names), bone))
+    got = ask("hulls_on_one_bone", bone, text,
+              [(n, "Use %s" % n,
+                "%s is written as bone %r's solid, %s left out of the .phy, and the rest as "
+                "the scene has it" % (n, bone, " and ".join(x for x in names if x != n)
+                                      + (" is" if len(names) == 2 else " are")))
+               for n in names[:3]])
+    return hulls[names.index(got)]
+
+
 def _no_phy_choice():
     return ("no_phy", "Write the model with no .phy",
             "No .phy is written, as deleting every collision hull object would do, so the "
@@ -6574,11 +6616,12 @@ def hulls_phy(arm_obj, d, scale, stem):
     prop's solid, since studiomdl writes all three from one `GetSurfaceProp`
     (`write.cpp:195`): 4727 of the 4757 shipped solids named for a bone carry their bone's,
     and 2268 of the 2564 others the header's. `scene_collision_text` goes after
-    `editparams`. Raises `SceneRefused` on two hulls on one bone, two hulls on the
-    armature with none on a bone, more than one solid with no parent, or collision text that
-    fails its check. A hull on a bone the armature has not got asks, and leaving it out
-    writes the rest, or no `.phy` when no hull is left. A hull on the armature beside others
-    asks which to write, and a dent asks to write the part's convex hull.
+    `editparams`. Raises `SceneRefused` on two hulls on the armature with none on a bone, or
+    collision text that fails its check. A hull on a bone the armature has not got asks, and
+    leaving it out writes the rest, or no `.phy` when no hull is left. A hull on the armature
+    beside others and several hulls on one bone ask which to write. A dent asks to write the
+    part's convex hull or no `.phy`, and more than one solid with no parent whether to write
+    no `.phy`.
 
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
@@ -6638,7 +6681,7 @@ def hulls_phy(arm_obj, d, scale, stem):
         return {"surfaces": [surf], "text": text[:-1] + tail + b"\0", "solids": [name],
                 "joints": 0, "totalmass": totalmass, "parts": len(surf.ledges),
                 "breaks": phy_mod.break_count(tail)}
-    owner, dents = {}, []
+    on_bone = {}
     for o in objs:
         k = at.get(o.parent_bone)
         if k is None:
@@ -6647,11 +6690,12 @@ def hulls_phy(arm_obj, d, scale, stem):
                 "solid is named for its bone: parent it to one (Ctrl+P > Bone). Nothing was "
                 "written" % (o.name, o.parent_bone), [_leave_hull_out_choice(o)])
             continue
-        if k in owner:
-            raise SceneRefused(
-                "%s and %s are both collision hulls on bone %r, and the engine finds a "
-                "bone's solid by name, first match winning: delete one of the two. Nothing "
-                "was written" % (owner[k][0].name, o.name, o.parent_bone))
+        on_bone.setdefault(k, []).append(o)
+    owner, dents = {}, []
+    for k, hulls in on_bone.items():
+        o = hulls[0]
+        if len(hulls) > 1:
+            o = _pick_hull_on_bone(hulls)
         surf, bad = hull_surface(o, scale, with_dents_filled=True)
         dents += [(o.name, n, c) for n, c in bad]
         owner[k] = (o, surf)
@@ -7090,24 +7134,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                               if _record_ordinal(o) not in own]
     # Before anything is read off the scene: Shift+D copies the stamps, so two objects can
     # claim one model and the file has one mesh per model to put them in. A copy the export
-    # can tell apart is dropped and reported; one it cannot is refused, since taking either
-    # discards the other's edits whole.
+    # can tell apart is dropped and reported; one it cannot asks which to write, since
+    # taking either discards the other's edits whole.
+    pick_model_claimants(m, source)
     dup_models, dup_clash = duplicate_models(m, source)
-    for label, names in dup_clash:
-        text = ("%s claim model %r and none of them is the one the import made -- its mesh "
-                "datablock is still called what vtmb_model_label says. The file holds one "
-                "mesh per model, so unparent all but one from the armature, or clear "
-                "vtmb_index and the bodypart stamps on the copies"
-                % (", ".join(repr(n) for n in names), label))
-        got = ask("objects_claim_one_model", label, text,
-                  [(n, "Write %s" % n,
-                    "%s is written as model %r, %s left out of the file, and the rest as "
-                    "the scene has it" % (n, label, " and ".join(x for x in names if x != n)
-                                          + (" is" if len(names) == 2 else " are")))
-                   for n in names[:3]])
-        _picked_model_objects.add(bpy.data.objects[got].as_pointer())
-    if dup_clash:
-        dup_models, dup_clash = duplicate_models(m, source)
     if dup_clash:
         label, names = dup_clash[0]
         raise build_mod.Refused(
@@ -7733,7 +7763,7 @@ def export_actions(*args, **kwargs):
         return _export_actions(*args, **kwargs)
     finally:
         _ignored_stale_objects.clear()
-        _picked_model_objects.clear()
+        picked_model_objects.clear()
 
 
 def export_action(context, arm_obj, source, dest, anim_name="", **kw):

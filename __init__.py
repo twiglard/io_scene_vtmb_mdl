@@ -1778,6 +1778,7 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
             # this the bone positions, the poses, the accessories and the face all go in
             # unscaled while `fit_hull` alone divides.
             arm_scale = float(obj.get("vtmb_scale", 1.0) or 1.0)
+            blender_export.pick_model_claimants(m, src)
             objs = (list(blender_export.mesh_objects(m, src).values())
                     + blender_export.new_model_objects(m, src, obj))
             eye_vmts = {}
@@ -1845,6 +1846,7 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
         finally:
             context.scene.frame_set(frame)
             blender_export.answers = {}
+            blender_export.picked_model_objects.clear()
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
         if self.target != NONE:
