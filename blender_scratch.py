@@ -619,7 +619,8 @@ def add_cloth(d, obj, verts, faces, npin, flip=False, origins=None):
 
 def meshless_model(d, allowed):
     """Where the scene wrote no bodypart, one holding one model of no mesh, as `null.mdl`
-    and 11 more shipped files carry, or Refused unless `allowed`. True when it wrote one.
+    and 11 more shipped files carry, which asks first unless `allowed`. True when it wrote
+    one.
 
     0 of the 4445 shipped models carry `numbodyparts` 0, and zero bodyparts reach
     `vtx_write.to_bytes` and die on `at["bodyparts"]`, which is BUGS 135.
@@ -627,9 +628,14 @@ def meshless_model(d, allowed):
     if d.bodyparts:
         return False
     if not allowed:
-        raise Refused("the armature owns no mesh. Parent a mesh to it or bind one with "
-                      "an Armature modifier naming it, or tick Skeleton without mesh for "
-                      "an animation-only file")
+        export_mod.ask("armature_owns_no_mesh", None,
+                       "the armature owns no mesh. Parent a mesh to it or bind one with "
+                       "an Armature modifier naming it, or tick Skeleton without mesh for "
+                       "an animation-only file",
+                       [("skeleton", "Write a skeleton with no mesh",
+                         "The file holds one bodypart of one model with no mesh, as ticking "
+                         "Skeleton without mesh does, so the game draws nothing of the "
+                         "model")])
     build_mod.add_model(d, [], model="null")
     return True
 
@@ -1030,10 +1036,15 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0):
         if j is None and (bi, param) in left_out:
             continue
         if j is None:
-            raise Refused("%s: material %r is the eye of eyeball %d, and no eyeball empty "
-                          "on its model carries vtmb_eyeball %d. Restore the empty, or "
-                          "delete vtmb_eye_slots from the object's custom properties to "
-                          "write the mesh as an ordinary one" % (name, mat, param, param))
+            export_mod.ask("eye_material_without_eyeball", "%s/%s" % (name, mat),
+                           "%s: material %r is the eye of eyeball %d, and no eyeball empty "
+                           "on its model carries vtmb_eyeball %d. Restore the empty, or "
+                           "delete vtmb_eye_slots from the object's custom properties to "
+                           "write the mesh as an ordinary one" % (name, mat, param, param),
+                           [("ordinary", "Write it as an ordinary mesh",
+                             "%s's mesh of material %r is written as a mesh that is no eye, "
+                             "and the rest as the scene has it" % (name, mat))])
+            continue
         struct.pack_into("<2i", d.bodyparts[bi].kids[0].kids[k].raw, 0x18, 1, j)
         eyed.add((bi, j))
     out["unmeshed"] = [(_model_name(d.bodyparts[bi].kids[0]), j) for bi in sorted(at)
@@ -1104,9 +1115,9 @@ def add_springbones(d, arm_obj, bone_index):
     ones this scene authored follow in bone order. A tombstoned chain is one the scene has
     taken away and no record is written for it.
 
-    An unresolvable start or end bone is refused rather than skipped, the way an attachment
-    on a bone that is not being written is: a chain silently dropped is a garment that goes
-    stiff with nothing said.
+    An unresolvable start bone is refused rather than skipped, the way an attachment on a
+    bone that is not being written is: a chain silently dropped is a garment that goes stiff
+    with nothing said. An unresolvable end bone asks whether to run the chain to the leaf.
     """
     claimed, add, _drop = export_mod.spring_chains(arm_obj)
     n = 0
@@ -1117,9 +1128,17 @@ def add_springbones(d, arm_obj, bone_index):
         end = pb.get("vtmb_spring_end")
         if end:
             if end not in bone_index:
-                raise Refused("spring bone chain %r ends at %r, which is not being written"
-                              % (pb.name, end))
-            endbone = bone_index[end]
+                export_mod.ask("spring_end_not_written", pb.name,
+                               "spring bone chain %r ends at %r, which is not being written"
+                               % (pb.name, end),
+                               [("leaf", "Run the chain to the leaf",
+                                 "Chain %r is written with no end bone, as an empty "
+                                 "vtmb_spring_end gives, so it runs from its start bone's "
+                                 "first child to the leaf, and the rest as the scene has it"
+                                 % pb.name)])
+                endbone = -1
+            else:
+                endbone = bone_index[end]
         else:
             endbone = -1
         fields = dict((field, float(pb[key]))
