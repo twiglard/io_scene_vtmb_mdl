@@ -1175,11 +1175,15 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     `scene_sequences`, and an action no imported sequence cites gets one of its own."""
     moved, unfitted, unkeepable, written = 0, [], [], []
     for act in _ordered(actions):
-        poses = sample_action(context, arm_obj, act, d, scale, use_range)
-        if not poses:
-            raise Refused("action %r has no frames" % act.name)
         mode = export_mod.root_motion_mode(act, root_motion, donor=False,
                                            default="extract")
+        if mode is None:
+            continue
+        poses = sample_action(context, arm_obj, act, d, scale, use_range)
+        if poses is None:
+            continue
+        if not poses:
+            raise Refused("action %r has no frames" % act.name)
         movements = ()
         if mode in ("extract", "in_place"):
             mvs, poses = write_mod.extract_root_motion(build_mod._skeleton(d), poses)
@@ -1207,7 +1211,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
         # dialog to fill.
         build_mod.add_sequence(d, act.name, a, act.get("vtmb_activity", activity),
                                int(act.get("vtmb_seq_flags", 0)))
-    return len(actions), moved, unfitted, unkeepable, seqs
+    return len(written), moved, unfitted, unkeepable, seqs
 
 
 def add_poseparams(d, arm_obj):

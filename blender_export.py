@@ -121,8 +121,16 @@ def ask(site, instance, text, choices):
     return got
 
 
+def _leave_action_out_choice(name):
+    return ("leave", "Leave this action out",
+            "%s is not written, and the rest is written as the scene has it. With a donor "
+            "the file keeps the animation the action would replace; without one, each "
+            "sequence blending it is left out" % name)
+
+
 def root_motion_mode(action, chosen, donor=True, default="keep"):
-    """Which of the four writes this action's travel takes.
+    """Which of the four writes this action's travel takes, or None where the user
+    answered to leave the action out.
 
     `chosen` is the export dialog's setting and forces every action unless it is
     `per_action`, which reads the action instead. An action with no stamp falls back to
@@ -145,11 +153,14 @@ def root_motion_mode(action, chosen, donor=True, default="keep"):
         mode = default if nmv is None else ("keep" if nmv else "none")
     mode = str(mode)
     if mode not in ROOT_MOTION_MODES:
-        ask("root_motion_mode", action.name,
-            "action %r carries %s %r, which is none of %s"
-            % (action.name, MODE_ATTR, mode, ", ".join(ROOT_MOTION_MODES)),
-            [("unstamped", "Write it as an action with no stamp",
-              "The mode its vtmb_movements count gives, else the export's default")])
+        got = ask("root_motion_mode", action.name,
+                  "action %r carries %s %r, which is none of %s"
+                  % (action.name, MODE_ATTR, mode, ", ".join(ROOT_MOTION_MODES)),
+                  [("unstamped", "Write it as an action with no stamp",
+                    "The mode its vtmb_movements count gives, else the export's default"),
+                   _leave_action_out_choice(action.name)])
+        if got == "leave":
+            return None
         nmv = action.get("vtmb_movements")
         mode = default if nmv is None else ("keep" if nmv else "none")
     return "extract" if (mode == "keep" and not donor) else mode
@@ -303,25 +314,34 @@ def _det3(w):
             + w[0][2] * (w[1][0] * w[2][1] - w[1][1] * w[2][0]))
 
 
-def unwritable_scale(pbs, world, frame):
-    """Why this frame cannot be written, naming the bone, or None if it can.
+def unwritable_scale(pbs, world, frame, without_scale=False):
+    """(question site, why) naming the bone, or None if this frame can be written.
 
     Parents precede their children in the file, so a scale that came down the chain names
-    the bone it started on rather than the first descendant to notice it.
+    the bone it started on rather than the first descendant to notice it. `without_scale`
+    passes a scaled bone that still has volume.
     """
     for pb, w in zip(pbs, world):
         sc = tuple(pb.scale)
-        if any(abs(x - 1.0) > POSE_SCALE_EPS for x in sc):
-            return ("%r is scaled (%.4g, %.4g, %.4g) at frame %d. A v2531 bone holds a "
+        singular = abs(_det3(w)) < SINGULAR_DET
+        if any(abs(x - 1.0) > POSE_SCALE_EPS for x in sc) and (singular or not without_scale):
+            return ("pose_bone_without_volume" if singular else "pose_bone_scaled",
+                    "%r is scaled (%.4g, %.4g, %.4g) at frame %d. A v2531 bone holds a "
                     "position and a rotation and has no scale field, so there is nowhere "
                     "to write this: key the scale back to 1 and build the size into the "
                     "geometry instead" % (pb.name, sc[0], sc[1], sc[2], frame))
-        if abs(_det3(w)) < SINGULAR_DET:
-            return ("%r has no volume at frame %d, so its pose matrix cannot be inverted "
+        if singular:
+            return ("pose_bone_without_volume",
+                    "%r has no volume at frame %d, so its pose matrix cannot be inverted "
                     "and no child of it can be taken back into its frame. A constraint or "
                     "a driver is the usual cause where the bone's own scale reads 1"
                     % (pb.name, frame))
     return None
+
+
+def _without_scale(mat):
+    loc, rot, _scale = mat.decompose()
+    return mathutils.Matrix.LocRotScale(loc, rot, None)
 
 
 def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_keys=False,
@@ -334,7 +354,7 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
 
     `keep_missing` with `anim`: a bone of `m` the armature lacks keeps `anim`'s own pose.
     A bone the user kept in the file after deleting it keeps `anim`'s pose, or its rest
-    where there is no `anim`.
+    where there is no `anim`. None where the user answered to leave the action out.
     """
     bmap = bone_map(m, arm_obj)
     missing = [b.name for b in m.bones if b.name not in bmap]
@@ -345,8 +365,11 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
                            % (refused[0], len(refused) - 1))
     pbs = [arm_obj.pose.bones[bmap[b.name]] if b.name in bmap else None for b in m.bones]
     scene = context.scene
-    out = []
-    for f in frames:
+    ad = arm_obj.animation_data
+    name = ad.action.name if ad is not None and ad.action is not None else None
+    frames, out, k, without_scale = list(frames), [], 0, False
+    while k < len(frames):
+        f = frames[k]
         scene.frame_set(f)
         own = None
         if missing:
@@ -356,11 +379,23 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
         world = [_rows(pb.matrix, scale) if pb is not None else own_world[i]
                  for i, pb in enumerate(pbs)]
         bad = unwritable_scale([pb for pb in pbs if pb is not None],
-                               [w for pb, w in zip(pbs, world) if pb is not None], f)
+                               [w for pb, w in zip(pbs, world) if pb is not None], f,
+                               without_scale)
         if bad:
-            # `Refused` and not ValueError: both operators turn it into one clean line and
-            # no traceback, which is what a limit of the format deserves.
-            raise build_mod.Refused(bad)
+            site, why = bad
+            choices = [_leave_action_out_choice(name)]
+            if site == "pose_bone_scaled":
+                choices.insert(0, ("without_scale", "Write it without the scale",
+                                   "Each bone keeps the position and rotation Blender shows, "
+                                   "and the game draws the scaled bone at unit scale"))
+            if ask(site, name, why, choices) == "leave":
+                return None
+            # Every frame is written unscaled, the ones before this included.
+            out, k, without_scale = [], 0, True
+            continue
+        if without_scale:
+            world = [_rows(_without_scale(pb.matrix), scale) if pb is not None else w
+                     for pb, w in zip(pbs, world)]
         if root_motion_in_keys and anim is not None and anim.movements:
             off = mdl_mod.mat_inverse(mdl_mod.root_motion_matrix(anim, f))
             world = [mdl_mod.mat_mul(off, w) for w in world]
@@ -369,6 +404,7 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
             if pb is None:
                 local[i] = own[i]
         out.append(local)
+        k += 1
     return write_mod.unwind_signs(out)
 
 
@@ -2429,6 +2465,8 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
                 lo, hi = act.frame_range
                 frames = list(range(int(round(lo)), int(round(hi)) + 1))
                 mode = root_motion_mode(act, root_motion)
+                if mode is None:
+                    continue
                 try:
                     poses = read_poses(context, arm_obj, m, frames, scale, m.anims[index],
                                        root_motion_in_keys=(mode == "keep" and root_motion_in_keys
@@ -2436,6 +2474,8 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
                                        keep_missing=True)
                 except SceneRefused as exc:
                     why.append("%s: %s" % (act.name, exc))
+                    continue
+                if poses is None:
                     continue
                 movements = None
                 if mode == "extract":
@@ -6969,12 +7009,16 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 raise SceneRefused("%s: empty frame range" % action.name)
 
             mode = root_motion_mode(action, root_motion)
+            if mode is None:
+                continue
             # "extract" wants the motion still in the poses, so it is only taken back out
             # when the donor's own blocks are the ones being kept.
             poses = read_poses(context, arm_obj, m, frames, scale, anim,
                                root_motion_in_keys=(mode == "keep"
                                                     and root_motion_in_keys
                                                     and bool(action.get("vtmb_root_motion"))))
+            if poses is None:
+                continue
             movements = None
             if mode == "extract":
                 movements, poses = write_mod.extract_root_motion(m, poses)
@@ -7011,7 +7055,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             # out and nothing for "keep" to keep: an appended animation either has the
             # blocks fitted here or has none.
             mode = root_motion_mode(action, root_motion, donor=False, default="extract")
+            if mode is None:
+                continue
             poses = read_poses(context, arm_obj, m, frames, scale)
+            if poses is None:
+                continue
             movements = ()
             if mode == "extract":
                 movements, poses = write_mod.extract_root_motion(m, poses)
