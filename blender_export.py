@@ -3642,7 +3642,7 @@ def hitbox_extent(obj, scale):
     and comes back without a bounding-box walk.  0 of the 14151 shipped boxes has a zero
     extent on any axis, so nothing here has to survive a degenerate one.  Shared by the
     donor path and `blender_scratch.scene_hitboxes`, so what a box empty means has one
-    definition and the turn is refused on both.
+    definition and a turn asks the same question on both.
     """
     local = bone_space(obj)
     mid = [local[r][3] / scale for r in range(3)]
@@ -3654,8 +3654,18 @@ def hitbox_extent(obj, scale):
                    - (1.0 if r == c else 0.0))
                for c in range(3) for r in range(3))
     if turn > 1e-3:
-        raise build_mod.Refused("hitbox %r is turned %.4f out of its bone's axes, and "
-                                "mstudiobbox_t carries no rotation" % (obj.name, turn))
+        got = ask("hitbox_turned", obj.name,
+                  "hitbox %r is turned %.4f out of its bone's axes, and mstudiobbox_t "
+                  "carries no rotation" % (obj.name, turn),
+                  [("enclose", "Write the box that encloses it",
+                    "%s is written as the box along its bone's axes that encloses the turned "
+                    "one, which is larger than the box the scene shows, and the rest as the "
+                    "scene has it" % obj.name),
+                   ("unturned", "Write it unturned",
+                    "%s is written at its size along its bone's axes, as if its rotation "
+                    "were cleared, and the rest as the scene has it" % obj.name)])
+        if got == "enclose":
+            half = [sum(abs(local[r][c]) for c in range(3)) / scale for r in range(3)]
     return (tuple(a - b for a, b in zip(mid, half)),
             tuple(a + b for a, b in zip(mid, half)))
 
