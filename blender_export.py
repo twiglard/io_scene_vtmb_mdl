@@ -5189,10 +5189,23 @@ def _apply_params(rec, params, names, where):
     """One sequence's paramindex/paramstart/paramend, resolved back from names.
 
     The resolve and its refusal live in `mdl_build` beside the rest of the record
-    layout, so a check can reach them without Blender.
+    layout, so a check can reach them without Blender. A name the file does not carry asks
+    first whether to write that axis with none.
     """
     if params is None:
         return 0
+    params = list(params)
+    for k, p in enumerate(params[:2]):
+        name = str(p.get("name") or "")
+        if name and name not in names:
+            ask("pose_parameter_not_in_file", "%s/%d" % (where, k),
+                "sequence %r: pose parameter %r on axis %d is not one the file carries -- "
+                "it has %s" % (where, name, k, ", ".join(n for n in names if n) or "none"),
+                [("none", "Write the axis with no pose parameter",
+                  "Axis %d of sequence %r is written naming no pose parameter, as both axes "
+                  "of most shipped sequences are, and the rest as the scene has it"
+                  % (k, where))])
+            params[k] = {}
     idx, start, end = build_mod.encode_params(params, names, "sequence %r: " % where)
     was = (struct.unpack_from("<2i", rec.raw, mdl_mod.SEQ_PARAMINDEX),
            struct.unpack_from("<2f", rec.raw, mdl_mod.SEQ_PARAMSTART),
