@@ -2767,7 +2767,7 @@ def _scratch_sequences(arm_obj, actions):
     written = [(a, k) for k, a in enumerate(blender_scratch._ordered(actions))]
     try:
         plan, skipped = blender_scratch.plan_sequences(arm_obj, written)
-    except blender_scratch.Refused as exc:
+    except (blender_scratch.Refused, blender_export.Question) as exc:
         return len(stash), 0, [], str(exc)
     return len(stash), len(plan), skipped, None
 

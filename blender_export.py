@@ -5213,16 +5213,26 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
             moves["reordered"] = build_mod.reorder_sequences(d, order)
             n += moves["reordered"]
 
+    added = []
     for x in stash[len(head):]:
         cells = [list(col) for col in x.get("blends") or ()]
         first = str(cells[0][0]) if cells and cells[0] else ""
+        label = str(x.get("label") or first)
         if first not in index:
-            raise SceneRefused("the sequence the scene added blends animation %r, which the "
-                               "file does not have" % first)
-        build_mod.add_sequence(d, str(x.get("label") or first), index[first],
-                               x.get("activity"), int(x.get("flags") or 0))
-        moves["added"].append(str(x.get("label") or first))
+            ask("added_sequence_animation_not_in_file", label,
+                "the sequence the scene added blends animation %r, which the file does not "
+                "have" % first,
+                [("leave", "Leave this sequence out",
+                  "Sequence %r is not added, and the rest is written as the scene has it"
+                  % label)])
+            continue
+        build_mod.add_sequence(d, label, index[first], x.get("activity"),
+                               int(x.get("flags") or 0))
+        moves["added"].append(label)
+        added.append(x)
         n += 1
+    # The records below pair with stash entries by position.
+    stash = head + added
 
     if not stash:
         # Nothing to match, and the two-value early return this used to take made every
@@ -5449,9 +5459,13 @@ def _apply_seq_tail(rec, s, labels, bones):
         out = []
         for name in al:
             if str(name) not in labels:
-                raise build_mod.Refused(
+                ask("autolayer_label_not_in_file", rec.name,
                     "sequence %r auto-layers %r, which the file has no sequence called"
-                    % (rec.name, str(name)))
+                    % (rec.name, str(name)),
+                    [("leave", "Leave that entry out",
+                      "Sequence %r's auto-layer list is written without %r, and the rest "
+                      "as the scene has it" % (rec.name, str(name)))])
+                continue
             out.append(labels[str(name)])
         if list(rec.extra.get("autolayers") or []) != out:
             rec.extra["autolayers"], n = out, n + 1
@@ -5521,10 +5535,13 @@ def _apply_knockbacks(rec, kbs, bones):
                 at = g * 4 + t
                 allowed = t < min(abs(counts[g]), 4)
                 if bool(txt) and not allowed:
-                    raise build_mod.Refused(
+                    ask("knockback_activity_past_count", rec.name,
                         "knockback %d of sequence %r names activity %r in slot %d of group "
                         "%d, which its own count of %d does not reach"
-                        % (k, rec.name, str(txt), t, g, counts[g]))
+                        % (k, rec.name, str(txt), t, g, counts[g]),
+                        [("leave", "Leave out the names past the count",
+                          "Each name past its group's count is written as none, which the "
+                          "game never reads, and the rest as the scene has it")])
                 v = str(txt) or None if allowed else None
                 if flat[at] != v:
                     n += 1

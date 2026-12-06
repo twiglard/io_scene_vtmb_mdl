@@ -1256,6 +1256,12 @@ class _Cells(object):
 _KNOCKBACK_NAMES = tuple(0x78 + t * 4 for t in range(16))
 
 
+def _leave_sequence_out_choice(label):
+    return ("leave", "Leave this sequence out",
+            "Sequence %r is left out, and each action it cites that no other sequence cites "
+            "gets a sequence of its own, as with any action no sequence cites" % label)
+
+
 def plan_sequences(arm_obj, written):
     """([(stash entry, grid of animation indices)], [labels left out]) for the stash.
 
@@ -1263,8 +1269,8 @@ def plan_sequences(arm_obj, written):
     and named -- an export handed no actions, or the first few of a file's, writes only the
     sequences whose every cell it has, since writing one short of a cell would play another
     animation in its place -- and an action it cited gets one of its own. A name two actions
-    could be is refused, and so is a cell the stash holds as "", the file's own index having
-    named nothing.
+    could be, a cell the stash holds as "" (the file's own index named nothing), and a grid
+    that is ragged or over 16 by 16 each ask, and an entry left out is listed the same way.
     """
     cells = _Cells(arm_obj, written)
     out, skipped = [], []
@@ -1275,11 +1281,18 @@ def plan_sequences(arm_obj, written):
         gx = len(blends)
         gy = max((len(col) for col in blends), default=0)
         if not gx or not gy or any(len(col) != gy for col in blends):
-            raise Refused("sequence %d, %r, has a blend grid of %s cells, which is not a "
-                          "grid" % (k, label, [len(col) for col in blends]))
+            export_mod.ask("blend_cells_not_a_grid", label,
+                           "sequence %d, %r, has a blend grid of %s cells, which is not a "
+                           "grid" % (k, label, [len(col) for col in blends]),
+                           [_leave_sequence_out_choice(label)])
+            skipped.append(label)
+            continue
         if gx > 16 or gy > 16:
-            raise Refused("sequence %d, %r, has a %d x %d blend grid; the record holds 16 x "
-                          "16" % (k, label, gx, gy))
+            export_mod.ask("blend_grid_over_16", label,
+                           "sequence %d, %r, has a %d x %d blend grid; the record holds 16 x "
+                           "16" % (k, label, gx, gy), [_leave_sequence_out_choice(label)])
+            skipped.append(label)
+            continue
         grid, why, missing = [], [], False
         for x, col in enumerate(blends):
             row = []
@@ -1292,18 +1305,26 @@ def plan_sequences(arm_obj, written):
                 row.append(a)
             grid.append(row)
         if why:
-            raise Refused("sequence %r: %s" % (label, "; ".join(why)))
+            export_mod.ask("blend_cell_ambiguous", label,
+                           "sequence %r: %s" % (label, "; ".join(why)),
+                           [_leave_sequence_out_choice(label)])
+            skipped.append(label)
+            continue
         if missing or all(a is None for row in grid for a in row):
             skipped.append(label)
             continue
         empty = [(x, y) for x, row in enumerate(grid) for y, a in enumerate(row)
                  if a is None and not blends[x][y]]
         if empty:
-            raise Refused("sequence %r has blend cell%s %s naming no animation -- the "
-                          "file's own index there named none. Pick one with the cell's "
-                          "button, drawn (kept), in the Dope Sheet's VTMB sequence panel"
-                          % (label, "" if len(empty) == 1 else "s",
-                             ", ".join("%d, %d" % c for c in empty)))
+            export_mod.ask("blend_cell_names_no_animation", label,
+                           "sequence %r has blend cell%s %s naming no animation -- the "
+                           "file's own index there named none. Pick one with the cell's "
+                           "button, drawn (kept), in the Dope Sheet's VTMB sequence panel"
+                           % (label, "" if len(empty) == 1 else "s",
+                              ", ".join("%d, %d" % c for c in empty)),
+                           [_leave_sequence_out_choice(label)])
+            skipped.append(label)
+            continue
         out.append((s, grid))
     return out, skipped
 
