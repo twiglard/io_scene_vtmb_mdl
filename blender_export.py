@@ -4754,11 +4754,16 @@ def _apply_eye_meshes(d, m, source, at, gone=None):
                     continue
                 k = pos.get(int(param))
                 if k is None:
-                    raise build_mod.Refused(
+                    ask("eye_mesh_without_eyeball", "%s/%d" % (obj.name, j),
                         "%s: file mesh %d is the eye of eyeball %d, and the model has no "
                         "such record and no eyeball empty claims it. Restore the empty, or "
                         "delete vtmb_eye_slots from the object's custom properties to "
-                        "write the mesh as an ordinary one" % (obj.name, j, int(param)))
+                        "write the mesh as an ordinary one" % (obj.name, j, int(param)),
+                        [("ordinary", "Write it as an ordinary mesh",
+                          "%s's file mesh %d is written as a mesh that is no eye, and the "
+                          "rest as the scene has it" % (obj.name, j))])
+                    want[bi, mi, j] = (0, 0)
+                    continue
                 want[bi, mi, j] = (1, k)
     changed, meshed = 0, set()
     for (bi, mi, j), v in sorted(want.items()):
@@ -5543,7 +5548,8 @@ def _apply_seq_tail(rec, s, labels, bones):
 
     The four string fields and the three arrays go through `rec.extra`, which is where
     `mdl_build` re-emits them from; the scalars are packed straight into the 764-byte
-    record, whose pointer words `mdl_build` zeroes and re-patches on its own.
+    record, whose pointer words `mdl_build` zeroes and re-patches on its own. A scalar
+    holding the wrong count of numbers asks whether to leave the record's value as it is.
     """
     n = 0
     for key, fmt, at in _SEQ_SCALARS:
@@ -5553,8 +5559,14 @@ def _apply_seq_tail(rec, s, labels, bones):
         # a Blender ID property array is neither a list nor a tuple
         v = list(v) if hasattr(v, "__len__") and not isinstance(v, (str, bytes)) else [v]
         if len(v) != struct.calcsize(fmt) // 4:
-            raise build_mod.Refused("sequence %r: %s wants %d number(s), the scene has %d"
-                                    % (rec.name, key, struct.calcsize(fmt) // 4, len(v)))
+            ask("sequence_field_wrong_count", rec.name,
+                "sequence %r: %s wants %d number(s), the scene has %d"
+                % (rec.name, key, struct.calcsize(fmt) // 4, len(v)),
+                [("unset", "Write %s as if the stash did not set it" % key,
+                  "Sequence %r's %s keeps the file's value, or on an export without a donor "
+                  "the default, and the rest is written as the scene has it"
+                  % (rec.name, key))])
+            continue
         v = [int(x) if fmt.endswith("i") else float(x) for x in v]
         if list(struct.unpack_from(fmt, rec.raw, at)) != v:
             n += 1
