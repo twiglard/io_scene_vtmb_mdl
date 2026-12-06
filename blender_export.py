@@ -3135,10 +3135,7 @@ def spring_start(k, have, off):
         ask("spring_chain_off_past_mask", str(k),
             "spring bone chain %d cannot start switched off: the engine sets bit "
             "%d of a 32-bit mask for it, which belongs to chain %d"
-            % (k, k % SPRING_MASK_BITS, k % SPRING_MASK_BITS),
-            [("on", "Write the chain switched on",
-              "Chain %d starts running in game, as a chain the scene never switched off "
-              "does, and the rest is written as the scene has it" % k)])
+            % (k, k % SPRING_MASK_BITS, k % SPRING_MASK_BITS), [_spring_on_choice(k)])
         return start
     return -1 - start
 
@@ -6215,6 +6212,12 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False):
         return phy_mod.build_surface(ledges, tag), dents
     except phy_mod.PhyError as e:
         raise SceneRefused("%s: %s. Nothing was written" % (obj.name, e)) from None
+
+
+def _spring_on_choice(k):
+    return ("on", "Write the chain switched on",
+            "Chain %d starts running in game, as a chain the scene never switched off does, "
+            "and the rest is written as the scene has it" % k)
 
 
 def _mesh_local_choice(obj):

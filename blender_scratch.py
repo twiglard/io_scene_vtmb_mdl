@@ -1107,6 +1107,13 @@ def scene_mouth(d, arm_obj, bone_index):
     return 1
 
 
+def _leaf_choice(name):
+    return ("leaf", "Run the chain to the leaf",
+            "Chain %r is written with no end bone, as an empty vtmb_spring_end gives, so it "
+            "runs from its start bone's first child to the leaf, and the rest as the scene "
+            "has it" % name)
+
+
 def add_springbones(d, arm_obj, bone_index):
     """Every spring bone chain the scene authors, on the bone it starts at. Returns the count.
 
@@ -1117,7 +1124,8 @@ def add_springbones(d, arm_obj, bone_index):
 
     An unresolvable start bone is refused rather than skipped, the way an attachment on a
     bone that is not being written is: a chain silently dropped is a garment that goes stiff
-    with nothing said. An unresolvable end bone asks whether to run the chain to the leaf.
+    with nothing said. An end bone not written or not below the start asks whether to run
+    the chain to the leaf, and chain 32 or later switched off whether to switch it on.
     """
     claimed, add, _drop = export_mod.spring_chains(arm_obj)
     n = 0
@@ -1125,26 +1133,40 @@ def add_springbones(d, arm_obj, bone_index):
         if pb.name not in bone_index:
             raise Refused("spring bone chain %r starts at a bone that is not being written"
                           % pb.name)
+        start = bone_index[pb.name]
         end = pb.get("vtmb_spring_end")
-        if end:
-            if end not in bone_index:
-                export_mod.ask("spring_end_not_written", pb.name,
-                               "spring bone chain %r ends at %r, which is not being written"
-                               % (pb.name, end),
-                               [("leaf", "Run the chain to the leaf",
-                                 "Chain %r is written with no end bone, as an empty "
-                                 "vtmb_spring_end gives, so it runs from its start bone's "
-                                 "first child to the leaf, and the rest as the scene has it"
-                                 % pb.name)])
-                endbone = -1
-            else:
+        endbone = -1
+        if end and end not in bone_index:
+            export_mod.ask("spring_end_not_written", pb.name,
+                           "spring bone chain %r ends at %r, which is not being written"
+                           % (pb.name, end), [_leaf_choice(pb.name)])
+        elif end:
+            up, steps = bone_index[end], 0
+            while up >= 0 and up != start and steps <= len(d.bones):
+                up = struct.unpack_from("<i", d.bones[up].raw, 0x04)[0]
+                steps += 1
+            if up == start:
                 endbone = bone_index[end]
-        else:
-            endbone = -1
+            else:
+                export_mod.ask("spring_end_bone_not_below_start_without_donor", pb.name,
+                               "spring bone chain %r ends at %r, which is not below its "
+                               "start bone. The engine walks up from the end bone and stops "
+                               "at the start bone's index, so the chain it builds would not "
+                               "contain %r" % (pb.name, end, pb.name),
+                               [_leaf_choice(pb.name)])
+        disabled = bool(pb.get("vtmb_spring_disabled"))
+        k = len(d.springbones)
+        if disabled and k >= build_mod.SPRING_MASK_BITS:
+            export_mod.ask("spring_chain_off_past_mask", str(k),
+                           "spring bone chain %d cannot start switched off: the engine sets "
+                           "bit %d of a 32-bit mask for it, which belongs to chain %d"
+                           % (k, k % build_mod.SPRING_MASK_BITS,
+                              k % build_mod.SPRING_MASK_BITS),
+                           [export_mod._spring_on_choice(k)])
+            disabled = False
         fields = dict((field, float(pb[key]))
                       for _at, key, field in export_mod.SPRING_KEYS if key in pb)
-        build_mod.add_springbone(d, bone_index[pb.name], endbone,
-                                 bool(pb.get("vtmb_spring_disabled")), **fields)
+        build_mod.add_springbone(d, start, endbone, disabled, **fields)
         n += 1
     return n
 
