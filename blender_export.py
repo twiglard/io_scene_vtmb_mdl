@@ -6223,6 +6223,13 @@ def _mesh_local_choice(obj):
             "cleared, and the rest as the scene has it" % obj.name)
 
 
+def _no_phy_choice():
+    return ("no_phy", "Write the model with no .phy",
+            "No .phy is written, as deleting every collision hull object would do, so the "
+            "game has no collision or ragdoll for the model. A .phy already beside the output "
+            "is left as it is")
+
+
 def _convex_hull_choice():
     return ("convex", "Write each concave part as its convex hull",
             "The dents are filled in: each loose part named is written as the convex hull of "
@@ -6574,9 +6581,10 @@ def hulls_phy(arm_obj, d, scale, stem):
     if whole:
         o = whole[0]
         surf, bad = hull_surface(o, scale, with_dents_filled=True)
-        if bad:
-            ask("hull_part_concave", None, _dents_text([(o.name, n, c) for n, c in bad]),
-                [_convex_hull_choice()])
+        if bad and ask("hull_part_concave", None,
+                       _dents_text([(o.name, n, c) for n, c in bad]),
+                       [_convex_hull_choice(), _no_phy_choice()]) == "no_phy":
+            return None
         totalmass = float(arm_obj.get("vtmb_phy_totalmass", PHY_TOTALMASS))
         vol = phy_mod.surface_volume(surf)
 
@@ -6614,8 +6622,9 @@ def hulls_phy(arm_obj, d, scale, stem):
         surf, bad = hull_surface(o, scale, with_dents_filled=True)
         dents += [(o.name, n, c) for n, c in bad]
         owner[k] = (o, surf)
-    if dents:
-        ask("hull_part_concave", None, _dents_text(dents), [_convex_hull_choice()])
+    if dents and ask("hull_part_concave", None, _dents_text(dents),
+                     [_convex_hull_choice(), _no_phy_choice()]) == "no_phy":
+        return None
     if not owner:
         return None
     order = sorted(owner)
@@ -6629,10 +6638,12 @@ def hulls_phy(arm_obj, d, scale, stem):
 
     roots = [d.bones[k].name for k in order if parent_of(k) < 0]
     if len(roots) > 1:
-        raise SceneRefused(
+        ask("ragdoll_in_pieces", None,
             "the collision hulls on %s each have no hull on any ancestor bone, so the "
             "ragdoll would be in %d pieces: give a bone above them all a hull. Nothing was "
-            "written" % (", ".join(repr(n) for n in roots), len(roots)))
+            "written" % (", ".join(repr(n) for n in roots), len(roots)),
+            [_no_phy_choice()])
+        return None
     totalmass = float(arm_obj.get("vtmb_phy_totalmass", PHY_TOTALMASS))
     vols = [phy_mod.surface_volume(owner[k][1]) for k in order]
 
