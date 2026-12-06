@@ -5363,11 +5363,18 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
     while fresh < len(stash) and stash[len(stash) - 1 - fresh].get("new"):
         fresh += 1
     head = stash[:len(stash) - fresh]
-    for k, x in enumerate(head):
-        if x.get("new"):
-            raise SceneRefused("the armature's sequence %d of %d is one the scene added, and "
-                               "an added sequence is appended, so it has to be the last"
-                               % (k, len(stash)))
+    late = next((k for k, x in enumerate(head) if x.get("new")), None)
+    if late is not None:
+        ask("added_sequence_before_file_sequence", None,
+            "the armature's sequence %d of %d is one the scene added, and an added sequence "
+            "is appended, so it has to be the last" % (late, len(stash)),
+            [("append", "Write the added sequences last",
+              "The sequences the scene added are appended after the file's, in the order "
+              "the armature lists them, so the file orders them differently from the "
+              "scene, and the rest is written as the scene has it")])
+        stash = ([x for x in stash if not x.get("new")]
+                 + [x for x in stash if x.get("new")])
+        head = [x for x in stash if not x.get("new")]
     # Before any removal, so a Keep answer leaves the file's list as it was.
     left = list(d.seqs)
     for label, src in seq_tombstones(arm_obj):
