@@ -1228,6 +1228,14 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
         poses = sample_action(context, arm_obj, act, d, scale, use_range)
         if poses is None:
             continue
+        if not poses and use_range:
+            if export_mod._answer_empty_scene_range(
+                    act, "action %r has no frames" % act.name, context.scene.frame_start,
+                    context.scene.frame_end) is None:
+                continue
+            poses = sample_action(context, arm_obj, act, d, scale)
+            if poses is None:
+                continue
         if not poses:
             raise Refused("action %r has no frames" % act.name)
         movements = ()
