@@ -707,6 +707,14 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
     total_unskinned = total_kept = 0
     crowded, cloths, stray, seams = [], [], [], []
     for obj in mesh_objs:
+        if not obj.data.polygons:
+            export_mod.ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name,
+                           [_leave_mesh_out_choice(obj)])
+            continue
+        if export_mod.uv_layer_of(obj)[0] is None:
+            export_mod.ask("mesh_without_uv_layer", obj.name, "%s has no UV layer" % obj.name,
+                           [_leave_mesh_out_choice(obj)])
+            continue
         runs, unskinned, kept, _why, _edits, origins = split_mesh(obj, bone_index,
                                                                   scale)
         total_unskinned += unskinned
@@ -761,6 +769,12 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                 add_cloth(d, obj, cverts, cfaces, npin, cflip, corig)
                 cloths.append((obj.name, npin, len(cverts)))
     return list(d.faces), total_unskinned, total_kept, crowded, cloths, stray, seams
+
+
+def _leave_mesh_out_choice(obj):
+    return ("leave", "Leave it out",
+            "%s is not written, as the export with a donor leaves out an appended mesh it "
+            "cannot write, and the rest is written as the scene has it" % obj.name)
 
 
 _ARM = ("upperarm", "forearm", "hand", "finger", "thumb")
@@ -983,7 +997,7 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0):
             continue
         per.setdefault(bi, []).extend((int(o["vtmb_eyeball"]), not model, o.name, o)
                                       for o in objs)
-    at = {}
+    at, left_out = {}, set()
     for bi in sorted(per):
         mr = d.bodyparts[bi].kids[0]
         pos = at[bi] = {}
@@ -993,9 +1007,16 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0):
                 continue
             want = obj.parent_bone if obj.parent_type == "BONE" else ""
             if want not in bone_index:
-                raise Refused("eyeball %r is on bone %r, which is not being written -- "
-                              "parent it to a bone of the armature"
-                              % (obj.name, want or "<none>"))
+                export_mod.ask("eyeball_bone_not_written", obj.name,
+                               "eyeball %r is on bone %r, which is not being written -- "
+                               "parent it to a bone of the armature"
+                               % (obj.name, want or "<none>"),
+                               [("leave", "Leave the eyeball out",
+                                 "%s is not written, each mesh drawn as its eye is written "
+                                 "as an ordinary mesh, and the rest as the scene has it"
+                                 % obj.name)])
+                left_out.add((bi, i))
+                continue
             rec = build_mod.Rec(bytearray(140))
             struct.pack_into("<i", rec.raw, 0x04, bone_index[want])
             export_mod._apply_eyeball(d, rec, obj, scale, out)
@@ -1006,6 +1027,8 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0):
     eyed = set()
     for bi, k, param, name, mat in eye_meshes:
         j = at.get(bi, {}).get(param)
+        if j is None and (bi, param) in left_out:
+            continue
         if j is None:
             raise Refused("%s: material %r is the eye of eyeball %d, and no eyeball empty "
                           "on its model carries vtmb_eyeball %d. Restore the empty, or "
