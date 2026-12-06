@@ -2826,7 +2826,8 @@ def scratch_skin_rows(d, arm_obj, mesh_objs):
     `vtmb_skinrefs` stamp says which position of the armature's table it shows. The
     family on screen is the identity row itself; another family's record there is found
     by name or added with no skinref. A column no stamped slot shows, or one the families
-    agree on, draws the same record in every family.
+    agree on, draws the same record in every family. A material showing two positions the
+    families paint differently asks whether to write the family on screen alone.
     """
     rows, names, _nfile = skin_table(arm_obj)
     if len(rows) < 2 or not d.skin:
@@ -2850,9 +2851,13 @@ def scratch_skin_rows(d, arm_obj, mesh_objs):
                 continue
             was = col_ref.setdefault(t, r)
             if was != r and any(row[was] != row[r] for row in rows):
-                raise SceneRefused("material %r shows skin positions %d and %d, which the "
-                                   "other skin families paint differently"
-                                   % (mats[at].name, was, r))
+                ask("material_shows_two_skin_positions", mats[at].name,
+                    "material %r shows skin positions %d and %d, which the other skin "
+                    "families paint differently" % (mats[at].name, was, r),
+                    [("one_family", "Write only the skin family on screen",
+                      "The file carries one skin family, family %d, which the scene shows, "
+                      "and the other %d are not written" % (fam, len(rows) - 1))])
+                return len(d.skin)
     width = len(d.skin[0])
     out = []
     for f, row in enumerate(rows):
