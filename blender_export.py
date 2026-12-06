@@ -4270,9 +4270,9 @@ def cloth_repin(d, m, obj, e):
 def apply_flex(d, m, arm_obj):
     """The flex controller and flex rule arrays, rebuilt from the armature's QC lines.
 
-    (controllers, rules, added flexdescs). Raises Refused naming the line that would not
-    parse, rather than dropping it: a rule that silently vanishes takes a facial
-    expression with it and nothing downstream can tell.
+    (controllers, rules, added flexdescs). A rule line that does not parse asks, naming the
+    line, rather than being dropped: a rule that silently vanishes takes a facial
+    expression with it and nothing downstream can tell. Leave writes the other rules.
 
     `link` is written -1 the way studiomdl/write.cpp:943 does. The engine patches it in
     place on first use (client.dll 100c4351) from a process-global name table, so the
@@ -4310,20 +4310,28 @@ def apply_flex(d, m, arm_obj):
                           _op_key(r.extra["ops"])), []).append(r.extra["ops"])
     for line in rules:
         if "=" not in line:
-            raise build_mod.Refused("flex rule %r is not `<flexdesc> = <expression>`" % line)
+            ask("flex_rule_without_equals", line,
+                "flex rule %r is not `<flexdesc> = <expression>`" % line,
+                [_leave_rule_out_choice(line)])
+            continue
         target, expr = line.split("=", 1)
         target = target.strip()
         if not target:
-            raise build_mod.Refused("flex rule %r names no flex" % line)
+            ask("flex_rule_names_no_flex", line, "flex rule %r names no flex" % line,
+                [_leave_rule_out_choice(line)])
+            continue
         before = len(d.flexdescs)
         flex = build_mod.flexdesc_index(d, target)
-        added += len(d.flexdescs) - before
         try:
             ops = mdl_mod.parse_flex_expr(
                 expr, [_Named(n) for n in names],
                 [r.name or "" for r in d.flexdescs])
         except ValueError as e:
-            raise build_mod.Refused("flex rule %r: %s" % (line, e))
+            ask("flex_rule_does_not_parse", line, "flex rule %r: %s" % (line, e),
+                [_leave_rule_out_choice(line)])
+            del d.flexdescs[before:]
+            continue
+        added += len(d.flexdescs) - before
         raw = bytearray(12)
         struct.pack_into("<i", raw, 0, flex)
         blob = bytearray()
@@ -4336,6 +4344,12 @@ def apply_flex(d, m, arm_obj):
     d.flexcontrollers = ctls
     d.flexrules = recs
     return len(ctls), len(recs), added
+
+
+def _leave_rule_out_choice(line):
+    return ("leave", "Leave this rule out",
+            "Rule %r is not written, and the other rules are. A flex no other rule drives "
+            "is then driven by nothing" % line)
 
 
 def _op_key(blob):
