@@ -1448,7 +1448,11 @@ def scene_sequences(d, arm_obj, written, bone_index):
         rec = d.seqs[first + k]
         tail = {key: s[key] for key in s.keys()}
         kbs = list(s.get("knockbacks") or ())
-        unwritable = _unwritable_knockback(kbs, rec.name, arm_obj.name, bones)
+        if not all(kb.get("raw") for kb in kbs):
+            raise Refused("sequence %r of %s stashes knockbacks with no raw record, which "
+                          "an import before 2026-10-15 left. Re-import the model"
+                          % (rec.name, arm_obj.name))
+        unwritable = _unwritable_knockback(kbs, rec.name, bones)
         if unwritable is not None:
             site, text = unwritable
             export_mod.ask(site, rec.name, text,
@@ -1470,13 +1474,9 @@ def scene_sequences(d, arm_obj, written, bone_index):
     return out
 
 
-def _unwritable_knockback(kbs, seq, arm, bones):
+def _unwritable_knockback(kbs, seq, bones):
     """(site, text) for the first stashed knockback of sequence `seq` that cannot be written,
-    else None."""
-    if not all(kb.get("raw") for kb in kbs):
-        return ("knockback_without_raw_record",
-                "sequence %r of %s stashes knockbacks with no raw record, which an import "
-                "before 2026-10-15 left. Re-import the model" % (seq, arm))
+    else None. Each carries its raw record."""
     for j, kb in enumerate(kbs):
         if str(kb.get("bone") or "") not in bones:
             return ("knockback_bone_not_imported",
