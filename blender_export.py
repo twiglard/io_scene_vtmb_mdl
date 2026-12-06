@@ -6250,22 +6250,6 @@ def _ask_to_switch_spring_on(k):
           "and the rest is written as the scene has it" % k)])
 
 
-def _answer_empty_scene_range(action, text, a, b):
-    """Asks about the scene's frame range `a` to `b`, which holds no frame. Returns the
-    frames of `action`'s own range, or None when the action is to be left out."""
-    lo, hi = (int(round(f)) for f in action.frame_range)
-    if ask("scene_frame_range_empty", action.name, text,
-           [("own_range", "Write it over its own frame range",
-             "%s is written from frame %d to %d, its own range, where the scene's runs from "
-             "%d to %d, and the rest as the scene has it" % (action.name, lo, hi, a, b)),
-            _leave_action_out_choice(action.name)]) == "leave":
-        return None
-    frames = list(range(lo, hi + 1))
-    if not frames:
-        raise SceneRefused(text)
-    return frames
-
-
 def _mesh_local_choice(obj):
     return ("local", "Write it at its mesh-local positions",
             "%s is written where its mesh data puts it, as if its Object-mode move were "
@@ -7224,10 +7208,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             lo, hi = action.frame_range
             a = int(round(lo)) if frame_start is None else frame_start
             b = int(round(hi)) if frame_end is None else frame_end
-            frames = list(range(a, b + 1)) or _answer_empty_scene_range(
-                action, "%s: empty frame range" % action.name, a, b)
-            if frames is None:
-                continue
+            frames = list(range(a, b + 1))
+            if not frames:
+                raise SceneRefused("%s: empty frame range" % action.name)
 
             mode = root_motion_mode(action, root_motion)
             if mode is None:
@@ -7269,10 +7252,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             lo, hi = action.frame_range
             a = int(round(lo)) if frame_start is None else frame_start
             b = int(round(hi)) if frame_end is None else frame_end
-            frames = list(range(a, b + 1)) or _answer_empty_scene_range(
-                action, "%s: empty frame range" % action.name, a, b)
-            if frames is None:
-                continue
+            frames = list(range(a, b + 1))
+            if not frames:
+                raise SceneRefused("%s: empty frame range" % action.name)
             # No donor animation behind this one, so there is no root motion to take back
             # out and nothing for "keep" to keep: an appended animation either has the
             # blocks fitted here or has none.
