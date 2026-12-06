@@ -1451,7 +1451,7 @@ def scene_sequences(d, arm_obj, written, bone_index):
                            [("none", "Write the sequence with no knockbacks",
                              "Sequence %r is written with no knockback record, so it has no "
                              "melee reaction, and the rest as the scene has it" % rec.name)])
-            kbs = []
+            kbs = tail["knockbacks"] = []
         if kbs:
             rec.extra["knockbacks"] = [
                 build_mod.Rec(build_mod._z(bytes.fromhex(str(kb.get("raw"))),

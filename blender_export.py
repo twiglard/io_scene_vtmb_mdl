@@ -828,6 +828,7 @@ def placed(objs, arm_obj):
     object at its mesh-local positions instead.
     """
     inv = arm_obj.matrix_world.inverted()
+    written = {o.as_pointer() for o in objs}
     todo = []
     for obj in objs:
         rel = inv @ obj.matrix_world
@@ -839,7 +840,11 @@ def placed(objs, arm_obj):
                 "out in the file -- clear it before exporting" % obj.name,
                 [_mesh_local_choice(obj)])
             continue
-        users = [o.name for o in bpy.data.objects if o.data is obj.data and o is not obj]
+        # The claimants a pick left out are not written, so moving their mesh moves nothing
+        # in the file.
+        picked = obj.as_pointer() in picked_model_objects
+        users = [o.name for o in bpy.data.objects if o.data is obj.data and o is not obj
+                 and (o.as_pointer() in written or not picked)]
         if users:
             ask("moved_mesh_shared", obj.name,
                 "%s is moved in Object mode and shares its mesh with %s, so writing it where "
