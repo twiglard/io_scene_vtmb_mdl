@@ -1442,32 +1442,47 @@ def scene_sequences(d, arm_obj, written, bone_index):
         rec = d.seqs[first + k]
         tail = {key: s[key] for key in s.keys()}
         kbs = list(s.get("knockbacks") or ())
-        raws = [kb.get("raw") for kb in kbs]
-        if not all(raws):
-            raise Refused("sequence %r of %s stashes knockbacks with no raw record, which "
-                          "an import before 2026-10-15 left. Re-import the model"
-                          % (rec.name, arm_obj.name))
+        unwritable = _unwritable_knockback(kbs, rec.name, arm_obj.name, bones)
+        if unwritable is not None:
+            site, text = unwritable
+            export_mod.ask(site, rec.name, text,
+                           [("none", "Write the sequence with no knockbacks",
+                             "Sequence %r is written with no knockback record, so it has no "
+                             "melee reaction, and the rest as the scene has it" % rec.name)])
+            kbs = []
         if kbs:
-            for j, kb in enumerate(kbs):
-                if str(kb.get("bone") or "") not in bones:
-                    raise Refused("knockback %d of sequence %r drives bone %r, which the "
-                                  "armature has no bone imported as"
-                                  % (j, rec.name, str(kb.get("bone") or "")))
-            recs = []
-            for j, r in enumerate(raws):
-                raw = bytes.fromhex(str(r))
-                if len(raw) != mdl_mod.KNOCKBACK_STRIDE:
-                    raise Refused("knockback %d of sequence %r stashes %d bytes; the record "
-                                  "is %d" % (j, rec.name, len(raw), mdl_mod.KNOCKBACK_STRIDE))
-                recs.append(build_mod.Rec(build_mod._z(raw, *_KNOCKBACK_NAMES), None, None,
-                                          {"names": [None] * 16}))
-            rec.extra["knockbacks"] = recs
+            rec.extra["knockbacks"] = [
+                build_mod.Rec(build_mod._z(bytes.fromhex(str(kb.get("raw"))),
+                                           *_KNOCKBACK_NAMES),
+                              None, None, {"names": [None] * 16})
+                for kb in kbs]
         export_mod._apply_events(rec, s.get("events"))
         export_mod._apply_params(rec, s.get("params"), pp, rec.name)
         export_mod._apply_seq_tail(rec, tail, labels, bones)
     for k, acts in export_mod._first_citers(d, {a: act for act, a in written}).items():
         export_mod._apply_seq_action(d.seqs[k], acts)
     return out
+
+
+def _unwritable_knockback(kbs, seq, arm, bones):
+    """(site, text) for the first stashed knockback of sequence `seq` that cannot be written,
+    else None."""
+    if not all(kb.get("raw") for kb in kbs):
+        return ("knockback_without_raw_record",
+                "sequence %r of %s stashes knockbacks with no raw record, which an import "
+                "before 2026-10-15 left. Re-import the model" % (seq, arm))
+    for j, kb in enumerate(kbs):
+        if str(kb.get("bone") or "") not in bones:
+            return ("knockback_bone_not_imported",
+                    "knockback %d of sequence %r drives bone %r, which the armature has no "
+                    "bone imported as" % (j, seq, str(kb.get("bone") or "")))
+    for j, kb in enumerate(kbs):
+        size = len(bytes.fromhex(str(kb.get("raw"))))
+        if size != mdl_mod.KNOCKBACK_STRIDE:
+            return ("knockback_record_wrong_size",
+                    "knockback %d of sequence %r stashes %d bytes; the record is %d"
+                    % (j, seq, size, mdl_mod.KNOCKBACK_STRIDE))
+    return None
 
 
 def scene_cdtextures(arm_obj):
