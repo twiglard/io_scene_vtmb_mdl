@@ -645,14 +645,20 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0):
 
     Every key is encoded, none carried: the written numbering is Blender's and not the
     file's. A vertex a seam split takes the key's delta on every copy. An object imported
-    before `vtmb_flex_descs` raises Refused, since some of its keys sum two steps.
+    before `vtmb_flex_descs` asks whether to write no flexes, since some of its keys sum two
+    steps.
     """
     me = obj.data
     keys = me.shape_keys
     if keys is None or len(keys.key_blocks) < 2:
         return 0, 0
     if export_mod.prestamp_flexes(obj):
-        raise Refused(export_mod._summed_keys(obj.name))
+        export_mod.ask("shape_keys_summed_by_old_import_without_donor", obj.name,
+                       export_mod._summed_keys(obj.name),
+                       [("none", "Write it with no flexes",
+                         "%s is written with no flex records, so the file lacks its morphs, "
+                         "and the rest as the scene has it" % obj.name)])
+        return 0, 0
     copies = {}
     for k, run in enumerate(origins):
         for j, vi in enumerate(run):
