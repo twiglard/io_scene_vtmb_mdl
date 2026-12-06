@@ -1187,6 +1187,22 @@ def renamed_models(m, source):
     return out
 
 
+def _model_name_within_field(name):
+    """`name`, or after asking, the first 127 bytes of it, which `mstudiomodel_t.name`
+    holds with its terminator. Blender 5.3 keeps a datablock name of 200 bytes."""
+    b = name.encode("latin-1", "replace")
+    if len(b) <= 127:
+        return name
+    cut = b[:127].decode("latin-1")
+    ask("model_name_too_long", name,
+        "model name %r is %d bytes, and the field holds 127 plus a terminator"
+        % (name, len(b)),
+        [("cut", "Write the name cut to 127 bytes",
+          "The model is named %r in the file, and the rest is written as the scene has it"
+          % cut)])
+    return cut
+
+
 def renamed_bodyparts(m, source):
     """{bodypart index: the name the scene now gives it} for the bodyparts renamed.
 
@@ -4825,22 +4841,32 @@ def _add_mouth(d, m, arm_obj, mouth, out):
     lack = [k for k, v in (("bone", bone), ("forward", fwd), ("flex", flex))
             if v is None or v == ""]
     if lack:
-        raise build_mod.Refused("the armature's mouth carries no %s, and the donor has no "
-                                "mouth to keep a value from -- set it in the armature's VTMB "
-                                "eyeballs and mouth panel" % " and no ".join(lack))
+        ask("added_mouth_field_unset", None,
+            "the armature's mouth carries no %s, and the donor has no mouth to keep a value "
+            "from -- set it in the armature's VTMB eyeballs and mouth panel"
+            % " and no ".join(lack), [leave_mouth_out_choice()])
+        return 0
     bmap = bone_map(m, arm_obj)
     bi = next((b.index for b in m.bones if b.name == bone), None)
     if bi is None:
         bi = next((b.index for b in m.bones if bmap.get(b.name) == bone), None)
     if bi is None:
-        raise SceneRefused("the mouth is on bone %r, which is not one this model carries"
-                           % bone)
+        ask("added_mouth_bone_not_in_model", None,
+            "the mouth is on bone %r, which is not one this model carries" % bone,
+            [leave_mouth_out_choice()])
+        return 0
     raw = bytearray(20)
     struct.pack_into("<i3fi", raw, 0, bi, *[float(c) for c in fwd],
                      build_mod.flexdesc_index(d, flex))
     d.mouths.append(build_mod.Rec(raw))
     out["mouth_added"] = True
     return 1
+
+
+def leave_mouth_out_choice():
+    return ("leave", "Leave the mouth out",
+            "The file has no mouth record, as with no mouth set in the armature's VTMB "
+            "eyeballs and mouth panel, and the rest is written as the scene has it")
 
 
 def _eye_material(d, raw, off, name, added):
@@ -5623,6 +5649,27 @@ def _apply_knockbacks(rec, kbs, bones):
     return n
 
 
+def _events_within_field(events, label):
+    """`events`, each whose options are past the 63 bytes `mstudioevent_t.options` holds
+    with its terminator cut to them, after asking."""
+    limit = mdl_mod.EVENT_OPTIONS_LEN - 1
+    out = []
+    for e in events:
+        opt = str(e.get("options") or "").encode("latin1", "replace")
+        if len(opt) > limit:
+            cut = opt[:limit].decode("latin1")
+            ask("event_options_too_long", label,
+                "sequence %r: event %d options is %d bytes and the field holds %d plus a "
+                "terminator" % (label, int(e.get("event") or 0), len(opt), limit),
+                [("cut", "Write the options cut to %d bytes" % limit,
+                  "The event's options are written as %r, which the game reads as they "
+                  "stand, and the rest as the scene has it" % cut)])
+            e = {"cycle": e.get("cycle"), "event": e.get("event"), "type": e.get("type"),
+                 "options": cut}
+        out.append(e)
+    return out
+
+
 def _apply_events(rec, events):
     """Rewrite one sequence's mstudioevent_t array from the stash. Returns what moved.
 
@@ -5631,7 +5678,8 @@ def _apply_events(rec, events):
     """
     if events is None:
         return 0
-    out = build_mod.encode_events(events, "sequence %r: " % rec.name)
+    out = build_mod.encode_events(_events_within_field(events, rec.name),
+                                  "sequence %r: " % rec.name)
     if out == list(rec.extra.get("events") or []):
         return 0
     rec.extra["events"] = out
@@ -6362,9 +6410,9 @@ def scene_collision_text(arm_obj, source=None, content=None):
     """The text to write after `editparams`, out of the Text the import put on the armature
     as `vtmb_phy_collisiontext` (`phy.collision_text`, the `break` blocks): its bytes, b""
     when that Text was deleted, or None when the import made none, which keeps the donor's.
-    Raises `SceneRefused` when text that is neither the import's nor, with `source`, the
-    donor `.phy`'s fails `phy.check_collision_text`; text as shipped is never checked, and
-    two shipped files fail it."""
+    Asks when text that is neither the import's nor, with `source`, the donor `.phy`'s
+    fails `phy.check_collision_text`; text as shipped is never checked, and two shipped
+    files fail it."""
     if "vtmb_phy_collisiontext" not in arm_obj:
         return None
     t = arm_obj["vtmb_phy_collisiontext"]
@@ -6382,10 +6430,18 @@ def scene_collision_text(arm_obj, source=None, content=None):
     if s != was and (crc is None or t.get("vtmb_phy_crc") != crc):
         errs = phy_mod.check_collision_text(s)
         if errs:
-            raise SceneRefused(
-                "the collision text %r, the break blocks written after editparams: %s. Fix it "
-                "in the Text Editor, or delete the Text to write none. Nothing was written"
-                % (t.name, "; ".join(errs)))
+            choices = [("leave", "Leave the collision text out",
+                        "No break blocks are written after editparams, as deleting the Text "
+                        "does, and the rest is written as the scene has it")]
+            if was is not None:
+                choices.append(("keep", "Keep the file's collision text",
+                                "The .phy keeps the break blocks the file has, and the rest "
+                                "is written as the scene has it"))
+            got = ask("collision_text_with_errors", t.name,
+                      "the collision text %r, the break blocks written after editparams: %s. "
+                      "Fix it in the Text Editor, or delete the Text to write none. Nothing "
+                      "was written" % (t.name, "; ".join(errs)), choices)
+            return None if got == "keep" else b""
     return s.encode("latin-1")
 
 
@@ -6982,7 +7038,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # Both names are `char name[128]` inline, so writing either moves nothing.
     remodelled = {} if anim_only else renamed_models(m, source)
     for (bi, mi), name in sorted(remodelled.items()):
-        build_mod.set_model_name(d, bi, mi, name)
+        build_mod.set_model_name(d, bi, mi, _model_name_within_field(name))
     # A bodypart's name is a string-table offset, and `mdl_build.emit` lays the table out.
     rebodied = {} if anim_only else renamed_bodyparts(m, source)
     for bi, name in sorted(rebodied.items()):

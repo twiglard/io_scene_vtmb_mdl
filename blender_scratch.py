@@ -1065,7 +1065,7 @@ def scene_mouth(d, arm_obj, bone_index):
 
     The bone is a Blender name where the panel's picker set it and the file's where the
     import did, so both are tried. With no file to keep a value from, a field the stash
-    lacks raises Refused rather than being guessed.
+    lacks asks rather than being guessed.
     """
     mouth = arm_obj.get("vtmb_mouth")
     if not mouth:
@@ -1076,14 +1076,19 @@ def scene_mouth(d, arm_obj, bone_index):
     lack = [k for k, v in (("bone", bone), ("forward", fwd), ("flex", flex))
             if v is None or v == ""]
     if lack:
-        raise Refused("the armature's mouth carries no %s, and with no donor there is no "
-                      "value to keep -- set it in the armature's VTMB eyeballs and mouth "
-                      "panel" % " and no ".join(lack))
+        export_mod.ask("mouth_field_unset", None,
+                       "the armature's mouth carries no %s, and with no donor there is no "
+                       "value to keep -- set it in the armature's VTMB eyeballs and mouth "
+                       "panel" % " and no ".join(lack), [export_mod.leave_mouth_out_choice()])
+        return 0
     bi = bone_index.get(bone)
     if bi is None:
         bi = stash_bones(arm_obj, bone_index).get(bone)
     if bi is None:
-        raise Refused("the mouth is on bone %r, which is not being written" % bone)
+        export_mod.ask("mouth_bone_not_written", None,
+                       "the mouth is on bone %r, which is not being written" % bone,
+                       [export_mod.leave_mouth_out_choice()])
+        return 0
     raw = bytearray(20)
     struct.pack_into("<i3fi", raw, 0, bi, *[float(c) for c in fwd],
                      build_mod.flexdesc_index(d, flex))
