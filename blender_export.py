@@ -5504,10 +5504,17 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
                     elif 0 <= w < len(anim_names) and anim_names[w] == name:
                         a = w
                     else:
-                        raise SceneRefused(
+                        copies = [k for k, nm in enumerate(anim_names) if nm == name][:3]
+                        a = int(ask(
+                            "blend_animation_carried_twice", "%s/%d/%d" % (rec.name, x, y),
                             "sequence %r blends animation %r, which the file carries %d "
                             "times, and neither the stash nor the record says which"
-                            % (rec.name, name, anim_names.count(name)))
+                            % (rec.name, name, anim_names.count(name)),
+                            [(str(k), "Use animation %d" % k,
+                              "Cell %d, %d of sequence %r draws animation %d, one of the "
+                              "file's animations called %r, and the rest is written as the "
+                              "scene has it" % (x, y, rec.name, k, name))
+                             for k in copies]))
                 if struct.unpack_from("<h", rec.raw, at)[0] != a:
                     n += 1
                 struct.pack_into("<h", rec.raw, at, a)
