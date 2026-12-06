@@ -4402,7 +4402,9 @@ def apply_flex(d, m, arm_obj):
 
     (controllers, rules, added flexdescs). A rule line that does not parse asks, naming the
     line, rather than being dropped: a rule that silently vanishes takes a facial
-    expression with it and nothing downstream can tell. Leave writes the other rules.
+    expression with it and nothing downstream can tell. Leave writes the other rules. A
+    controller line that does not parse, or two controllers with one name, asks to write
+    the donor's controllers and rules, or none with no donor (`m` None).
 
     `link` is written -1 the way studiomdl/write.cpp:943 does. The engine patches it in
     place on first use (client.dll 100c4351) from a process-global name table, so the
@@ -4413,12 +4415,13 @@ def apply_flex(d, m, arm_obj):
     if not lines and not rules:
         return 0, 0, 0
 
-    ctls = []
+    ctls, unwritable = [], []
     for line in lines:
         try:
             t, lo, hi, name = flex_controller_fields(line)
         except ValueError as e:
-            raise build_mod.Refused(str(e))
+            unwritable.append(("flex_controller_does_not_parse", line, str(e)))
+            continue
         raw = bytearray(20)
         struct.pack_into("<iff", raw, 8, -1, lo, hi)
         ctls.append(build_mod.Rec(raw, name, None, {"type": t}))
@@ -4426,10 +4429,23 @@ def apply_flex(d, m, arm_obj):
     names = [c.name for c in ctls]
     # A rule resolves a controller by name, so a duplicate makes every rule naming it drive
     # the first silently. 0 of the 198 shipped models carry one.
-    dup = next((n for k, n in enumerate(names) if n in names[:k]), None)
-    if dup is not None:
-        raise build_mod.Refused("two flex controllers are named %r, and a rule names a "
-                                "controller by its name alone" % dup)
+    for dup in dict.fromkeys(n for k, n in enumerate(names) if n in names[:k]):
+        unwritable.append(("flex_controllers_share_name", dup,
+                           "two flex controllers are named %r, and a rule names a "
+                           "controller by its name alone" % dup))
+    for site, instance, text in unwritable:
+        if m is None:
+            ask(site + "_without_donor", instance, text,
+                [("none", "Write no flex controllers or rules",
+                  "The file carries no flex controllers and no flex rules, so nothing drives "
+                  "the face flexes in game, and the rest as the scene has it")])
+        else:
+            ask(site, instance, text,
+                [("keep", "Keep the file's flex controllers and rules",
+                  "The flex controller and rule lines on the armature are ignored, the file's "
+                  "own controllers and rules are written, and the rest as the scene has it")])
+    if unwritable:
+        return 0, 0, 0
     added = 0
     recs = []
     # A rule the scene did not touch keeps the donor's own op bytes, so an unedited export
