@@ -6630,7 +6630,7 @@ def hulls_phy(arm_obj, d, scale, stem):
     if whole:
         o = whole[0]
         surf, bad = hull_surface(o, scale, with_dents_filled=True)
-        if bad and ask("hull_part_concave", None,
+        if bad and ask("hull_part_concave_without_file_phy", None,
                        _dents_text([(o.name, n, c) for n, c in bad]),
                        [_convex_hull_choice(), _no_phy_choice()]) == "no_phy":
             return None
@@ -6671,7 +6671,7 @@ def hulls_phy(arm_obj, d, scale, stem):
         surf, bad = hull_surface(o, scale, with_dents_filled=True)
         dents += [(o.name, n, c) for n, c in bad]
         owner[k] = (o, surf)
-    if dents and ask("hull_part_concave", None, _dents_text(dents),
+    if dents and ask("hull_part_concave_without_file_phy", None, _dents_text(dents),
                      [_convex_hull_choice(), _no_phy_choice()]) == "no_phy":
         return None
     if not owner:
