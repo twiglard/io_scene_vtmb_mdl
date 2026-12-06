@@ -128,6 +128,25 @@ def _leave_action_out_choice(name):
             "sequence blending it is left out" % name)
 
 
+def leave_out_knockbacks_past_limit(d):
+    """Asks about each sequence carrying more knockback records than MAXSTUDIOKNOCKBACKS,
+    which `emit` refuses, and keeps that many of it."""
+    limit = build_mod.MAXSTUDIOKNOCKBACKS
+    for k, r in enumerate(d.seqs):
+        kbs = r.extra.get("knockbacks") or []
+        if len(kbs) <= limit:
+            continue
+        label = r.name if r.name else str(k)
+        ask("knockbacks_past_limit", label,
+            "sequence %r carries %d knockback records against MAXSTUDIOKNOCKBACKS %d, and "
+            "every melee walk clamps at that, so the records past it are written and never "
+            "run" % (label, len(kbs), limit),
+            [("leave", "Leave out the records past %d" % limit,
+              "The first %d are written, which are all the game runs, and the rest as the "
+              "scene has it" % limit)])
+        r.extra["knockbacks"] = kbs[:limit]
+
+
 def root_motion_mode(action, chosen, donor=True, default="keep"):
     """Which of the four writes this action's travel takes, or None where the user
     answered to leave the action out.
@@ -6407,10 +6426,11 @@ def hulls_phy(arm_obj, d, scale, stem):
     prop's solid, since studiomdl writes all three from one `GetSurfaceProp`
     (`write.cpp:195`): 4727 of the 4757 shipped solids named for a bone carry their bone's,
     and 2268 of the 2564 others the header's. `scene_collision_text` goes after
-    `editparams`. Raises `SceneRefused` on a dent, two hulls on one bone, a hull on the
-    armature beside any other, more than one solid with no parent, or collision text that
+    `editparams`. Raises `SceneRefused` on a dent, two hulls on one bone, two hulls on the
+    armature with none on a bone, more than one solid with no parent, or collision text that
     fails its check. A hull on a bone the armature has not got asks, and leaving it out
-    writes the rest, or no `.phy` when no hull is left.
+    writes the rest, or no `.phy` when no hull is left. A hull on the armature beside others
+    asks which to write.
 
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
@@ -6422,11 +6442,27 @@ def hulls_phy(arm_obj, d, scale, stem):
     at = {r.name: k for k, r in enumerate(d.bones)}
     whole = [o for o in objs if o.parent_type != "BONE"]
     if whole and len(objs) > 1:
-        raise SceneRefused(
-            "%s is a collision hull on the armature itself, a single-body prop's one solid, "
-            "beside %d other hull%s: parent it to a bone (Ctrl+P > Bone), or delete the "
-            "others. Nothing was written"
-            % (whole[0].name, len(objs) - 1, "" if len(objs) == 2 else "s"))
+        text = ("%s is a collision hull on the armature itself, a single-body prop's one "
+                "solid, beside %d other hull%s: parent it to a bone (Ctrl+P > Bone), or "
+                "delete the others. Nothing was written"
+                % (whole[0].name, len(objs) - 1, "" if len(objs) == 2 else "s"))
+        on_bones = [o for o in objs if o.parent_type == "BONE"]
+        choices = []
+        if len(whole) == 1:
+            choices.append(("armature_hull", "Write the armature's hull alone",
+                            "%s is written as a single-body prop's one solid, and the hulls "
+                            "on bones are left out" % whole[0].name))
+        if on_bones:
+            choices.append(("bone_hulls", "Write the hulls on bones",
+                            "The hulls on the armature itself are left out, and the hulls on "
+                            "bones are written as the ragdoll's solids"))
+        if not choices:
+            raise SceneRefused(text)
+        if ask("hull_on_armature_beside_others", whole[0].name, text,
+               choices) == "armature_hull":
+            objs = whole
+        else:
+            objs, whole = on_bones, []
     if whole:
         o = whole[0]
         surf, bad = hull_surface(o, scale)
@@ -7443,6 +7479,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if built is not None:
         build_mod.set_physicsbones(d, built["solids"])
         phy_rewrite = built_phy(d.checksum, built)
+    leave_out_knockbacks_past_limit(d)
     # The donor checksum is kept whether or not the .vtx is rewritten: the pair only
     # has to agree with each other, and the engine draws nothing when it does not.
     data = build_mod.emit(d, checksum=d.checksum)

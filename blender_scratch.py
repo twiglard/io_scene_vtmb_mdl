@@ -1580,6 +1580,7 @@ def write(d, faces, path, checksum):
     model written without one loads nothing there; and one left beside the path from an
     earlier file would describe that file's geometry.
     """
+    export_mod.leave_out_knockbacks_past_limit(d)
     data = build_mod.emit(d, checksum)
     m = mdl_mod.Mdl("<scene>", data=data)
     vtx, st = vtxr_mod.scratch(m, faces, checksum)

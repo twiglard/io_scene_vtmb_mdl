@@ -1714,6 +1714,7 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
         one = self.target not in (ALL, NONE)
         frame = context.scene.frame_current
         try:
+            _set_answers(self, context)
             m = mdl.Mdl(src)
             matched, unwritten, addable = blender_export.match_actions(m, src, obj)
             adds = list(addable) if self.add_new else []
@@ -1742,6 +1743,22 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                 if _appends_active(self, act, adds) \
                         or blender_export.from_another_file(act, src):
                     actions = {}
+                elif self.target == ACTIVE and blender_export.name_index(
+                        [a.name for a in m.anims], act) is None:
+                    got = blender_export.ask(
+                        "active_action_matches_no_animation", act.name,
+                        "action %r is not named after any animation of %s and carries no "
+                        "usable index: tick \"Add the rest as new\" to append it, or pick "
+                        "the animation it replaces" % (act.name, os.path.basename(m.path)),
+                        [("append", "Append it as a new animation",
+                          "%s is written as a new animation with a sequence of its own, as "
+                          "ticking Add the rest as new does, and the rest as the scene has it"
+                          % act.name),
+                         ("leave", "Leave it out",
+                          "%s is not written, as Replace set to Nothing does, and the meshes "
+                          "and the rest are written as the scene has it" % act.name)])
+                    actions = {}
+                    adds = [a for a in adds if a is not act] + ([act] if got == "append" else [])
                 else:
                     actions = {blender_export.resolve_target(
                         m, act, "" if self.target == ACTIVE else self.target): act}
@@ -1774,7 +1791,6 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                     [n for n in blender_scratch.eye_mesh_materials(d) if n in added],
                     self.write_vmt, self.write_tth))
 
-            _set_answers(self, context)
             # A script that leaves these two radios at Ask gets Keep and Skip, as their
             # descriptions say.
             missing_vtx = {"REWRITE": "rewrite", "KEEP": "keep"}.get(
