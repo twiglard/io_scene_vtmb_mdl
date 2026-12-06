@@ -5581,7 +5581,8 @@ def _seq_action_value(rec, acts, key, have, conv):
     """The one value `acts` set `key` to where it differs from `have`, else `have`.
 
     Every action of one sequence was stamped with the same value, so the one that differs
-    is the edit. Two that differ from the file and from each other cannot both be written.
+    is the edit. Two that differ from the file and from each other cannot both be written,
+    and ask which to write.
     """
     got = {}
     for act in acts:
@@ -5589,10 +5590,17 @@ def _seq_action_value(rec, acts, key, have, conv):
         if v is not None and conv(v) != have:
             got.setdefault(conv(v), []).append(act.name)
     if len(got) > 1:
-        raise build_mod.Refused(
-            "sequence %r is the first to cite %s, which set %s to %s; a sequence holds one"
-            % (rec.name, ", ".join(sorted(n for names in got.values() for n in names)),
-               key, " and ".join(repr(v) for v in got)))
+        ids = {"%s=%s" % (key, v): v for v in list(got)[:3]}
+        pick = ask("actions_set_sequence_field_apart", "%s/%s" % (rec.name, key),
+                   "sequence %r is the first to cite %s, which set %s to %s; a sequence "
+                   "holds one" % (rec.name, ", ".join(sorted(n for names in got.values()
+                                                             for n in names)),
+                                  key, " and ".join(repr(v) for v in got)),
+                   [(i, "Write %r" % v,
+                     "Sequence %r is written with %s %r, as %s set it, and the rest as the "
+                     "scene has it" % (rec.name, key, v, ", ".join(got[v])))
+                    for i, v in ids.items()])
+        return ids[pick]
     return next(iter(got), have)
 
 
