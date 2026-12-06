@@ -799,6 +799,8 @@ def placed(objs, arm_obj):
     too and move with it: `NORMAL_ATTR` is what `_one_normal` writes for a vertex on no
     live face and for one within `NORMAL_EPS` of it, and `vtmb_orig_co` is what
     `identity_map` measures a duplicated vertex against. Yields one dict per object moved.
+    A mirroring move, or a move of a mesh another object shares, asks whether to write the
+    object at its mesh-local positions instead.
     """
     inv = arm_obj.matrix_world.inverted()
     todo = []
@@ -807,14 +809,18 @@ def placed(objs, arm_obj):
         if all(abs(rel[r][c] - (r == c)) <= PLACED_TOL for r in range(4) for c in range(4)):
             continue
         if rel.determinant() < 0:
-            raise build_mod.Refused(
+            ask("mesh_mirrored_in_object_mode", obj.name,
                 "%s has a negative scale in Object mode, which would turn its faces inside "
-                "out in the file -- clear it before exporting" % obj.name)
+                "out in the file -- clear it before exporting" % obj.name,
+                [_mesh_local_choice(obj)])
+            continue
         users = [o.name for o in bpy.data.objects if o.data is obj.data and o is not obj]
         if users:
-            raise build_mod.Refused(
+            ask("moved_mesh_shared", obj.name,
                 "%s is moved in Object mode and shares its mesh with %s, so writing it where "
-                "it stands would move the other as well" % (obj.name, ", ".join(users)))
+                "it stands would move the other as well" % (obj.name, ", ".join(users)),
+                [_mesh_local_choice(obj)])
+            continue
         lin = rel.to_3x3()
         s = rel.to_scale()
         todo.append((obj, rel, {
@@ -6187,6 +6193,12 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False):
         return phy_mod.build_surface(ledges, tag), dents
     except phy_mod.PhyError as e:
         raise SceneRefused("%s: %s. Nothing was written" % (obj.name, e)) from None
+
+
+def _mesh_local_choice(obj):
+    return ("local", "Write it at its mesh-local positions",
+            "%s is written where its mesh data puts it, as if its Object-mode move were "
+            "cleared, and the rest as the scene has it" % obj.name)
 
 
 def _convex_hull_choice():
