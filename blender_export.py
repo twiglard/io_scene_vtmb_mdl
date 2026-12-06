@@ -6949,8 +6949,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             cdtex = (list(d.cdtextures), build_mod.set_cdtextures(d, want))
 
     ad = arm_obj.animation_data
-    if actions and ad is None:
-        raise SceneRefused("%s has no animation data" % arm_obj.name)
+    # Each action is sampled by assigning it to the armature, which needs animation data.
+    made_animation_data = bool(actions or add) and ad is None
+    if made_animation_data:
+        ad = arm_obj.animation_data_create()
     restore = ad.action if ad else None
 
     edits, wrote, pending, unfitted, unkeepable = {}, [], [], [], []
@@ -7022,7 +7024,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 unkeepable.append(action.name)
             pending.append((action, poses, tuple(movements), len(frames)))
     finally:
-        if ad is not None and ad.action is not restore:
+        if made_animation_data:
+            arm_obj.animation_data_clear()
+        elif ad is not None and ad.action is not restore:
             ad.action = restore
 
     d = build_mod.apply_anims(d, edits, source)
