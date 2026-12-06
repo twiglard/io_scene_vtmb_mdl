@@ -15,6 +15,7 @@ import array
 import collections
 import contextlib
 import copy
+import functools
 import hashlib
 import atexit
 import math
@@ -104,6 +105,7 @@ class Question(SceneRefused):
 
 
 answers = {}
+_ignored_stale_objects = set()
 
 
 def ask(site, instance, text, choices):
@@ -710,14 +712,22 @@ def mesh_objects(m, source):
 
     A model more than one object claims is left out rather than settled by `bpy.data`
     order: `duplicate_models` is what names it and `export_actions` refuses on it. This
-    does not raise, the export dialog drawing through it (`__init__._mesh_status`).
+    does not raise, the export dialog drawing through it (`__init__._mesh_status`). An
+    object the running export ignores for its stale stamps is left out too.
     """
     out = {}
     for key, objs in _model_claims(m, source).items():
         obj = _one_model(objs)
-        if obj is not None:
+        if obj is not None and obj.as_pointer() not in _ignored_stale_objects:
             out[key] = obj
     return out
+
+
+def ignored_stale_models(m, source):
+    """The (bodypart index, model index) keys whose object the running export ignores for
+    its stale stamps, each written with the file's mesh."""
+    return {key for key, objs in _model_claims(m, source).items()
+            if any(o.as_pointer() in _ignored_stale_objects for o in objs)}
 
 
 PLACED_TOL = 1e-6
@@ -2227,6 +2237,7 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False):
     instead of naming it missing. `rebuild_all` sends every model the scene supplies down
     the rebuild path, for a `.vtx` written from nothing."""
     found = mesh_objects(m, source)
+    ignored = ignored_stale_models(m, source)
     bone_index = {b.name: b.index for b in m.bones}
     donor_meshes = {}
     donor_faces = _donor_faces(source, m, donor_meshes)
@@ -2236,6 +2247,8 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False):
     for bi, mi, _bp, mo in mesh_mod.models_of(m):
         ok, no = mesh_mod.supported(mo.filetype, fields)
         obj = found.get((bi, mi))
+        if obj is None and (bi, mi) in ignored:
+            continue
         if obj is None:
             # The import makes no object for a model of no LOD-0 triangle, which 97 shipped
             # models over 91 files are, so the scene has nothing of it to supply.
@@ -3250,15 +3263,16 @@ def _same(a, b):
     return abs(a - b) <= ACC_EPS * max(1.0, abs(a), abs(b))
 
 
-def accessory_objects(arm_obj):
+def accessory_objects(arm_obj, kept_stray_empties=()):
     """(attachment empties, {set ordinal: [box empties]}, {set ordinal: set name}).
 
     Grouped by the stamped ordinal and not by the hierarchy: an empty carries one parent
     and that parent is the bone, so a set cannot also be an object parent.  A record the
     scene added carries no ordinal and sorts last, which is where `emit` appends it.
+    `kept_stray_empties` count as the armature's.
     """
     attach, boxes, names = [], {}, {}
-    for obj in arm_obj.children_recursive:
+    for obj in list(arm_obj.children_recursive) + list(kept_stray_empties):
         if obj.get("vtmb_attachment") is not None:
             attach.append(obj)
         elif obj.get("vtmb_hitbox_group") is not None:
@@ -3428,8 +3442,41 @@ _DELETE = {"cloth capsule end": "delete both of the capsule's ends",
                       "mesh"}
 
 
-def _accessory_bone(obj, m, arm_obj, bmap, what):
-    """The file bone index an accessory empty is mounted on.
+def _file_record(obj, key, records):
+    """The record in `records` an empty the import made came from, by its ordinal stamp
+    `key`, or None."""
+    k = obj.get(key)
+    if records is None or k is None or not 0 <= int(k) < len(records):
+        return None
+    return records[int(k)]
+
+
+def _record_ordinal(obj):
+    """(stamp keys, ordinals) naming the file record an accessory empty the import made
+    came from, or None."""
+    if obj.get("vtmb_attachment") is not None:
+        keys = ("vtmb_attachment_index",)
+    elif obj.get("vtmb_hitbox_group") is not None:
+        keys = ("vtmb_hitboxset_index", "vtmb_hitbox_index")
+    elif obj.get("vtmb_hitboxset") is not None:
+        keys = ("vtmb_hitboxset_index",)
+    else:
+        return None
+    got = tuple(obj.get(k) for k in keys)
+    return None if None in got else (keys, tuple(int(x) for x in got))
+
+
+def _refuse_or_keep(site, obj, can_keep_file_record, text):
+    if not can_keep_file_record:
+        raise build_mod.Refused(text)
+    ask(site, obj.name, text,
+        [("keep", "Keep the file's record",
+          "%s is written as the file has it, and the rest as the scene has it" % obj.name)])
+
+
+def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False):
+    """The file bone index an accessory empty is mounted on, or None where the user kept
+    the file's record, which only `can_keep_file_record` offers.
 
     An empty whose bone Blender deleted passes to the first surviving ancestor, which is
     where `remove_bone` already put the file's own record. One on a deleted bone the user
@@ -3439,8 +3486,9 @@ def _accessory_bone(obj, m, arm_obj, bmap, what):
            "Relations), or %s" % _DELETE.get(what, "delete it"))
     want = obj.parent_bone if obj.parent_type == "BONE" else ""
     if not want:
-        raise build_mod.Refused("%s %r is not parented to a bone, so nothing says which bone "
-                                "it moves with. %s" % (what, obj.name, fix))
+        return _refuse_or_keep("accessory_empty_unparented", obj, can_keep_file_record,
+                               "%s %r is not parented to a bone, so nothing says which bone "
+                               "it moves with. %s" % (what, obj.name, fix))
     for b in m.bones:
         if bmap.get(b.name) == want or (b.name == want and b.name not in bmap
                                         and want in getattr(m, "deleted_bones_kept", ())):
@@ -3451,16 +3499,29 @@ def _accessory_bone(obj, m, arm_obj, bmap, what):
         name = gone[name]
         if name in bmap:
             return next(b.index for b in m.bones if b.name == name)
-    raise build_mod.Refused("%s %r is on bone %r, which is not one this model carries. %s"
-                            % (what, obj.name, want, fix))
+    return _refuse_or_keep("accessory_bone_not_in_model", obj, can_keep_file_record,
+                           "%s %r is on bone %r, which is not one this model carries. %s"
+                           % (what, obj.name, want, fix))
 
 
-def read_attachments(m, arm_obj, scale):
-    """[(name, type, bone, 12 floats)] out of the scene, in bone space (`bone_space`)."""
+def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()):
+    """[(name, type, bone, 12 floats)] out of the scene, in bone space (`bone_space`).
+
+    `file_records` is the file's own list. An empty the user kept the file's record for,
+    and each of `kept_stray_empties`, takes its record from there.
+    """
     bmap = bone_map(m, arm_obj)
     out = []
-    for obj in accessory_objects(arm_obj)[0]:
-        bi = _accessory_bone(obj, m, arm_obj, bmap, "attachment")
+    for obj in accessory_objects(arm_obj, kept_stray_empties)[0]:
+        rec = _file_record(obj, "vtmb_attachment_index", file_records)
+        if obj in kept_stray_empties:
+            if rec is not None:
+                out.append(rec)
+            continue
+        bi = _accessory_bone(obj, m, arm_obj, bmap, "attachment", rec is not None)
+        if bi is None:
+            out.append(rec)
+            continue
         local = bone_space(obj)
         out.append((str(obj.get("vtmb_attachment") or obj.name),
                     int(obj.get("vtmb_attachment_type") or 0), bi,
@@ -3494,17 +3555,34 @@ def hitbox_extent(obj, scale):
             tuple(a + b for a, b in zip(mid, half)))
 
 
-def read_hitboxsets(m, arm_obj, scale):
-    """[(set name, [(bone, group, bbmin+bbmax)])] out of the scene, in bone space."""
+def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
+    """[(set name, [(bone, group, bbmin+bbmax)])] out of the scene, in bone space.
+
+    `file_sets` is the file's own list, read from as `read_attachments` reads its
+    `file_records`.
+    """
     bmap = bone_map(m, arm_obj)
-    _attach, boxes, names = accessory_objects(arm_obj)
+    _attach, boxes, names = accessory_objects(arm_obj, kept_stray_empties)
+    for obj in kept_stray_empties:
+        rec = _file_record(obj, "vtmb_hitboxset_index", file_sets)
+        if obj.get("vtmb_hitboxset") is not None and rec is not None:
+            names[int(obj["vtmb_hitboxset_index"])] = rec[0]
     out = []
     # A set with no boxes is still a set: 358 of the 4445 shipped models carry exactly one
     # and it is empty, so keying off `boxes` alone drops it and numhitboxsets goes to 0.
     for k in sorted(set(boxes) | set(names)):
         recs = []
+        file_boxes = file_sets[k][1] if file_sets is not None and k < len(file_sets) else None
         for obj in boxes.get(k, ()):
-            bi = _accessory_bone(obj, m, arm_obj, bmap, "hitbox")
+            rec = _file_record(obj, "vtmb_hitbox_index", file_boxes)
+            if obj in kept_stray_empties:
+                if rec is not None:
+                    recs.append(rec)
+                continue
+            bi = _accessory_bone(obj, m, arm_obj, bmap, "hitbox", rec is not None)
+            if bi is None:
+                recs.append(rec)
+                continue
             lo, hi = hitbox_extent(obj, scale)
             recs.append((bi, int(obj.get("vtmb_hitbox_group") or 0), lo + hi))
         out.append((names.get(k, "default"), recs))
@@ -4331,23 +4409,34 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
                     out["eye_records"].append((model.name, i))
                     keep.append((i, rec, None))
                     continue
-                if obj is None:
-                    if i in have:
-                        raise build_mod.Refused(
-                            "eyeball %d of model %r has no empty, and %s still draws it. "
-                            "Delete the eye's faces as well to remove the eyeball, which "
-                            "drops its mesh, or restore the empty"
-                            % (i, model.name, " and ".join(have[i])))
-                    gone.setdefault((bi, mi), set()).add(i)
-                    out["eyes_removed"].append((model.name, i))
+                if obj is None and i in have:
+                    ask("eyeball_empty_gone_mesh_left", "%s/%d" % (model.name, i),
+                        "eyeball %d of model %r has no empty, and %s still draws it. "
+                        "Delete the eye's faces as well to remove the eyeball, which "
+                        "drops its mesh, or restore the empty"
+                        % (i, model.name, " and ".join(have[i])),
+                        [("keep", "Keep the file's eyeball record",
+                          "Eyeball %d is written as the file has it, as if its empty were "
+                          "still there" % i)])
+                    out["eye_records"].append((model.name, i))
+                    keep.append((i, rec, None))
                     continue
                 # 4 of the 602 shipped records are drawn by no mesh, so only one the donor
                 # drew has a mesh to lose.
-                if removal and i in drew and i not in have:
-                    raise build_mod.Refused(
+                if obj is not None and removal and i in drew and i not in have:
+                    ask("eyeball_mesh_gone_empty_left", obj.name,
                         "eyeball %d of model %r still has its empty %r, and no mesh draws "
                         "it any more. Delete the empty as well to remove the eyeball, or "
-                        "restore the eye's faces" % (i, model.name, obj.name))
+                        "restore the eye's faces" % (i, model.name, obj.name),
+                        [("remove", "Remove the eyeball",
+                          "Eyeball %d leaves the file as if %s were deleted too, and the "
+                          "eyeballs after it move down" % (i, obj.name))])
+                    used.add(obj.name)
+                    obj = None
+                if obj is None:
+                    gone.setdefault((bi, mi), set()).add(i)
+                    out["eyes_removed"].append((model.name, i))
+                    continue
                 keep.append((i, rec, obj))
             if (bi, mi) in gone:
                 recs[:] = [rec for _i, rec, _o in keep]
@@ -4364,7 +4453,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
                     _accessory_bone(obj, m, arm_obj, bmap, "eyeball"))
             for obj in named:
                 i = int(obj["vtmb_eyeball"])
-                if i in pos:
+                if i in pos or obj.name in used:
                     continue
                 if bmap is None:
                     bmap = bone_map(m, arm_obj)
@@ -4760,7 +4849,7 @@ def _apply_eyeball(d, rec, obj, scale, out, bone=None):
     return 1
 
 
-def apply_accessories(d, m, arm_obj, scale):
+def apply_accessories(d, m, arm_obj, scale, kept_stray_empties=()):
     """Both record arrays back into the description, written only where they differ.
 
     Comparison is against the packed float32 and not the Python float, the way
@@ -4768,7 +4857,9 @@ def apply_accessories(d, m, arm_obj, scale):
     bytes it came from.
     """
     changed = 0
-    want = read_attachments(m, arm_obj, scale)
+    file_records = [(r.name,) + struct.unpack_from("<ii", r.raw, 4)
+                    + (struct.unpack_from("<12f", r.raw, 12),) for r in d.attachments]
+    want = read_attachments(m, arm_obj, scale, file_records, kept_stray_empties)
     if len(want) != len(d.attachments):
         d.attachments = d.attachments[:0]
         for name, kind, bone, local in want:
@@ -4786,10 +4877,11 @@ def apply_accessories(d, m, arm_obj, scale):
                 struct.pack_into("<ii12f", rec.raw, 4, kind, bone, *local)
                 changed += 1
 
-    want = read_hitboxsets(m, arm_obj, scale)
-    have = [(r.name, [(struct.unpack_from("<ii", x.raw, 0)
-                       + struct.unpack_from("<6f", x.raw, 8)) for x in r.kids])
-            for r in d.hitboxsets]
+    file_sets = [(r.name, [struct.unpack_from("<ii", x.raw, 0)
+                           + (struct.unpack_from("<6f", x.raw, 8),) for x in r.kids])
+                 for r in d.hitboxsets]
+    want = read_hitboxsets(m, arm_obj, scale, file_sets, kept_stray_empties)
+    have = [(n, [(b, g) + v for b, g, v in recs]) for n, recs in file_sets]
     same = len(want) == len(have) and all(
         wn == hn and len(wb) == len(hb)
         and all((b, g) == (h[0], h[1]) and all(_same(x, y) for x, y in zip(v, h[2:]))
@@ -6576,7 +6668,7 @@ def unflexed_records(source, data, flavours=("dx80",), drop=None):
     return False
 
 
-def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
+def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                    frame_start=None, frame_end=None, fps=None, root_motion_in_keys=True,
                    root_motion="keep", mesh_fields=(), verify=True, add=(), drop="",
                    model_name="", hull=None, cdtexture=None, write_flexes=False,
@@ -6685,10 +6777,29 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if old:
         raise build_mod.Refused(_old_import_text(old))
     stale = stale_stamps(m, source)
-    if stale:
+    if stale and not rewrite:
+        ask("stale_stamps", None, _stale_stamps_text(stale, source),
+            [("keep", "Keep the file's mesh",
+              "The model of each object named is written as the file has it, and the rest "
+              "as the scene has it")])
+        names = {n for n, _why in stale}
+        _ignored_stale_objects.update(o.as_pointer() for o in mesh_objects(m, source).values()
+                                      if o.name in names)
+    elif stale:
         raise build_mod.Refused(_stale_stamps_text(stale, source))
     stray = stray_accessories(arm_obj)
-    if stray:
+    kept_stray_empties = []
+    if stray and {k for k, _n in stray} <= {"attachment", "hitbox", "hitbox set"}:
+        ask("stray_accessories", None, stray_text(stray),
+            [("keep", "Keep the file's records",
+              "Each empty named is written as the file has it, as if it were still under "
+              "the armature, and one the scene added is left out")])
+        # No stamp names the armature a stray came from, so one whose record this
+        # armature's own empties still hold belongs to another armature.
+        own = {_record_ordinal(o) for o in arm_obj.children_recursive} | {None}
+        kept_stray_empties = [o for o in (bpy.data.objects[n] for _k, n in stray)
+                              if _record_ordinal(o) not in own]
+    elif stray:
         raise build_mod.Refused(stray_text(stray))
     # Before anything is read off the scene: Shift+D copies the stamps, so two objects can
     # claim one model and the file has one mesh per model to put them in. A copy the export
@@ -6937,7 +7048,7 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for key in ("ends", "switched", "unclaimed", "added", "removed", "stamps",
                     "gone", "over_mask", "end_renamed"):
             scene["spring_" + key] = sp[key]
-        scene["accessories"] = apply_accessories(d, m, arm_obj, scale)
+        scene["accessories"] = apply_accessories(d, m, arm_obj, scale, kept_stray_empties)
         vol = apply_cloth_volumes(d, m, arm_obj, scale)
         scene["cloth_volumes"], scene["cloth_volumes_unread"] = vol["changed"], vol["unread"]
         scene["cloth_two_bone"] = vol.get("two_bone") or []
@@ -7043,6 +7154,7 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if anim_only:
         cells, rebuild = {}, {}
     if (mesh_fields and not cells and not rebuild and not mesh["missing"] and not blank
+            and not ignored_stale_models(m, source)
             and any(drawn_model(mo, donor_faces, bi, mi)
                     for bi, mi, _bp, mo in mesh_mod.models_of(m))):
         # Only where a field was asked for: with none, an untouched scene reaches neither
@@ -7298,6 +7410,14 @@ def export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "phy": phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,
                               content)}
+
+
+@functools.wraps(_export_actions)
+def export_actions(*args, **kwargs):
+    try:
+        return _export_actions(*args, **kwargs)
+    finally:
+        _ignored_stale_objects.clear()
 
 
 def export_action(context, arm_obj, source, dest, anim_name="", **kw):
