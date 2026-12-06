@@ -7572,7 +7572,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # to another file. A file of no vertex at all, null.mdl's form, has nothing to
         # supply.
         ask("no_scene_mesh_of_file", None,
-            "no scene mesh belongs to %s" % os.path.basename(source),
+            "the ticked mesh fields (%s) write nothing to %s: no scene mesh belongs to it, "
+            "or the vertex format of its models holds none of those fields"
+            % (", ".join(mesh_fields), os.path.basename(source)),
             [("carry", "Write it with no mesh field ticked",
               "Every model is carried from the file as unticking Positions, Normals, UVs and "
               "Weights would, and the animations and other edits are written")])
