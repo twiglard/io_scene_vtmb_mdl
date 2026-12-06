@@ -112,10 +112,13 @@ picked_model_objects = set()
 
 
 def ask(site, instance, text, choices):
-    """The value `answers` holds for this instance of the site, else for the site, else
-    raises `Question` with `text`."""
+    """The value `answers` holds for this instance of the site, else the site's own when it
+    is one of `choices`, else raises `Question` with `text`. A name picked for one instance
+    and remembered for the site is not among another instance's choices."""
     key = site if instance is None else "%s/%s" % (site, instance)
-    got = answers.get(key, answers.get(site))
+    got = answers.get(key)
+    if got is None and answers.get(site) in [c[0] for c in choices]:
+        got = answers[site]
     if got is None:
         raise Question(site, key, text, choices)
     if got not in [c[0] for c in choices]:
