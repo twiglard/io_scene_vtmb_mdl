@@ -2788,7 +2788,8 @@ def resolve_skin_table(d, arm_obj):
     A file record keeps its index; a record a cell added is found by name, else appended
     with no skinref of its own, the form 648 shipped models carry. A file wider than the
     table is one an earlier export appended a model to, and the appended column draws
-    one record in every family, so row 0's tail extends each row.
+    one record in every family, so row 0's tail extends each row. A cell naming no material
+    asks to write the file's record there, family 0's for a family the file has not got.
     """
     rows, names, nfile = skin_table(arm_obj)
     have = {t.name: k for k, t in enumerate(d.textures)}
@@ -2815,7 +2816,16 @@ def resolve_skin_table(d, arm_obj):
                 continue
             name = names[idx] if 0 <= idx < len(names) else ""
             if not name:
-                raise SceneRefused("skin family %d names no material at position %d" % (f, r))
+                own = d.skin[f][r] if f < len(d.skin) else d.skin[0][r]
+                ask("skin_cell_names_no_material", "%d/%d" % (f, r),
+                    "skin family %d names no material at position %d" % (f, r),
+                    [("file", "Write the file's texture at that position",
+                      "Position %d of family %d draws texture record %d, %r, as the file's %s "
+                      "does, and the rest of the table as the scene has it"
+                      % (r, f, own, d.textures[own].name if own < len(d.textures) else "",
+                         "family %d" % f if f < len(d.skin) else "family 0"))])
+                new.append(own)
+                continue
             if name not in have:
                 have[name] = build_mod.add_texture(d, name)
                 added.append(name)
