@@ -1766,21 +1766,27 @@ def header_vectors(arm_obj, scale=1.0):
     the armature's `vtmb_source`, which is what the panel shows for it, so editing one
     component of a vector keeps the file's other two. With no readable source either -- an
     armature no import made -- it is left out, and the donor path keeps the file's and the
-    no-donor path `new`'s.
+    no-donor path `new`'s. A key holding other than 3 numbers asks whether to read it as absent.
     """
     out, src = {}, None
     for key, off in HDR_VECTORS:
         v = arm_obj.get(key)
+        if v is not None:
+            v = [float(c) for c in v]
+            if len(v) != 3:
+                ask("header_vector_not_three_numbers", key,
+                    "%s holds %d numbers where a position takes 3" % (key, len(v)),
+                    [("unset", "Write it as if %s were unset" % key,
+                      "%s is ignored, and the vector is written as an armature without it "
+                      "gets: the imported file's, else the donor's, else the default of an "
+                      "export with no donor" % key)])
+                v = None
         if v is None:
             if src is None:
                 src = source_vectors(arm_obj.get("vtmb_source"))
             if off in src:
                 out[off] = src[off]
             continue
-        v = [float(c) for c in v]
-        if len(v) != 3:
-            raise build_mod.Refused("%s holds %d numbers where a position takes 3"
-                                    % (key, len(v)))
         out[off] = tuple(c / scale for c in v)
     return out
 
@@ -3120,10 +3126,14 @@ def spring_start(k, have, off):
     if not off:
         return start
     if k >= SPRING_MASK_BITS:
-        raise build_mod.Refused(
+        ask("spring_chain_off_past_mask", str(k),
             "spring bone chain %d cannot start switched off: the engine sets bit "
             "%d of a 32-bit mask for it, which belongs to chain %d"
-            % (k, k % SPRING_MASK_BITS, k % SPRING_MASK_BITS))
+            % (k, k % SPRING_MASK_BITS, k % SPRING_MASK_BITS),
+            [("on", "Write the chain switched on",
+              "Chain %d starts running in game, as a chain the scene never switched off "
+              "does, and the rest is written as the scene has it" % k)])
+        return start
     return -1 - start
 
 
