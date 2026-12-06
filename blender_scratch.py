@@ -1412,7 +1412,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
     build_mod.set_cdtextures(d, paths_mod.cdtexture_list(cdtexture))
     stray = export_mod.stray_accessories(arm_obj, eyes=True)
     if stray:
-        export_mod.ask("stray_empties", None, export_mod.stray_text(stray),
+        export_mod.ask("stray_accessories_without_donor", None, export_mod.stray_text(stray),
                        [export_mod.LEAVE_STRAY_OBJECTS_CHOICE])
     bone_index = add_bones(d, arm_obj, scale, surfaceprop)
     if not bone_index:

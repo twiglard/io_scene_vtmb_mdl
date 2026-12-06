@@ -6039,6 +6039,11 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS):
         raise SceneRefused("%s: %s. Nothing was written" % (obj.name, e)) from None
 
 
+def _leave_hull_out_choice(obj):
+    return ("leave", "Leave it out", "%s is left out of the .phy, as deleting it would, and "
+            "the rest is written as the scene has it" % obj.name)
+
+
 def _float_changed(value, text):
     try:
         return phy_mod._f32(float(value)) != phy_mod._f32(float(text))
@@ -6052,9 +6057,9 @@ def read_hulls(arm_obj, m, data, scale, names):
 
     `names` is {armature bone name: file bone name} over the bones being written. A hull
     on a bone the armature lost is left to `drop_solids`. Raises `SceneRefused` on a
-    part that makes no convex piece, two objects claiming one solid, or two solids on one
-    bone, before anything is written. A dent asks, and {} is the user keeping the donor's
-    `.phy`.
+    part that makes no convex piece or two objects claiming one solid, before anything is
+    written. A new hull on no bone or on a bone that has a solid asks, and leaving it out
+    writes the rest. A dent asks, and {} is the user keeping the donor's `.phy`.
 
     {"surfaces": {ordinal: rebuilt Surface}, "values": {ordinal: {key: text}}, "joints":
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
@@ -6144,15 +6149,17 @@ def read_hulls(arm_obj, m, data, scale, names):
     taken -= {n.lower() for n in out["drop"]}
     for o, fb in new:
         if fb is None:
-            raise SceneRefused(
+            ask("hull_not_parented_to_bone", o.name,
                 "%s is a collision hull parented to the armature itself, and a solid is "
                 "named for its bone: parent it to one (Ctrl+P > Bone). Nothing was written"
-                % o.name)
+                % o.name, [_leave_hull_out_choice(o)])
+            continue
         if fb.lower() in taken:
-            raise SceneRefused(
+            ask("second_solid_on_bone", o.name,
                 "%s would be a second solid on bone %r, and the engine finds a bone's solid "
                 "by name, first match winning: delete one of the two hulls. Nothing was "
-                "written" % (o.name, fb))
+                "written" % (o.name, fb), [_leave_hull_out_choice(o)])
+            continue
         taken.add(fb.lower())
         surf, bad = hull_surface(o, scale)
         dents += [(o.name, fb, n, c) for n, c in bad]
@@ -6191,10 +6198,11 @@ def add_hull_solids(data, adds, m, rest):
         while up >= 0 and m.bones[up].name.lower() not in own:
             up = m.bones[up].parent
         if up < 0:
-            raise SceneRefused(
+            ask("hull_with_no_ancestor_solid", o.name,
                 "%s on bone %r would be a solid with no parent solid, a ragdoll in pieces: "
                 "give one of its ancestor bones a hull first. Nothing was written"
-                % (o.name, fb))
+                % (o.name, fb), [_leave_hull_out_choice(o)])
+            continue
         parent = own[m.bones[up].name.lower()]
         vol = phy_mod.surface_volume(surf)
 
@@ -6328,9 +6336,10 @@ def hulls_phy(arm_obj, d, scale, stem):
     prop's solid, since studiomdl writes all three from one `GetSurfaceProp`
     (`write.cpp:195`): 4727 of the 4757 shipped solids named for a bone carry their bone's,
     and 2268 of the 2564 others the header's. `scene_collision_text` goes after
-    `editparams`. Raises `SceneRefused` on a dent, a hull on a bone the armature has not
-    got, two on one bone, a hull on the armature beside any other, more than one solid with
-    no parent, or collision text that fails its check.
+    `editparams`. Raises `SceneRefused` on a dent, two hulls on one bone, a hull on the
+    armature beside any other, more than one solid with no parent, or collision text that
+    fails its check. A hull on a bone the armature has not got asks, and leaving it out
+    writes the rest, or no `.phy` when no hull is left.
 
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
@@ -6376,10 +6385,11 @@ def hulls_phy(arm_obj, d, scale, stem):
     for o in objs:
         k = at.get(o.parent_bone)
         if k is None:
-            raise SceneRefused(
+            ask("hull_bone_not_in_armature", o.name,
                 "%s is a collision hull on bone %r, which the armature has not got, and a "
                 "solid is named for its bone: parent it to one (Ctrl+P > Bone). Nothing was "
-                "written" % (o.name, o.parent_bone))
+                "written" % (o.name, o.parent_bone), [_leave_hull_out_choice(o)])
+            continue
         if k in owner:
             raise SceneRefused(
                 "%s and %s are both collision hulls on bone %r, and the engine finds a "
@@ -6390,6 +6400,8 @@ def hulls_phy(arm_obj, d, scale, stem):
         owner[k] = (o, surf)
     if dents:
         raise SceneRefused(_dents_text(dents))
+    if not owner:
+        return None
     order = sorted(owner)
     ordinal = {k: i for i, k in enumerate(order)}
 
