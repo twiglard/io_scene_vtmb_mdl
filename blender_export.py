@@ -6382,9 +6382,9 @@ def read_hulls(arm_obj, m, data, scale, names):
 
     `names` is {armature bone name: file bone name} over the bones being written. A hull
     on a bone the armature lost is left to `drop_solids`. Raises `SceneRefused` on a
-    part that makes no convex piece or two objects claiming one solid, before anything is
-    written. A new hull on no bone or on a bone that has a solid asks, and leaving it out
-    writes the rest. A dent asks, and {} is the user keeping the donor's `.phy`.
+    part that makes no convex piece, before anything is written. Objects claiming one solid
+    ask which to write. A new hull on no bone or on a bone that has a solid asks, and leaving
+    it out writes the rest. A dent asks, and {} is the user keeping the donor's `.phy`.
 
     {"surfaces": {ordinal: rebuilt Surface}, "values": {ordinal: {key: text}}, "joints":
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
@@ -6414,12 +6414,19 @@ def read_hulls(arm_obj, m, data, scale, names):
             claims.setdefault(k, []).append((o, fb))
     for k, objs in sorted(claims.items()):
         if len(objs) > 1:
-            raise SceneRefused(
-                "%s all carry vtmb_phy_solid %d, the solid of %r, and the file holds one "
-                "solid for it. A Shift+D copy keeps the stamp: delete the copies, or clear "
-                "vtmb_phy_solid on them to add each as a solid of its own. Nothing was "
-                "written" % (", ".join(repr(o.name) for o, _ in objs), k,
-                             solids[k].get("name", "")))
+            names_k = [o.name for o, _ in objs]
+            got = ask("hulls_claim_one_solid", str(k),
+                      "%s all carry vtmb_phy_solid %d, the solid of %r, and the file holds one "
+                      "solid for it. A Shift+D copy keeps the stamp: delete the copies, or "
+                      "clear vtmb_phy_solid on them to add each as a solid of its own. Nothing "
+                      "was written" % (", ".join(repr(n) for n in names_k), k,
+                                       solids[k].get("name", "")),
+                      [(n, "Use %s" % n,
+                        "%s is written as solid %d, %s left out of the .phy, and the rest as "
+                        "the scene has it" % (n, k, " and ".join(x for x in names_k if x != n)
+                                              + (" is" if len(names_k) == 2 else " are")))
+                       for n in names_k[:3]])
+            claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [],
            "rebuilt": [], "edited": []}
     dents = []
