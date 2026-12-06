@@ -3472,10 +3472,11 @@ def stray_eyeballs(m, arm_obj):
 
 def resolve_eyeball_models(m, arm_obj, objs):
     """{empty name: model} for each eyeball empty naming a model that neither `m` nor the
-    appended `objs` write, taken from the one of `objs` that came from it and draws the eye."""
+    appended `objs` write, taken from the one of `objs` that came from it and draws the eye.
+    Where several do, asks which."""
     models = {mo.name for bp in m.bodyparts for mo in bp.models}
     models |= {o.name + ".smd" for o in objs}
-    out, several = {}, []
+    out = {}
     for obj in arm_obj.children_recursive:
         i, name = obj.get("vtmb_eyeball"), str(obj.get("vtmb_eyeball_model") or "")
         if i is None or not name or name in models:
@@ -3485,14 +3486,18 @@ def resolve_eyeball_models(m, arm_obj, objs):
         if len(got) == 1:
             out[obj.name] = got[0].name + ".smd"
         elif got:
-            several.append("%r, eyeball %d of %r: %s"
-                           % (obj.name, int(i), name, ", ".join(repr(o.name) for o in got)))
-    if several:
-        raise build_mod.Refused(
-            "%s each came from the eyeball's model and still draw it, so nothing says which "
-            "one the eyeball goes with. Set the empty's vtmb_eyeball_model to that object's "
-            "name followed by .smd, or delete the eye's faces from the others"
-            % "; ".join(several))
+            names = [o.name for o in got]
+            pick = ask("objects_draw_one_eyeball", obj.name,
+                       "%r, eyeball %d of %r: %s each came from the eyeball's model and still "
+                       "draw it, so nothing says which one the eyeball goes with. Set the "
+                       "empty's vtmb_eyeball_model to that object's name followed by .smd, or "
+                       "delete the eye's faces from the others"
+                       % (obj.name, int(i), name, ", ".join(repr(n) for n in names)),
+                       [(n, "Attach it to %s" % n,
+                         "Eyeball %r is written on %s's model, as setting its "
+                         "vtmb_eyeball_model to %r would, and the rest as the scene has it"
+                         % (obj.name, n, n + ".smd")) for n in names[:3]])
+            out[obj.name] = pick + ".smd"
     return out
 
 
