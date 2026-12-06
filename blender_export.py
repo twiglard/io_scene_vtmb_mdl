@@ -106,6 +106,9 @@ class Question(SceneRefused):
 
 answers = {}
 _ignored_stale_objects = set()
+# Pointers of the objects the user picked, for the running export, to write a model that
+# several objects claim. The other claimants are left out.
+_picked_model_objects = set()
 
 
 def ask(site, instance, text, choices):
@@ -734,12 +737,15 @@ def _one_model(objs):
     `_one_claimant` for meshes: Shift+D copies the stamps and renames the mesh datablock,
     so the original is the one whose datablock is still called what `vtmb_model_label`
     says -- the comparison `renamed_models` already makes. Alt+D shares the datablock, so
-    both objects match it and neither wins.
+    both objects match it and neither wins, unless the user picked one in the box.
     """
     if len(objs) == 1:
         return objs[0]
     own = [o for o in objs if o.data.get("vtmb_model_label") == o.data.name]
-    return own[0] if len(own) == 1 else None
+    if len(own) == 1:
+        return own[0]
+    picked = [o for o in objs if o.as_pointer() in _picked_model_objects]
+    return picked[0] if len(picked) == 1 else None
 
 
 def duplicate_models(m, source):
@@ -766,7 +772,7 @@ def mesh_objects(m, source):
     """{(bodypart index, model index): object} for the scene meshes belonging to `m`.
 
     A model more than one object claims is left out rather than settled by `bpy.data`
-    order: `duplicate_models` is what names it and `export_actions` refuses on it. This
+    order: `duplicate_models` is what names it and `export_actions` asks about it. This
     does not raise, the export dialog drawing through it (`__init__._mesh_status`). An
     object the running export ignores for its stale stamps is left out too.
     """
@@ -910,7 +916,7 @@ def new_model_objects(m, source, arm_obj):
     for objs in _model_claims(m, source).values():
         claimed |= set(id(o) for o in objs)
         got = _one_model(objs) if len(objs) > 1 else None
-        if got is not None:
+        if got is not None and got.as_pointer() not in _picked_model_objects:
             copies |= set(id(o) for o in objs if o is not got)
     return sorted((o for o in arm_obj.children
                    if o.type == "MESH" and not o.get("vtmb_phy_hull")
@@ -3137,10 +3143,7 @@ def spring_start(k, have, off):
     if not off:
         return start
     if k >= SPRING_MASK_BITS:
-        ask("spring_chain_off_past_mask", str(k),
-            "spring bone chain %d cannot start switched off: the engine sets bit "
-            "%d of a 32-bit mask for it, which belongs to chain %d"
-            % (k, k % SPRING_MASK_BITS, k % SPRING_MASK_BITS), [_spring_on_choice(k)])
+        _ask_to_switch_spring_on(k)
         return start
     return -1 - start
 
@@ -3288,8 +3291,11 @@ def apply_springbones(d, m, arm_obj):
             raise build_mod.Refused(
                 "a spring bone chain is authored on %r, which the file has no bone called"
                 % pb.name)
-        k = build_mod.add_springbone(d, bi,
-                                     disabled=bool(pb.get("vtmb_spring_disabled")))
+        off = bool(pb.get("vtmb_spring_disabled"))
+        if off and len(d.springbones) >= build_mod.SPRING_MASK_BITS:
+            _ask_to_switch_spring_on(len(d.springbones))
+            off = False
+        k = build_mod.add_springbone(d, bi, disabled=off)
         out["added"].append((k, pb.name))
         claimed[k] = pb
         if k >= build_mod.SPRING_MASK_BITS:
@@ -6232,10 +6238,16 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False):
         raise SceneRefused("%s: %s. Nothing was written" % (obj.name, e)) from None
 
 
-def _spring_on_choice(k):
-    return ("on", "Write the chain switched on",
-            "Chain %d starts running in game, as a chain the scene never switched off does, "
-            "and the rest is written as the scene has it" % k)
+def _ask_to_switch_spring_on(k):
+    """Asks whether spring bone chain `k`, 32 or later and switched off in the scene, is
+    written switched on."""
+    ask("spring_chain_off_past_mask", str(k),
+        "spring bone chain %d cannot start switched off: the engine sets bit %d of a 32-bit "
+        "mask for it, which belongs to chain %d"
+        % (k, k % SPRING_MASK_BITS, k % SPRING_MASK_BITS),
+        [("on", "Write the chain switched on",
+          "Chain %d starts running in game, as a chain the scene never switched off does, "
+          "and the rest is written as the scene has it" % k)])
 
 
 def _answer_empty_scene_range(action, text, a, b):
@@ -7097,6 +7109,21 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # can tell apart is dropped and reported; one it cannot is refused, since taking either
     # discards the other's edits whole.
     dup_models, dup_clash = duplicate_models(m, source)
+    for label, names in dup_clash:
+        text = ("%s claim model %r and none of them is the one the import made -- its mesh "
+                "datablock is still called what vtmb_model_label says. The file holds one "
+                "mesh per model, so unparent all but one from the armature, or clear "
+                "vtmb_index and the bodypart stamps on the copies"
+                % (", ".join(repr(n) for n in names), label))
+        got = ask("objects_claim_one_model", label, text,
+                  [(n, "Write %s" % n,
+                    "%s is written as model %r, %s left out of the file, and the rest as "
+                    "the scene has it" % (n, label, " and ".join(x for x in names if x != n)
+                                          + (" is" if len(names) == 2 else " are")))
+                   for n in names[:3]])
+        _picked_model_objects.add(bpy.data.objects[got].as_pointer())
+    if dup_clash:
+        dup_models, dup_clash = duplicate_models(m, source)
     if dup_clash:
         label, names = dup_clash[0]
         raise build_mod.Refused(
@@ -7724,6 +7751,7 @@ def export_actions(*args, **kwargs):
         return _export_actions(*args, **kwargs)
     finally:
         _ignored_stale_objects.clear()
+        _picked_model_objects.clear()
 
 
 def export_action(context, arm_obj, source, dest, anim_name="", **kw):

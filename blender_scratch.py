@@ -1157,12 +1157,7 @@ def add_springbones(d, arm_obj, bone_index):
         disabled = bool(pb.get("vtmb_spring_disabled"))
         k = len(d.springbones)
         if disabled and k >= build_mod.SPRING_MASK_BITS:
-            export_mod.ask("spring_chain_off_past_mask", str(k),
-                           "spring bone chain %d cannot start switched off: the engine sets "
-                           "bit %d of a 32-bit mask for it, which belongs to chain %d"
-                           % (k, k % build_mod.SPRING_MASK_BITS,
-                              k % build_mod.SPRING_MASK_BITS),
-                           [export_mod._spring_on_choice(k)])
+            export_mod._ask_to_switch_spring_on(k)
             disabled = False
         fields = dict((field, float(pb[key]))
                       for _at, key, field in export_mod.SPRING_KEYS if key in pb)
