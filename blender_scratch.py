@@ -515,20 +515,34 @@ PIN_GROUP = "vtmb_pinned"
 
 
 def cloth_params(obj):
-    """(preset, sigma, slack, scale, pin group) for a mesh marked as cloth, else None."""
+    """(preset, sigma, slack, scale, pin group) for a mesh marked as cloth, else None.
+
+    A preset that is none of the 17 asks whether to write the mesh as an ordinary one,
+    which answers None, or as cloth with no preset.
+    """
     if not obj.get("vtmb_cloth"):
         return None
     preset = str(obj.get("vtmb_cloth_preset") or "") or None
     if preset is not None and preset not in cloth_mod.PRESETS:
-        raise Refused("%s names cloth preset %r, which is not one of the 17"
-                      % (obj.name, preset))
+        got = export_mod.ask("cloth_preset_not_known", obj.name,
+                             "%s names cloth preset %r, which is not one of the 17"
+                             % (obj.name, preset),
+                             [_ordinary_mesh_choice(obj),
+                              ("no_preset", "Write it as cloth with no preset",
+                               "%s is written as cloth with the parameters an empty "
+                               "vtmb_cloth_preset gives, and the rest as the scene has it"
+                               % obj.name)])
+        if got == "ordinary":
+            return None
+        preset = None
     return (preset, obj.get("vtmb_cloth_sigma"), obj.get("vtmb_cloth_slack"),
             obj.get("vtmb_cloth_scale"),
             str(obj.get("vtmb_cloth_pin_group") or PIN_GROUP))
 
 
 def pin_first(obj, verts, faces, group, scale=1.0):
-    """(verts, faces, npin, order) reordered so the pinned particles come first.
+    """(verts, faces, npin, order) reordered so the pinned particles come first, or None
+    where the pins cannot be read and the user answered to write an ordinary mesh.
 
     cloth_mod.generate takes the pin set as a count and nothing else marks a pin, so the
     order is the only channel a mesh has into it.  Membership is carried by position,
@@ -538,23 +552,30 @@ def pin_first(obj, verts, faces, group, scale=1.0):
     """
     vg = obj.vertex_groups.get(group)
     if vg is None:
-        raise Refused("%s is marked as cloth and carries no vertex group %r naming the "
-                      "pinned particles" % (obj.name, group))
+        export_mod.ask("cloth_without_pin_group", obj.name,
+                       "%s is marked as cloth and carries no vertex group %r naming the "
+                       "pinned particles" % (obj.name, group), [_ordinary_mesh_choice(obj)])
+        return None
     pinned = set()
     for v in obj.data.vertices:
         if any(g.group == vg.index for g in v.groups):
             pinned.add((round(v.co.x / scale, 5), round(v.co.y / scale, 5),
                         round(v.co.z / scale, 5)))
     if not pinned:
-        raise Refused("%s's vertex group %r is empty, so every particle would be free "
-                      "and the object would fall away" % (obj.name, group))
+        export_mod.ask("cloth_pin_group_empty", obj.name,
+                       "%s's vertex group %r is empty, so every particle would be free and "
+                       "the object would fall away" % (obj.name, group),
+                       [_ordinary_mesh_choice(obj)])
+        return None
     key = [tuple(round(c, 5) for c in v[0]) in pinned for v in verts]
     order = ([i for i in range(len(verts)) if key[i]]
              + [i for i in range(len(verts)) if not key[i]])
     npin = sum(key)
     if npin == len(verts):
-        raise Refused("%s pins every one of its %d particles, so nothing would move"
-                      % (obj.name, npin))
+        export_mod.ask("cloth_pins_every_particle", obj.name,
+                       "%s pins every one of its %d particles, so nothing would move"
+                       % (obj.name, npin), [_ordinary_mesh_choice(obj)])
+        return None
     at = {o: i for i, o in enumerate(order)}
     return ([verts[o] for o in order],
             [tuple(at[c] for c in f) for f in faces], npin, order)
@@ -745,6 +766,17 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                 slot_of[name] = build_mod.add_material(d, name)
             meshes.append((slot_of[name], verts, faces))
         cloth = cloth_params(obj)
+        if cloth is not None and len(meshes) != 1:
+            export_mod.ask("cloth_with_several_materials", obj.name,
+                           "%s is marked as cloth and uses %d materials -- a cloth object "
+                           "spans one model's whole particle array, so the mesh has to be "
+                           "one material" % (obj.name, len(meshes)),
+                           [_ordinary_mesh_choice(obj)])
+            cloth = None
+        if cloth is not None:
+            pinned = pin_first(obj, meshes[0][1], meshes[0][2], cloth[4], scale)
+            if pinned is None:
+                cloth = None
         # A cloth mesh keeps one vertex per particle, so it is never split.
         if cloth is None:
             copies = 0
@@ -756,12 +788,8 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
             if copies:
                 seams.append((obj.name, copies))
         if cloth is not None:
-            if len(meshes) != 1:
-                raise Refused("%s is marked as cloth and uses %d materials -- a cloth "
-                              "object spans one model's whole particle array, so the "
-                              "mesh has to be one material" % (obj.name, len(meshes)))
-            slot, cverts, cfaces = meshes[0]
-            cverts, cfaces, npin, order = pin_first(obj, cverts, cfaces, cloth[4], scale)
+            slot = meshes[0][0]
+            cverts, cfaces, npin, order = pinned
             corig = [origins[0][o] for o in order]
             cflip = flip_flags(obj, corig)
             meshes = [(slot, cverts, cfaces)]
@@ -787,6 +815,12 @@ def _leave_mesh_out_choice(obj):
     return ("leave", "Leave it out",
             "%s is not written, as the export with a donor leaves out an appended mesh it "
             "cannot write, and the rest is written as the scene has it" % obj.name)
+
+
+def _ordinary_mesh_choice(obj):
+    return ("ordinary", "Write it as an ordinary mesh",
+            "%s is written as a mesh with no cloth, as unticking its cloth mark would, and "
+            "the rest as the scene has it" % obj.name)
 
 
 _ARM = ("upperarm", "forearm", "hand", "finger", "thumb")
