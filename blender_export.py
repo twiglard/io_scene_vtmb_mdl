@@ -6282,12 +6282,28 @@ def hull_unchanged(obj, s, scale):
     return loose_parts(me) == [list(range(a, b)) for a, b in zip(starts, ends)]
 
 
-def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False):
+class _HullsNotWritten(SceneRefused):
+    """The user answered that no hull edit is written: the donor's `.phy` stays as the file
+    has it, or with no donor none is written."""
+
+
+def _keep_phy_choice():
+    return ("keep", "Keep the file's .phy",
+            "The .phy is written as the file has it, and no hull edit is")
+
+
+def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choice=None):
     """`obj`'s loose parts as one surface, each part's convex hull one ledge, the points
     rounded to the floats the file holds before they are hulled: (surface, [(part, vertices
     inside its hull)]). A part with a vertex deeper inside its hull than `phy.DENT_TOL` of
     its size is one the ledge would fill, and stays out of the surface unless
-    `with_dents_filled`."""
+    `with_dents_filled`.
+
+    A part that makes no convex piece, or parts that make no surface, raise `SceneRefused`
+    when `phy_choice` is None. Otherwise the export asks, offering to leave the part out
+    while another part makes a piece, and `phy_choice` (`_keep_phy_choice()` or
+    `_no_phy_choice()`), whose answer raises `_HullsNotWritten`."""
+    site_end = "" if phy_choice is None or phy_choice[0] == "keep" else "_without_file_phy"
     me = obj.data
     co = _mesh_co(me)
     m = [list(r) for r in hull_matrix(obj)]
@@ -6301,7 +6317,7 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False):
     for t in me.loop_triangles:
         n = at[t.vertices[0]][0]
         faces[n].append(tuple(at[i][1] for i in t.vertices))
-    ledges, dents = [], []
+    ledges, dents, no_piece = [], [], []
     for n, part in enumerate(parts):
         pts = []
         for i in part:
@@ -6311,19 +6327,41 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False):
         try:
             tris, deep = phy_mod.part_hull(pts, faces[n])
         except phy_mod.PhyError as e:
-            raise SceneRefused("%s: loose part %d makes no convex piece (%s). Nothing was "
-                               "written" % (obj.name, n, e)) from None
+            if phy_choice is None:
+                raise SceneRefused("%s: loose part %d makes no convex piece (%s). Nothing "
+                                   "was written" % (obj.name, n, e)) from None
+            no_piece.append((n, e))
+            continue
         if deep:
             dents.append((n, len(deep)))
             if not with_dents_filled:
                 continue
         ledges.append([tuple(pts[i] for i in t) for t in tris])
+    if no_piece:
+        nums = ", ".join(str(n) for n, _e in no_piece)
+        choices = []
+        if ledges:
+            choices.append(("leave", "Leave the part%s out" % ("" if len(no_piece) == 1
+                                                                else "s"),
+                            "%s is written without loose part%s %s, and the rest as the "
+                            "scene has it" % (obj.name, "" if len(no_piece) == 1 else "s",
+                                              nums)))
+        if ask("hull_part_makes_no_convex_piece" + site_end, obj.name,
+               "%s: %s. Nothing was written"
+               % (obj.name, "; ".join("loose part %d makes no convex piece (%s)" % (n, e)
+                                      for n, e in no_piece)),
+               choices + [phy_choice]) != "leave":
+            raise _HullsNotWritten(obj.name)
     if (dents and not with_dents_filled) or not ledges:
         return None, dents
     try:
         return phy_mod.build_surface(ledges, tag), dents
     except phy_mod.PhyError as e:
-        raise SceneRefused("%s: %s. Nothing was written" % (obj.name, e)) from None
+        text = "%s: %s. Nothing was written" % (obj.name, e)
+        if phy_choice is None:
+            raise SceneRefused(text) from None
+    ask("hull_makes_no_surface" + site_end, obj.name, text, [phy_choice])
+    raise _HullsNotWritten(obj.name)
 
 
 def _ask_to_switch_spring_on(k):
@@ -6395,10 +6433,10 @@ def read_hulls(arm_obj, m, data, scale, names):
     None when the import did not give every solid its object (`vtmb_phy_solids`).
 
     `names` is {armature bone name: file bone name} over the bones being written. A hull
-    on a bone the armature lost is left to `drop_solids`. Raises `SceneRefused` on a
-    part that makes no convex piece, before anything is written. Objects claiming one solid
-    ask which to write. A new hull on no bone or on a bone that has a solid asks, and leaving
-    it out writes the rest. A dent asks, and {} is the user keeping the donor's `.phy`.
+    on a bone the armature lost is left to `drop_solids`. A part that makes no convex piece
+    asks to leave it out or keep the donor's `.phy`. Objects claiming one solid ask which to
+    write. A new hull on no bone or on a bone that has a solid asks, and leaving it out
+    writes the rest. A dent asks, and {} is the user keeping the donor's `.phy`.
 
     {"surfaces": {ordinal: rebuilt Surface}, "values": {ordinal: {key: text}}, "joints":
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
@@ -6480,7 +6518,11 @@ def read_hulls(arm_obj, m, data, scale, names):
                 out["edited"] += [(label, key, joints[k][key], t) for key, t in jv.items()]
         if not hull_unchanged(o, s, scale):
             # The donor's tag; `rewrite_phy` tags every solid of a file with more than one.
-            surf, bad = hull_surface(o, scale, s.dummy[8:], with_dents_filled=True)
+            try:
+                surf, bad = hull_surface(o, scale, s.dummy[8:], with_dents_filled=True,
+                                         phy_choice=_keep_phy_choice())
+            except _HullsNotWritten:
+                return {}
             dents += [(o.name, label, n, c) for n, c in bad]
             if surf is not None:
                 out["surfaces"][k] = surf
@@ -6507,7 +6549,11 @@ def read_hulls(arm_obj, m, data, scale, names):
                 "written" % (o.name, fb), [_leave_hull_out_choice(o)])
             continue
         taken.add(fb.lower())
-        surf, bad = hull_surface(o, scale, with_dents_filled=True)
+        try:
+            surf, bad = hull_surface(o, scale, with_dents_filled=True,
+                                     phy_choice=_keep_phy_choice())
+        except _HullsNotWritten:
+            return {}
         dents += [(o.name, fb, n, c) for n, c in bad]
         if surf is not None:
             out["add"].append((fb, surf, o))
@@ -6518,9 +6564,7 @@ def read_hulls(arm_obj, m, data, scale, names):
             % "; ".join("%s (solid %r) loose part %d is concave at %d %s"
                         % (o, label, n, c, "vertex" if c == 1 else "vertices")
                         for o, label, n, c in dents),
-            [_convex_hull_choice(),
-             ("keep", "Keep the file's .phy",
-              "The .phy is written as the file has it, and no hull edit is")]) == "keep":
+            [_convex_hull_choice(), _keep_phy_choice()]) == "keep":
         return {}
     return out
 
@@ -6694,7 +6738,8 @@ def hulls_phy(arm_obj, d, scale, stem):
     collision text that fails its check. A hull on a bone the armature has not got asks, and
     leaving it out writes the rest, or no `.phy` when no hull is left. A hull on the armature
     beside others and several hulls on one bone ask which to write. A dent asks to write the
-    part's convex hull or no `.phy`, and more than one solid with no parent whether to write
+    part's convex hull or no `.phy`, a loose part that makes no convex piece to leave it out
+    or write no `.phy`, and more than one solid with no parent whether to write
     no `.phy`.
 
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
@@ -6730,7 +6775,11 @@ def hulls_phy(arm_obj, d, scale, stem):
             objs, whole = on_bones, []
     if whole:
         o = whole[0]
-        surf, bad = hull_surface(o, scale, with_dents_filled=True)
+        try:
+            surf, bad = hull_surface(o, scale, with_dents_filled=True,
+                                     phy_choice=_no_phy_choice())
+        except _HullsNotWritten:
+            return None
         if bad and ask("hull_part_concave_without_file_phy", None,
                        _dents_text([(o.name, n, c) for n, c in bad]),
                        [_convex_hull_choice(), _no_phy_choice()]) == "no_phy":
@@ -6770,7 +6819,11 @@ def hulls_phy(arm_obj, d, scale, stem):
         o = hulls[0]
         if len(hulls) > 1:
             o = _pick_hull_on_bone(hulls)
-        surf, bad = hull_surface(o, scale, with_dents_filled=True)
+        try:
+            surf, bad = hull_surface(o, scale, with_dents_filled=True,
+                                     phy_choice=_no_phy_choice())
+        except _HullsNotWritten:
+            return None
         dents += [(o.name, n, c) for n, c in bad]
         owner[k] = (o, surf)
     if dents and ask("hull_part_concave_without_file_phy", None, _dents_text(dents),
