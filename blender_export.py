@@ -153,6 +153,20 @@ def leave_out_knockbacks_past_limit(d):
         r.extra["knockbacks"] = kbs[:limit]
 
 
+def leave_out_parts_not_carried(d):
+    """The `drop` that `emit` takes: True after asking about the parts `Desc.dropped` names,
+    which `emit` refuses without it, and False when the description carries everything."""
+    build_mod._drop_stale_cloth(d)
+    if not d.dropped:
+        return False
+    parts = ", ".join("%s x%d" % (k, v) for k, v in sorted(d.dropped.items()))
+    ask("parts_not_carried", d.name or None,
+        "%s: the writer cannot carry %s" % (d.name or "the model", parts),
+        [("leave", "Write the file without them",
+          "The file loses %s, and the rest is written as the scene has it" % parts)])
+    return True
+
+
 def root_motion_mode(action, chosen, donor=True, default="keep"):
     """Which of the four writes this action's travel takes, or None where the user
     answered to leave the action out.
@@ -2635,9 +2649,10 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
                 wrote.append((names[index], act.name))
             if edits:
                 d = build_mod.apply_anims(build_mod.from_bytes(bytes(m.d)), edits, inc)
+                drop = leave_out_parts_not_carried(d)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 with open(dest, "wb") as f:
-                    f.write(build_mod.emit(d, checksum=d.checksum))
+                    f.write(build_mod.emit(d, checksum=d.checksum, drop=drop))
             out.append((dest, wrote, "; ".join(why) or None))
     finally:
         if ad is not None and ad.action is not restore:
@@ -5996,7 +6011,8 @@ def verify_writer(src):
     to the scene: an edit is an intended difference and would drown the check, so the
     comparison is `emit(from_bytes(x))` against `x` and never against the edited output.
     """
-    plain = build_mod.emit(build_mod.from_bytes(src))
+    d = build_mod.from_bytes(src)
+    plain = build_mod.emit(d, drop=leave_out_parts_not_carried(d))
     bad, _n = rebuild_mod.verify(src, plain)
     return bad
 
@@ -7975,7 +7991,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     leave_out_knockbacks_past_limit(d)
     # The donor checksum is kept whether or not the .vtx is rewritten: the pair only
     # has to agree with each other, and the engine draws nothing when it does not.
-    data = build_mod.emit(d, checksum=d.checksum)
+    data = build_mod.emit(d, checksum=d.checksum, drop=leave_out_parts_not_carried(d))
     # A bone removal or an append moves no vertex and no triangle, so `revised` is empty --
     # and the .vtx still has to be rewritten, because every strip group's bone data is bound
     # to the .mdl's numbering, and a group without flag 0x02 carries the bone id per vertex.
