@@ -1053,6 +1053,11 @@ def _chained_actions_text(chained, base):
                "their" if len(files) > 1 else "its"))
 
 
+_REPLACE_NOTHING_CHOICE = (
+    "nothing", "Write the meshes alone",
+    "No action is written, as Replace set to Nothing does, and the meshes and the rest are "
+    "written as the scene has it")
+
 CHAINED_ACTIONS_CHOICES = (
     ("skip", "Skip them (recommended)", "Only this model's own actions are written"),
     ("write", "Write each into its included model",
@@ -1732,39 +1737,63 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
             for i, prop in enumerate(_ASKED):
                 if i < len(was) and getattr(self, prop) != was[i]:
                     context.scene[_ASKED[prop]] = getattr(self, prop)
-        one = self.target not in (ALL, NONE)
+        target = self.target
         frame = context.scene.frame_current
         try:
             _set_answers(self, context)
             m = mdl.Mdl(src)
             matched, unwritten, addable = blender_export.match_actions(m, src, obj)
             adds = list(addable) if self.add_new else []
-            if self.target == NONE:
+            ad = obj.animation_data
+            act = ad.action if ad else None
+            if target not in (ALL, NONE) and act is None:
+                got = blender_export.ask(
+                    "no_action_assigned", None,
+                    "no action is assigned to %s, so Replace has nothing to write: "
+                    "set Replace to Nothing to write the meshes alone, or to Every "
+                    "matching action" % obj.name,
+                    [_REPLACE_NOTHING_CHOICE]
+                    + ([("every", "Write every matching action",
+                         "Each action matching an animation of %s replaces it, as "
+                         "Replace set to Every matching action does, and the rest is "
+                         "written as the scene has it" % os.path.basename(src))]
+                       if matched or addable else []))
+                target = NONE if got == "nothing" else ALL
+            if target == NONE:
                 actions = {}
-            elif self.target == ALL:
+            elif target == ALL:
                 actions = matched
+                appending = self.add_new
                 if not actions and not adds:
-                    raise mdl_build.Refused(
+                    got = blender_export.ask(
+                        "no_action_matches_animation", None,
                         "no action shares a name with an animation of %s%s"
                         % (os.path.basename(src),
                            "; tick \"Add the rest as new\" to append %d of them"
-                           % len(addable) if addable else ""))
-                _taken, rest = blender_export.split_unwritten(unwritten, self.add_new)
-                if rest:
-                    self.report({"WARNING"},
-                                blender_export.describe_unwritten(rest))
+                           % len(addable) if addable else ""),
+                        [_REPLACE_NOTHING_CHOICE]
+                        + ([("append", "Append every action as new",
+                             "The %d action%s matching no animation of %s %s written as "
+                             "new animations, as ticking Add the rest as new does, and the "
+                             "rest as the scene has it"
+                             % (len(addable), "" if len(addable) == 1 else "s",
+                                os.path.basename(src),
+                                "is" if len(addable) == 1 else "are"))]
+                           if addable else []))
+                    if got == "nothing":
+                        target = NONE
+                    else:
+                        adds, appending = list(addable), True
+                if target == ALL:
+                    _taken, rest = blender_export.split_unwritten(unwritten, appending)
+                    if rest:
+                        self.report({"WARNING"},
+                                    blender_export.describe_unwritten(rest))
             else:
-                ad = obj.animation_data
-                act = ad.action if ad else None
-                if act is None:
-                    raise mdl_build.Refused(
-                        "no action is assigned to %s, so Replace has nothing to write: "
-                        "set Replace to Nothing to write the meshes alone, or to Every "
-                        "matching action" % obj.name)
                 if _appends_active(self, act, adds) \
                         or blender_export.from_another_file(act, src):
                     actions = {}
-                elif self.target == ACTIVE and blender_export.name_index(
+                elif target == ACTIVE and blender_export.name_index(
                         [a.name for a in m.anims], act) is None:
                     got = blender_export.ask(
                         "active_action_matches_no_animation", act.name,
@@ -1782,7 +1811,7 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                     adds = [a for a in adds if a is not act] + ([act] if got == "append" else [])
                 else:
                     actions = {blender_export.resolve_target(
-                        m, act, "" if self.target == ACTIVE else self.target): act}
+                        m, act, "" if target == ACTIVE else target): act}
                     adds = [a for a in adds if a is not act]
             # Writing an animation and removing it in the same pass is contradictory, and
             # appending its action back is worse: the delete runs last and would leave the
@@ -1819,12 +1848,13 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                 self.missing_vtx, "ask" if self.options.is_invoke
                 or "missing_vtx" in blender_export.answers else "keep")
             chained_actions = self.chained_actions.lower()
-            if chained_actions == "ask" and self.target != NONE and (
+            if chained_actions == "ask" and target != NONE and (
                     self.options.is_invoke or "chained_actions" in blender_export.answers):
                 skipped = blender_export.skipped_actions(obj, src)
                 chained_actions = (blender_export.ask(
                     "chained_actions", None, _chained_actions_text(skipped, src),
                     CHAINED_ACTIONS_CHOICES) if skipped else "skip")
+            one = target not in (ALL, NONE)
             with blender_export.placed(objs, obj) as moved:
                 r = blender_export.export_actions(
                     context, obj, src, self.filepath, actions, scale=arm_scale,
@@ -1870,7 +1900,7 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
             blender_export.picked_model_objects.clear()
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
-        if self.target != NONE:
+        if target != NONE:
             written = set(actions.values()) | set(adds)
             if chained_actions == "write":
                 _report_includes(self, blender_export.write_include_actions(
