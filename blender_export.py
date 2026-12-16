@@ -1866,6 +1866,27 @@ def rebased_box(model, place):
             tuple(f32.unpack(f32.pack(s * model.quant_scale[c]))[0] for c in range(3)))
 
 
+def _has_lid_morph_only_on_model(d, bi, mi):
+    """Whether an eyeball names a lid morph whose flex records only this model carries,
+    which `face_flexes_refused` stops at once they are dropped."""
+    def flexdescs(mr):
+        return {struct.unpack_from("<i", f.raw, 0)[0] for mesh in mr.kids for f in mesh.kids}
+    here = flexdescs(d.bodyparts[bi].kids[mi])
+    elsewhere = set()
+    for pi, bp in enumerate(d.bodyparts):
+        for qi, mr in enumerate(bp.kids):
+            if (pi, qi) != (bi, mi):
+                elsewhere |= flexdescs(mr)
+    for bp in d.bodyparts:
+        for mr in bp.kids:
+            for e in (mr.extra or {}).get("eyes") or ():
+                ids = struct.unpack_from("<6i", e.raw, 0x44) + struct.unpack_from(
+                    "<2i", e.raw, 0x74)
+                if any(ids) and any(i in here and i not in elsewhere for i in ids[6:]):
+                    return True
+    return False
+
+
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                  donor_tris=None, place=None, empty=()):
     """One model's geometry replaced from the scene, its per-mesh triangles and its edits.
@@ -1897,7 +1918,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     would take that as an edit and write it -- on an export that never asked for normals.
 
     `empty` names file meshes written with no vertex, for the caller to drop. None where the
-    user kept the file's mesh.
+    user kept the file's mesh. Where the user answered Rebuild, `edits["left_out"]` is
+    (what the model was written without, the question's text, whether its flexes went).
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -1905,20 +1927,31 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
         obj, bone_index, 1.0, fields, carry, empty)
     mr = d.bodyparts[bi].kids[mi]
+    drop_cloth = drop_flexes = False
+    asked = None
     if not kept:
         carries = []
-        if any(x.kids for x in mr.kids):
+        has_flexes = any(x.kids for x in mr.kids)
+        if has_flexes:
             carries.append("morph targets, which are keyed by vertex")
         if mr.extra.get("cloth"):
             carries.append("a cloth binding, which is one entry per vertex per row")
         if carries:
-            ask("vertex_numbering_not_recovered", obj.name,
-                "%s: the file's own vertex numbering could not be recovered -- %s -- and "
-                "this model carries %s" % (obj.name, why, " and ".join(carries)),
-                [("keep", "Keep the file's mesh",
-                  "%s's model is written as the file has it, and the rest as the scene has it"
-                  % obj.name)])
-            return None
+            asked = ("%s: the file's own vertex numbering could not be recovered -- %s -- "
+                     "and this model carries %s" % (obj.name, why, " and ".join(carries)))
+            choices = [("keep", "Keep the file's mesh",
+                        "%s's model is written as the file has it, and the rest as the scene "
+                        "has it" % obj.name)]
+            if not has_flexes or not _has_lid_morph_only_on_model(d, bi, mi):
+                lacks = " and ".join(w for w, on in (
+                    ("its morph targets", has_flexes),
+                    ("its cloth binding", bool(mr.extra.get("cloth")))) if on)
+                choices.append(("rebuild", "Rebuild it without them",
+                                "%s's model is rebuilt from the scene, and the file then "
+                                "lacks %s" % (obj.name, lacks)))
+            if ask("vertex_numbering_not_recovered", obj.name, asked, choices) == "keep":
+                return None
+            drop_cloth, drop_flexes = bool(mr.extra.get("cloth")), has_flexes
     if len(runs) != len(mr.kids):
         ask("mesh_count_changed", obj.name,
             "%d meshes in the scene against %d in bodypart %d model %d; the file's mesh "
@@ -1931,18 +1964,37 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     # concatenated in that order, which is the order `replace_model` is handed.
     vertex = [vi for run in origins for vi in run]
     meshes, flips = [(None, v, f) for _slot, v, f in runs], cloth_flip_bits(obj, vertex)
-    stop = build_mod.cloth_rebuild_stop(d, bi, mi, meshes, carry if kept else None, flips)
+    stop = None if drop_cloth else build_mod.cloth_rebuild_stop(
+        d, bi, mi, meshes, carry if kept else None, flips)
     if stop is not None:
-        ask(stop[0], obj.name, "%s: %s" % (obj.name, stop[1]),
-            [("keep", "Keep the file's mesh",
-              "%s's model is written as the file has it, with its cloth binding, and the "
-              "rest as the scene has it" % obj.name)])
-        return None
+        asked = "%s: %s" % (obj.name, stop[1])
+        if ask(stop[0], obj.name, asked,
+               [("keep", "Keep the file's mesh",
+                 "%s's model is written as the file has it, with its cloth binding, and "
+                 "the rest as the scene has it" % obj.name),
+                ("rebuild", "Rebuild it without cloth",
+                 "%s's model is rebuilt from the scene, and the file then lacks its cloth "
+                 "binding. The collision capsules and spheres stay" % obj.name)]) == "keep":
+            return None
+        drop_cloth = True
+    lost = []
+    if drop_cloth:
+        cl = mr.extra["cloth"]
+        lost.append("its cloth binding, %d object%s over %d row%s binding %d mesh%s"
+                    % (len(cl["slots"]), "" if len(cl["slots"]) == 1 else "s",
+                       cl["rows"], "" if cl["rows"] == 1 else "s",
+                       len(cl["meshes"]), "" if len(cl["meshes"]) == 1 else "es"))
+        mr.extra["cloth"] = None
+    if drop_flexes:
+        n = build_mod.clear_flexes(d, bi, mi)
+        lost.append("its %d morph-target record%s" % (n, "" if n == 1 else "s"))
     faces, edits["tangents"], flex, edits["cloth"] = build_mod.replace_model(
         d, bi, mi, meshes, donor_tris=donor_tris,
         carry=carry if kept else None, flips=flips, place=place)
     edits["flex_dropped"], edits["flex_emptied"] = flex
     edits["origins"], edits["carry"] = origins, carry
+    if lost:
+        edits["left_out"] = (lost, asked, drop_flexes)
     if d.bodyparts[bi].kids[mi].extra.get("cloth"):
         # The cloth object now names the WRITTEN numbering, which is Blender's only where
         # nothing was added or deleted, so `cloth_edits` reads the scene through this.
@@ -7702,7 +7754,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "rebuilt_uvs": 0, "rebuilt_added": 0, "rebuilt_deleted": 0, "blanked": [],
             "flex_dropped": 0, "flex_emptied": 0, "uv_spare": [], "tangents": 0,
             "cloth_rebuilt": [], "cloth_renumbered": [], "cloth_carried": [],
-            "cloth_promoted": [], "cloth_rigid": [],
+            "cloth_promoted": [], "cloth_rigid": [], "left_out_on_rebuild": [],
             "flexes": 0, "flex_records": 0, "flex_skipped": 0, "flex_refused": [],
             "flex_carried": [], "flex_gone": [], "flex_unkeyed": [],
             "stray_groups": [], "dequantised": [], "rebased": [], "unstamped": [],
@@ -7785,7 +7837,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["tangents"] += t
     mesh["models"] = len(cells)
     bone_index = {b.name: b.index for b in m.bones}
-    cloth_maps, numbering = {}, {}
+    cloth_maps, numbering, flexes_left_out = {}, {}, set()
     for (bi, mi), obj in sorted(rebuild.items()):
         mo = m.bodyparts[bi].models[mi]
         was = mo.numvertices
@@ -7823,6 +7875,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if "cloth_map" in edits:
             cloth_maps[(bi, mi)] = edits["cloth_map"]
         numbering[(bi, mi)] = (edits["origins"], edits["carry"])
+        if "left_out" in edits:
+            lost, asked, flexes_gone = edits["left_out"]
+            mesh["left_out_on_rebuild"].append((obj.name, lost, asked))
+            if flexes_gone:
+                flexes_left_out.add((bi, mi))
         ce = edits.get("cloth")
         if ce and ce.get("rigid"):
             mesh["cloth_rigid"].append((obj.name, ce["rigid"], ce["why"]))
@@ -7866,7 +7923,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         found = mesh_objects(m, source)
         for (bi, mi, _bp, _mo) in mesh_mod.models_of(m):
             obj = found.get((bi, mi))
-            if obj is None:
+            if obj is None or (bi, mi) in flexes_left_out:
                 continue
             k, r, skipped, why, two = shape_key_flexes(d, obj, bi, mi, scale)
             mesh["flex_carried"].extend(two["carried"])

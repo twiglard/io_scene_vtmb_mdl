@@ -2048,6 +2048,11 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                         "and were dropped. Every survivor keeps the file's own order and "
                         "the flex payloads follow the new numbering"
                         % mesh["rebuilt_deleted"])
+        for name, lost, why in mesh.get("left_out_on_rebuild") or ():
+            self.report({"WARNING"},
+                        "%s: rebuilt from the scene as answered, without %s. The file "
+                        "then lacks them. The question was: %s"
+                        % (name, " and ".join(lost), why))
         for name, c in mesh["cloth_rebuilt"]:
             self.report({"WARNING"},
                         "%s: this model's cloth was regenerated for the vertices the edit "
