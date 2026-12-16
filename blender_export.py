@@ -167,6 +167,34 @@ def leave_out_parts_not_carried(d):
     return True
 
 
+def _model_name(mr):
+    return bytes(mr.raw[0:128]).split(b"\0")[0].decode("latin1", "replace")
+
+
+def ask_to_empty_model(name, n):
+    """Asks about a model of `n` vertices, more than MAXSTUDIOVERTS, which `emit` refuses."""
+    limit = build_mod.MAXSTUDIOVERTS
+    ask("model_past_vertex_limit", name,
+        "model %r carries %d vertices against MAXSTUDIOVERTS %d, so the renderer draws "
+        "nothing of it" % (name, n, limit),
+        [("empty", "Write the model with no vertex",
+          "%s is written with no mesh and no vertex, so the game draws nothing of it, as it "
+          "would not have anyway, and the rest is written as the scene has it" % name)])
+
+
+def models_past_vertex_limit(d):
+    """{(bodypart, model)} of each model carrying more vertices than MAXSTUDIOVERTS, after
+    asking to write each with no vertex."""
+    out = set()
+    for bi, bp in enumerate(d.bodyparts):
+        for mi, mr in enumerate(bp.kids):
+            n = len(mr.extra.get("tangents") or b"") // 16
+            if n > build_mod.MAXSTUDIOVERTS:
+                ask_to_empty_model(_model_name(mr), n)
+                out.add((bi, mi))
+    return out
+
+
 def root_motion_mode(action, chosen, donor=True, default="keep"):
     """Which of the four writes this action's travel takes, or None where the user
     answered to leave the action out.
@@ -7933,13 +7961,18 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if odd:
             mesh["stray_groups"].append((x["name"], odd))
 
+    # Before the flexes, since add_flex stops first on a mesh past 32767 vertices.
+    emptied = models_past_vertex_limit(d)
+    for bi, mi in emptied:
+        drops[(bi, mi)] = set(range(len(d.bodyparts[bi].kids[mi].kids)))
+    appended = [x for x in appended if (x["bodypart"], 0) not in emptied]
     if write_flexes:
         # After the geometry, because add_flex bounds every key against the mesh's
         # numvertices as written and a rebuild has just changed it.
         found = mesh_objects(m, source)
         for (bi, mi, _bp, _mo) in mesh_mod.models_of(m):
             obj = found.get((bi, mi))
-            if obj is None or (bi, mi) in flexes_left_out:
+            if obj is None or (bi, mi) in flexes_left_out or (bi, mi) in emptied:
                 continue
             k, r, skipped, why, two = shape_key_flexes(d, obj, bi, mi, scale)
             mesh["flex_carried"].extend(two["carried"])

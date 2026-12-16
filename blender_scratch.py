@@ -794,11 +794,19 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
             cflip = flip_flags(obj, corig)
             meshes = [(slot, cverts, cfaces)]
         if meshes:
-            bi = build_mod.add_model(d, meshes,
+            model = obj.get("vtmb_model") or obj.name + ".smd"
+            nv = sum(len(v) for _m, v, _f in meshes)
+            # Asked before the flexes, since add_flex stops first on a mesh past 32767 vertices.
+            empty = nv > build_mod.MAXSTUDIOVERTS
+            if empty:
+                export_mod.ask_to_empty_model(model, nv)
+            bi = build_mod.add_model(d, [] if empty else meshes,
                                      bodypart=obj.get("vtmb_bodypart") or obj.name,
-                                     model=obj.get("vtmb_model") or obj.name + ".smd")
+                                     model=model)
             if owners is not None:
                 owners.append((bi, obj))
+            if empty:
+                continue
             if face is not None:
                 nk, nr = add_mesh_flexes(d, obj, bi, origins if cloth is None else [corig],
                                          scale)
