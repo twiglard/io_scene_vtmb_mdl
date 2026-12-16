@@ -1016,6 +1016,7 @@ def _volume_empty(arm_obj, bone, label, radius, scale, model, at):
     obj.matrix_basis = mathutils.Matrix.Translation(at)
     obj["vtmb_cloth_volume_model"] = model
     obj["vtmb_cloth_radius"] = radius
+    obj["vtmb_cloth_added"] = True
     return obj
 
 

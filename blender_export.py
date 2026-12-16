@@ -5468,7 +5468,9 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
         was = [struct.unpack_from("<2i7f", old, i * 36) for i in range(len(old) // 36)]
         recs = []
         for key in sorted(k for k in caps if k[0] == gi):
-            file_rec = was[key[1]] if 0 <= key[1] < len(was) else None
+            # An end Add Cloth Capsule made can hold the ordinal of a deleted file capsule.
+            added = any(o.get("vtmb_cloth_added") for o in caps[key].values())
+            file_rec = was[key[1]] if 0 <= key[1] < len(was) and not added else None
             if set(caps[key]) != {0, 1}:
                 if _capsule_end_gone(caps[key], gi, key[1], True,
                                      file_rec is not None) == "keep":
@@ -5494,7 +5496,8 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
         for key in sorted(k for k in sphs if k[0] == gi):
             obj = sphs[key]
             radius = cloth_volume_radius(obj, scale, True,
-                                         was[key[1]][1] if 0 <= key[1] < len(was) else None)
+                                         was[key[1]][1] if 0 <= key[1] < len(was)
+                                         and not obj.get("vtmb_cloth_added") else None)
             if radius is None:
                 continue
             recs.append((_accessory_bone(obj, m, arm_obj, bmap, "cloth sphere"), radius)
