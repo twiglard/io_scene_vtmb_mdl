@@ -101,7 +101,7 @@ def _write_vmts(context, dirs, dest, names, enabled, texts=None):
     """The `.vmt` for each material the export just added, and what to say about it.
 
     `texts` is {name: text} for a material whose file is not the `VertexLitGeneric` one
-    this composes -- an eye mesh's, from `_eye_vmts`.
+    this composes -- an eye mesh's, from `_eye_vmts`. A text of None writes no `.vmt`.
 
     The directory is the first of `dirs`, because a name resolves against the whole list
     as a cross product and the first is the only one a writer can pick without guessing.
@@ -121,8 +121,11 @@ def _write_vmts(context, dirs, dest, names, enabled, texts=None):
     if not enabled:
         return "; write %s to finish them" % ", ".join(
             (paths.MATERIALS_DIR + "/" + r).replace("\\", "/") for r in rel)
-    wrote, kept = [], []
+    wrote, kept, left = [], [], []
     for name, r in zip(names, rel):
+        if name in (texts or {}) and texts[name] is None:
+            left.append((paths.MATERIALS_DIR + "/" + r).replace("\\", "/"))
+            continue
         path = os.path.join(where, r)
         text = ((texts or {}).get(name)
                 or vmt_write.vmt_text(vmt_write.texture_path(dirs[0], name)))
@@ -132,6 +135,9 @@ def _write_vmts(context, dirs, dest, names, enabled, texts=None):
         out += "; wrote %d .vmt under %s" % (len(wrote), where)
     if kept:
         out += "; %d .vmt already existed and were left alone" % len(kept)
+    if left:
+        out += "; no .vmt written for %d eye material%s, as answered: write %s by hand" % (
+            len(left), "" if len(left) == 1 else "s", ", ".join(left))
     return out
 
 
@@ -168,8 +174,8 @@ def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
 
     `Eyes` takes `$iris` from the `.vmt` alone, so the text is the `.vmt` the material was
     imported with, `$basetexture` pointed at the image written beside it where `tth` writes
-    one. With nothing to copy the export is refused: no `$iris` is invented, and that file
-    is the user's to write.
+    one. With nothing to copy the export asks, and a material left out maps to None: no
+    `$iris` is invented, and that file is the user's to write.
     """
     if not (enabled and dirs and names):
         return {}
@@ -192,10 +198,17 @@ def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
             continue
         got = paths.vmt_pairs(blob)
         if got is None:
-            raise mdl_build.Refused(
+            at = (paths.MATERIALS_DIR + "/" + rel).replace("\\", "/")
+            blender_export.ask(
+                "eye_vmt_not_one_block_of_keys", name,
                 "the .vmt %r was imported with is not one flat block of keys, so it is not "
-                "copied: write %s by hand, or untick Write .vmt"
-                % (name, (paths.MATERIALS_DIR + "/" + rel).replace("\\", "/")))
+                "copied: write %s by hand, or untick Write .vmt" % (name, at),
+                [("leave", "Write no .vmt for it",
+                  "The rest is written, and no .vmt for %s, as unticking Write .vmt would "
+                  "for it alone. The game has no .vmt for that eye until %s is written by "
+                  "hand" % (name, at))])
+            out[name] = None
+            continue
         shader, pairs = got
         base = next((v for k, v in pairs if k.lower() == "$basetexture"), None)
         img = _base_image(mat) if tth and mat is not None else None
@@ -205,11 +218,19 @@ def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
             base, shader=shader,
             extra=[(k, v) for k, v in pairs if k.lower() != "$basetexture"])
     if bad:
-        raise mdl_build.Refused(
+        one = len(bad) == 1
+        blender_export.ask(
+            "no_eye_vmt_to_copy", None,
             "no .vmt to copy for the eye material%s %s, so nothing says what $iris %s: "
             "write %s by hand (Eyes, with $basetexture and $iris), or untick Write .vmt"
-            % ("" if len(bad) == 1 else "s", ", ".join(repr(n) for n, _p in bad),
-               "is" if len(bad) == 1 else "they take", ", ".join(p for _n, p in bad)))
+            % ("" if one else "s", ", ".join(repr(n) for n, _p in bad),
+               "is" if one else "they take", ", ".join(p for _n, p in bad)),
+            [("leave", "Write no .vmt for %s" % ("it" if one else "them"),
+              "The rest is written, and no .vmt for %s, as unticking Write .vmt would for "
+              "%s alone. The game has no .vmt for %s until one is written by hand"
+              % (", ".join(n for n, _p in bad), "it" if one else "them",
+                 "that eye" if one else "those eyes"))])
+        out.update((n, None) for n, _p in bad)
     return out
 
 
