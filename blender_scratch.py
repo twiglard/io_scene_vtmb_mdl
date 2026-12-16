@@ -919,26 +919,38 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         if obj.get("vtmb_index") is not None:
             at.setdefault(int(obj["vtmb_index"]), bi)
 
-    def bone(obj):
+    def bone(obj, what):
+        """The written index of the empty's bone, or None where the user answered to leave
+        `what`, the volume it belongs to, out."""
         want = obj.parent_bone if obj.parent_type == "BONE" else ""
         if want not in bone_index:
-            raise Refused("cloth volume %r is on bone %r, which is not being written"
-                          % (obj.name, want or "<none>"))
+            export_mod.ask("cloth_volume_bone_not_written", obj.name,
+                           "cloth volume %r is on bone %r, which is not being written"
+                           % (obj.name, want or "<none>"),
+                           [("leave", "Leave it out",
+                             "%s is left out of the file, and the rest is written as the "
+                             "scene has it" % what)])
+            return None
         return bone_index[want]
 
     blobs, n, moved, two = {}, 0, 0, []
     for key in sorted(caps):
         ends = caps[key]
         if set(ends) != {0, 1}:
-            (end, obj), = ends.items()
-            raise Refused("%r is end %d of cloth capsule %d and the other end is gone; "
-                          "delete it too, or add a capsule with Add Cloth Capsule"
-                          % (obj.name, end, key[1]))
+            export_mod._capsule_end_gone(ends, key[0], key[1], donor=False)
+            continue
         ends = (ends[0], ends[1])
-        if bone(ends[0]) != bone(ends[1]):
+        what = "cloth capsule %d on model %d, both ends," % (key[1], key[0])
+        b0 = bone(ends[0], what)
+        b1 = None if b0 is None else bone(ends[1], what)
+        if b1 is None:
+            continue
+        radius = export_mod._capsule_radius(ends, key[0], key[1], scale, donor=False)
+        if radius is None:
+            continue
+        if b0 != b1:
             two.append((key[0], key[1], ends[0].parent_bone, ends[1].parent_bone))
-        rec = struct.pack("<2i7f", bone(ends[0]), bone(ends[1]),
-                          export_mod._capsule_radius(ends, key[0], key[1], scale),
+        rec = struct.pack("<2i7f", b0, b1, radius,
                           *(export_mod.cloth_volume_centre(ends[0], arm_obj, scale)
                             + export_mod.cloth_volume_centre(ends[1], arm_obj, scale)))
         bi = at.get(key[0], 0)
@@ -947,7 +959,13 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         n += 1
     for key in sorted(sphs):
         obj = sphs[key]
-        rec = struct.pack("<if3f", bone(obj), export_mod.cloth_volume_radius(obj, scale),
+        b = bone(obj, obj.name)
+        if b is None:
+            continue
+        radius = export_mod.cloth_volume_radius(obj, scale, donor=False)
+        if radius is None:
+            continue
+        rec = struct.pack("<if3f", b, radius,
                           *export_mod.cloth_volume_centre(obj, arm_obj, scale))
         bi = at.get(key[0], 0)
         moved += bool(at) and key[0] not in at

@@ -5120,42 +5120,86 @@ def cloth_volume_objects(arm_obj):
     """({(model, capsule): {end: empty}}, {(model, sphere): empty}) off the import's stamps.
 
     The model is the flat index `vtmb_index` uses, since model names repeat and can be empty.
+    Where several empties claim one end or one sphere, asks which one is written.
     """
-    caps, sphs = {}, {}
+    cap_claims, sph_claims = {}, {}
     for obj in arm_obj.children_recursive:
         gi = obj.get("vtmb_cloth_volume_model")
         if gi is None:
             continue
         if obj.get("vtmb_cloth_capsule") is not None:
-            key = (int(gi), int(obj["vtmb_cloth_capsule"]))
-            end = int(obj.get("vtmb_cloth_capsule_end") or 0)
-            ends = caps.setdefault(key, {})
-            if end in ends:
-                raise build_mod.Refused(
-                    "%r and %r both say they are end %d of cloth capsule %d on model %d; "
-                    "delete one, or add a capsule with Add Cloth Capsule"
-                    % (ends[end].name, obj.name, end, key[1], key[0]))
-            ends[end] = obj
+            key = (int(gi), int(obj["vtmb_cloth_capsule"]),
+                   int(obj.get("vtmb_cloth_capsule_end") or 0))
+            cap_claims.setdefault(key, []).append(obj)
         elif obj.get("vtmb_cloth_sphere") is not None:
             key = (int(gi), int(obj["vtmb_cloth_sphere"]))
-            if key in sphs:
-                raise build_mod.Refused("%r and %r both say they are cloth sphere %d on model "
-                                        "%d; delete one, or add a sphere with Add Cloth Sphere"
-                                        % (sphs[key].name, obj.name, key[1], key[0]))
-            sphs[key] = obj
+            sph_claims.setdefault(key, []).append(obj)
+    caps, sphs = {}, {}
+    for (gi, k, end), objs in cap_claims.items():
+        caps.setdefault((gi, k), {})[end] = objs[0] if len(objs) == 1 else _pick_volume_empty(
+            "empties_claim_one_capsule_end", "%d/%d/%d" % (gi, k, end), objs,
+            "end %d of cloth capsule %d on model %d" % (end, k, gi), "Add Cloth Capsule")
+    for (gi, k), objs in sph_claims.items():
+        sphs[(gi, k)] = objs[0] if len(objs) == 1 else _pick_volume_empty(
+            "empties_claim_one_cloth_sphere", "%d/%d" % (gi, k), objs,
+            "cloth sphere %d on model %d" % (k, gi), "Add Cloth Sphere")
     return caps, sphs
 
 
-def cloth_volume_radius(obj, scale):
-    """A volume's radius in model units: the SPHERE empty's display size times its scale."""
+def _pick_volume_empty(site, instance, objs, what, add):
+    """The one of `objs`, all claiming `what`, that the user picks to write as it."""
+    names = [o.name for o in objs]
+    if len(names) == 2:
+        text = ("%r and %r both say they are %s; delete one, or add another with %s"
+                % (names[0], names[1], what, add))
+    else:
+        text = ("%s all say they are %s; delete all but one, or add others with %s"
+                % (", ".join(repr(n) for n in names), what, add))
+    got = ask(site, instance, text,
+              [(n, "Use %s" % n,
+                "%s is written as %s, %s left out, and the rest as the scene has it"
+                % (n, what, " and ".join(x for x in names if x != n)
+                   + (" is" if len(names) == 2 else " are")))
+               for n in names[:3]])
+    return objs[names.index(got)]
+
+
+def cloth_volume_radius(obj, scale, donor=True, file_radius=None):
+    """A volume's radius in model units: the SPHERE empty's display size times its scale.
+
+    None where the user answered to leave the volume out. An uneven scale asks which axis
+    gives the radius. A radius that is not positive asks whether to leave the volume out,
+    or on the donor export, where `file_radius` is the file's record of it, to keep that.
+    """
     s = [abs(c) for c in obj.scale]
+    pick = s[0]
     if max(s) - min(s) > ACC_EPS * max(1.0, max(s)):
-        raise build_mod.Refused("cloth volume %r is scaled %.4g %.4g %.4g, and a sphere has "
-                                "one radius" % (obj.name, *obj.scale))
-    r = obj.empty_display_size * s[0] / (scale or 1.0)
+        size = obj.empty_display_size / (scale or 1.0)
+        got = ask("cloth_volume_scaled_unevenly", obj.name,
+                  "cloth volume %r is scaled %.4g %.4g %.4g, and a sphere has one radius"
+                  % (obj.name, *obj.scale),
+                  [("largest", "Use the largest scale",
+                    "%s is written with radius %.4g, off its largest axis, so the file holds "
+                    "a sphere wider than the scene's narrowest axis, and the rest as the "
+                    "scene has it" % (obj.name, size * max(s))),
+                   ("smallest", "Use the smallest scale",
+                    "%s is written with radius %.4g, off its smallest axis, and the rest as "
+                    "the scene has it" % (obj.name, size * min(s)))])
+        pick = max(s) if got == "largest" else min(s)
+    r = obj.empty_display_size * pick / (scale or 1.0)
     if not math.isfinite(r) or r <= 0.0:
-        raise build_mod.Refused("cloth volume %r has radius %r, and a collision radius has "
-                                "to be positive" % (obj.name, r))
+        choices = [("leave", "Leave this volume out",
+                    "%s is not written, nor the capsule's other end where it is one, and "
+                    "the rest as the scene has it" % obj.name)]
+        if donor and file_radius is not None:
+            choices.append(("keep", "Keep the file's radius",
+                            "%s is written with the file's radius %.6g, and the rest as the "
+                            "scene has it" % (obj.name, file_radius)))
+        got = ask("cloth_volume_radius_not_positive" + ("" if donor else "_without_donor"),
+                  obj.name,
+                  "cloth volume %r has radius %r, and a collision radius has to be positive"
+                  % (obj.name, r), choices)
+        return None if got == "leave" else file_radius
     return r
 
 
@@ -5173,9 +5217,14 @@ def cloth_volume_centre(obj, arm_obj, scale):
     return tuple(local[r][3] / (scale or 1.0) for r in range(3))
 
 
-def _capsule_radius(ends, gi, k, scale):
-    """One capsule's radius off its two ends: the end whose size moved from the file's wins."""
-    r = [cloth_volume_radius(o, scale) for o in ends]
+def _capsule_radius(ends, gi, k, scale, donor=True, file_radius=None):
+    """One capsule's radius off its two ends: the end whose size moved from the file's wins.
+    None where the user answered to leave the capsule out."""
+    r = []
+    for o in ends:
+        r.append(cloth_volume_radius(o, scale, donor, file_radius))
+        if r[-1] is None:
+            return None
     if _same(r[0], r[1]):
         return r[0]
     was = [float(o.get("vtmb_cloth_radius", math.nan)) for o in ends]
@@ -5183,9 +5232,38 @@ def _capsule_radius(ends, gi, k, scale):
         return r[1]
     if _same(r[1], was[1]):
         return r[0]
-    raise build_mod.Refused("cloth capsule %d on model %d has radius %.6g at %r and %.6g at "
-                            "%r, and a capsule has one radius; make the two ends the same size"
-                            % (k, gi, r[0], ends[0].name, r[1], ends[1].name))
+    got = ask("cloth_capsule_ends_differ", ends[0].name,
+              "cloth capsule %d on model %d has radius %.6g at %r and %.6g at %r, and a "
+              "capsule has one radius; make the two ends the same size"
+              % (k, gi, r[0], ends[0].name, r[1], ends[1].name),
+              [("first_end", "Use %s's radius" % ends[0].name,
+                "The capsule is written with radius %.6g, and the rest as the scene has it"
+                % r[0]),
+               ("second_end", "Use %s's radius" % ends[1].name,
+                "The capsule is written with radius %.6g, and the rest as the scene has it"
+                % r[1])])
+    return r[0] if got == "first_end" else r[1]
+
+
+def _capsule_end_gone(ends, gi, k, donor=True, file_capsule=False):
+    """Asks about a capsule of which only one end is left: "leave" writes none of it, and
+    "keep", offered on the donor export where the file has the capsule, writes the file's."""
+    names = [o.name for o in ends.values()]
+    choices = [("leave", "Leave the remaining end out too",
+                "%s is not written, so the file holds no capsule %d on model %d, and the "
+                "rest as the scene has it" % (" and ".join(names), k, gi))]
+    if donor and file_capsule:
+        choices.append(("keep", "Keep the file's capsule",
+                        "Capsule %d on model %d is written as the donor has it, so the "
+                        "deletion is not written, and the rest as the scene has it"
+                        % (k, gi)))
+    return ask("cloth_capsule_end_gone" + ("" if donor else "_without_donor"), names[0],
+               "%s of cloth capsule %d on model %d and the other end is gone; delete it "
+               "too, or add a capsule with Add Cloth Capsule"
+               % ("%r is end %d" % (names[0], next(iter(ends))) if len(names) == 1
+                  else "%s are ends %s" % (" and ".join(repr(n) for n in names),
+                                           " and ".join(str(e) for e in ends)),
+                  k, gi), choices)
 
 
 def _volume_blob(recs, was, fmt, nint):
@@ -5218,38 +5296,54 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
         return {"changed": 0, "unread": sum(len(e) for e in caps.values()) + len(sphs),
                 "two_bone": []}
     flat = [mr for dbp in d.bodyparts for mr in dbp.kids]
-    for gi, _k in list(caps) + list(sphs):
-        if not 0 <= gi < len(flat):
-            raise build_mod.Refused("a cloth volume empty names model %d, and the file has %d"
-                                    % (gi, len(flat)))
+    for gi in sorted({gi for gi, _k in list(caps) + list(sphs) if not 0 <= gi < len(flat)}):
+        names = ([o.name for key in sorted(caps) if key[0] == gi
+                  for _e, o in sorted(caps[key].items())]
+                 + [sphs[key].name for key in sorted(sphs) if key[0] == gi])
+        ask("cloth_volume_model_not_in_file", str(gi),
+            "cloth volume empties %s name model %d, and the file has %d"
+            % (", ".join(repr(n) for n in names), gi, len(flat)),
+            [("leave", "Leave them out",
+              "%s %s not written, and the rest as the scene has it"
+              % (" and ".join(names), "is" if len(names) == 1 else "are"))])
     bmap = bone_map(m, arm_obj)
     changed, two = 0, []
     for gi, mr in enumerate(flat):
+        old = mr.extra.get("clothcollide") or b""
+        was = [struct.unpack_from("<2i7f", old, i * 36) for i in range(len(old) // 36)]
         recs = []
         for key in sorted(k for k in caps if k[0] == gi):
+            file_rec = was[key[1]] if 0 <= key[1] < len(was) else None
             if set(caps[key]) != {0, 1}:
-                (end, obj), = caps[key].items()
-                raise build_mod.Refused("%r is end %d of cloth capsule %d on model %d and the "
-                                        "other end is gone; delete it too, or add a capsule "
-                                        "with Add Cloth Capsule" % (obj.name, end, key[1], gi))
+                if _capsule_end_gone(caps[key], gi, key[1], True,
+                                     file_rec is not None) == "keep":
+                    recs.append(file_rec)
+                continue
             ends = (caps[key][0], caps[key][1])
+            radius = _capsule_radius(ends, gi, key[1], scale, True,
+                                     None if file_rec is None else file_rec[2])
+            if radius is None:
+                continue
             b = [_accessory_bone(o, m, arm_obj, bmap, "cloth capsule end") for o in ends]
             if b[0] != b[1]:
                 two.append((gi, key[1], ends[0].parent_bone, ends[1].parent_bone))
             p = [cloth_volume_centre(o, arm_obj, scale) for o in ends]
-            recs.append((b[0], b[1], _capsule_radius(ends, gi, key[1], scale)) + p[0] + p[1])
-        old = mr.extra.get("clothcollide") or b""
-        was = [struct.unpack_from("<2i7f", old, i * 36) for i in range(len(old) // 36)]
+            recs.append((b[0], b[1], radius) + p[0] + p[1])
         blob, n = _volume_blob(recs, was, "<2i7f", 2)
         if blob != old:
             mr.extra["clothcollide"] = blob
             changed += n
-        recs = [(_accessory_bone(sphs[key], m, arm_obj, bmap, "cloth sphere"),
-                 cloth_volume_radius(sphs[key], scale))
-                + cloth_volume_centre(sphs[key], arm_obj, scale)
-                for key in sorted(k for k in sphs if k[0] == gi)]
         old = mr.extra.get("clothsphere") or b""
         was = [struct.unpack_from("<if3f", old, i * 20) for i in range(len(old) // 20)]
+        recs = []
+        for key in sorted(k for k in sphs if k[0] == gi):
+            obj = sphs[key]
+            radius = cloth_volume_radius(obj, scale, True,
+                                         was[key[1]][1] if 0 <= key[1] < len(was) else None)
+            if radius is None:
+                continue
+            recs.append((_accessory_bone(obj, m, arm_obj, bmap, "cloth sphere"), radius)
+                        + cloth_volume_centre(obj, arm_obj, scale))
         blob, n = _volume_blob(recs, was, "<if3f", 1)
         if blob != old:
             mr.extra["clothsphere"] = blob
