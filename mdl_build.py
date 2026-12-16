@@ -123,6 +123,14 @@ class Refused(Exception):
     """The description holds something this cannot emit.  Never degrade to a copy."""
 
 
+class _ClothStop(Refused):
+    """A `Refused` of `_rebuild_cloth`, carrying the keyword the export asks under."""
+
+    def __init__(self, site, text):
+        Refused.__init__(self, text)
+        self.site = site
+
+
 
 class Out(object):
     """Chunks in emission order, plus the fixups whose values layout decides.
@@ -394,12 +402,14 @@ def _renumber_cloth_pv(cl, newof):
             v = struct.unpack_from("<H", data, o)[0]
             w = newof.get(v)
             if w is None:
-                raise Refused(
+                raise _ClothStop(
+                    "cloth_anchor_vertex_not_kept",
                     "cloth particle %d anchors on model vertex %d, which the edit did not "
                     "keep, and nothing was deleted to regenerate the object around" % (p, v))
             if w > 0xffff:
-                raise Refused("cloth particle %d would anchor on model vertex %d, past the "
-                              "format's 16-bit vertex index" % (p, w))
+                raise _ClothStop("cloth_anchor_vertex_past_16_bits",
+                                 "cloth particle %d would anchor on model vertex %d, past "
+                                 "the format's 16-bit vertex index" % (p, w))
             if w != v:
                 struct.pack_into("<H", data, o, w)
                 moved += 1
@@ -636,8 +646,9 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips):
         if i is None:
             w = newoff_of[k] + j
             if w > 0xffff:
-                raise Refused("a new cloth particle would anchor on model vertex %d, past "
-                              "the format's 16-bit vertex index" % w)
+                raise _ClothStop("new_cloth_anchor_vertex_past_16_bits",
+                                 "a new cloth particle would anchor on model vertex %d, "
+                                 "past the format's 16-bit vertex index" % w)
             i = len(keep) + len(apv)
             apv.append(w)
             apos.append(xyz)
@@ -681,8 +692,9 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips):
     faces = [copies[key][1] for key in order]
     stray = new - set(i for f in faces for i in f)
     if stray:
-        raise Refused("%d new cloth particles sit in no triangle whose corners are all "
-                      "cloth" % len(stray))
+        raise _ClothStop("new_cloth_particles_in_no_cloth_triangle",
+                         "%d new cloth particles sit in no triangle whose corners are all "
+                         "cloth" % len(stray))
     return {"pv": apv, "pos": apos, "faces": faces,
             "bound": [(k, j, part_of[(k, j)], flip_of[(k, j)]) for k, j in promote]}
 
@@ -729,13 +741,15 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None):
         mr.extra["cloth"], outcome = carried
         return _with_rigid(outcome, rigid)
     if cl["cols"] != 1:
-        raise Refused(
+        raise _ClothStop(
+            "cloth_table_wider_than_one_column",
             "this model's cloth table is %d columns wide and a rebuild emits one. "
             "1 of the 60 shipped carriers is wider" % cl["cols"])
     at = dict(cl["slots"]).get(0)
     if at is None:
-        raise Refused("this model's cloth table has no row-0 object, and row 0 is the row "
-                      "the scene holds")
+        raise _ClothStop("cloth_table_without_row_0_object",
+                         "this model's cloth table has no row-0 object, and row 0 is the "
+                         "row the scene holds")
     data = cl["data"]
     obj = cloth_mod.unpack_object(data, at)
     npart = obj[0x04]
@@ -763,7 +777,11 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None):
                           struct.unpack_from("<H", data, p38_at + o * 2)[0]))
     added = _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips) \
         if promote else None
-    c, bind, counts = cloth_mod.rebuild(obj, keep, pv_new, pos, bound, added=added)
+    try:
+        c, bind, counts = cloth_mod.rebuild(obj, keep, pv_new, pos, bound, added=added)
+    except cloth_mod.Refused as e:
+        # Its one raise is the face list emptied by the edit.
+        raise _ClothStop("every_cloth_face_lost_a_corner", str(e))
     full = {}
     for k in sorted(cl["meshes"]):
         ent = [None] * len(meshes[k][1])
@@ -2996,6 +3014,25 @@ def set_model_name(d, bi, mi, name):
         raise Refused("model name %r is %d bytes, and the field holds 127 plus a "
                       "terminator" % (name, len(b)))
     r.raw[0:128] = b + b"\x00" * (128 - len(b))
+
+
+def cloth_rebuild_stop(d, bi, mi, meshes, carry=None, flips=None):
+    """(site, text) for what stops `replace_model`'s cloth rebuild with these arguments, or
+    None. The rebuild runs on a copy of the binding, so a caller can keep the file's mesh."""
+    mr = d.bodyparts[bi].kids[mi]
+    cl = mr.extra.get("cloth")
+    if not cl:
+        return None
+    if len(meshes) != len(mr.kids):
+        return None
+    probe = Rec(b"", extra={"cloth": dict(cl, meshes=dict(cl["meshes"]),
+                                          slots=list(cl["slots"]))})
+    was = [struct.unpack_from("<2i", x.raw, 0x08) for x in mr.kids]
+    try:
+        _rebuild_cloth(probe, was, carry, meshes, flips)
+    except _ClothStop as e:
+        return e.site, str(e)
+    return None
 
 
 def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,

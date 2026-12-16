@@ -1930,9 +1930,17 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     # `origins` is one list per run and the written model-local numbering is the runs
     # concatenated in that order, which is the order `replace_model` is handed.
     vertex = [vi for run in origins for vi in run]
+    meshes, flips = [(None, v, f) for _slot, v, f in runs], cloth_flip_bits(obj, vertex)
+    stop = build_mod.cloth_rebuild_stop(d, bi, mi, meshes, carry if kept else None, flips)
+    if stop is not None:
+        ask(stop[0], obj.name, "%s: %s" % (obj.name, stop[1]),
+            [("keep", "Keep the file's mesh",
+              "%s's model is written as the file has it, with its cloth binding, and the "
+              "rest as the scene has it" % obj.name)])
+        return None
     faces, edits["tangents"], flex, edits["cloth"] = build_mod.replace_model(
-        d, bi, mi, [(None, v, f) for _slot, v, f in runs], donor_tris=donor_tris,
-        carry=carry if kept else None, flips=cloth_flip_bits(obj, vertex), place=place)
+        d, bi, mi, meshes, donor_tris=donor_tris,
+        carry=carry if kept else None, flips=flips, place=place)
     edits["flex_dropped"], edits["flex_emptied"] = flex
     edits["origins"], edits["carry"] = origins, carry
     if d.bodyparts[bi].kids[mi].extra.get("cloth"):
