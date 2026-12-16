@@ -195,6 +195,25 @@ def models_past_vertex_limit(d):
     return out
 
 
+def swap_reversed_hitbox_corners(boxes, d, set_name):
+    """`boxes`, [(bone, group, bbmin, bbmax)], with the corners swapped on each axis where
+    bbmin lies past bbmax, which `add_hitbox` refuses, after asking."""
+    out = []
+    for k, (bone, group, lo, hi) in enumerate(boxes):
+        if any(a > c for a, c in zip(lo, hi)):
+            bname = d.bones[bone].name if 0 <= bone < len(d.bones) else str(bone)
+            ask("hitbox_corners_reversed", "%s/%d" % (set_name, k),
+                "hitbox %d of set %r, on bone %r, has bbmin %s past bbmax %s"
+                % (k, set_name, bname, tuple(lo), tuple(hi)),
+                [("swap", "Swap the corners on each such axis",
+                  "The box is written over the same span with bbmin below bbmax, and the "
+                  "rest as the scene has it")])
+            lo, hi = (tuple(min(a, c) for a, c in zip(lo, hi)),
+                      tuple(max(a, c) for a, c in zip(lo, hi)))
+        out.append((bone, group, lo, hi))
+    return out
+
+
 def root_motion_mode(action, chosen, donor=True, default="keep"):
     """Which of the four writes this action's travel takes, or None where the user
     answered to leave the action out.
@@ -5212,7 +5231,8 @@ def apply_accessories(d, m, arm_obj, scale, kept_stray_empties=()):
     if not same:
         d.hitboxsets = d.hitboxsets[:0]
         for name, recs in want:
-            build_mod.add_hitbox(d, [(b, g, v[0:3], v[3:6]) for b, g, v in recs], name)
+            build_mod.add_hitbox(d, swap_reversed_hitbox_corners(
+                [(b, g, v[0:3], v[3:6]) for b, g, v in recs], d, name), name)
         changed += sum(len(r) for _n, r in want) or 1
     if changed:
         build_mod.mark_bones_used(d)
