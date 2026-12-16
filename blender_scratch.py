@@ -1703,7 +1703,9 @@ def write(d, faces, path, checksum):
     earlier file would describe that file's geometry.
     """
     export_mod.leave_out_knockbacks_past_limit(d)
-    data = build_mod.emit(d, checksum, drop=export_mod.leave_out_parts_not_carried(d))
+    drop = export_mod.leave_out_parts_not_carried(d)
+    export_mod.leave_out_cloth_volumes_past_limit(d)
+    data = build_mod.emit(d, checksum, drop=drop)
     m = mdl_mod.Mdl("<scene>", data=data)
     vtx, st = vtxr_mod.scratch(m, faces, checksum)
     two, st2 = vtxr_mod.scratch(m, faces, checksum, flavour="dx7_2bone")

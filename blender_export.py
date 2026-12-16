@@ -214,6 +214,36 @@ def swap_reversed_hitbox_corners(boxes, d, set_name):
     return out
 
 
+def leave_out_cloth_volumes_past_limit(d):
+    """Asks about each kind of cloth volume a model with cloth draws more of at once than the
+    game's stack array holds, which `emit` refuses, and leaves out the last in file order."""
+    blobs = {"capsule": ("clothcollide", 36), "sphere": ("clothsphere", 20)}
+    for what, limit, text in build_mod.cloth_volumes_past_limit(d):
+        key, stride = blobs[what]
+        most = [max((len(mr.extra.get(key) or b"") // stride for mr in bp.kids), default=0)
+                for bp in d.bodyparts]
+        excess, keep, gone = sum(most) - limit, list(most), []
+        for bi in reversed(range(len(d.bodyparts))):
+            if excess <= 0:
+                break
+            cut = min(excess, most[bi])
+            keep[bi] -= cut
+            excess -= cut
+            for mr in d.bodyparts[bi].kids:
+                n = len(mr.extra.get(key) or b"") // stride
+                gone += ["%s %d of model %r" % (what, i, _model_name(mr))
+                         for i in range(keep[bi], n)]
+        ask("cloth_volumes_past_limit", what, text,
+            [("leave", "Leave out the %ss past %d" % (what, limit),
+              "Left out, the last in file order first: %s%s. The rest is written as the "
+              "scene has it" % (", ".join(gone[:6]),
+                                "" if len(gone) <= 6 else " and %d more" % (len(gone) - 6)))])
+        for bi, bp in enumerate(d.bodyparts):
+            for mr in bp.kids:
+                if len(mr.extra.get(key) or b"") > keep[bi] * stride:
+                    mr.extra[key] = mr.extra[key][:keep[bi] * stride]
+
+
 def root_motion_mode(action, chosen, donor=True, default="keep"):
     """Which of the four writes this action's travel takes, or None where the user
     answered to leave the action out.
@@ -8042,9 +8072,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         build_mod.set_physicsbones(d, built["solids"])
         phy_rewrite = built_phy(d.checksum, built)
     leave_out_knockbacks_past_limit(d)
+    # Before the volumes are counted, which only a model with cloth has to pass.
+    drop = leave_out_parts_not_carried(d)
+    leave_out_cloth_volumes_past_limit(d)
     # The donor checksum is kept whether or not the .vtx is rewritten: the pair only
     # has to agree with each other, and the engine draws nothing when it does not.
-    data = build_mod.emit(d, checksum=d.checksum, drop=leave_out_parts_not_carried(d))
+    data = build_mod.emit(d, checksum=d.checksum, drop=drop)
     # A bone removal or an append moves no vertex and no triangle, so `revised` is empty --
     # and the .vtx still has to be rewritten, because every strip group's bone data is bound
     # to the .mdl's numbering, and a group without flag 0x02 carries the bone id per vertex.

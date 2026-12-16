@@ -1046,24 +1046,35 @@ def cloth_volume_counts(d):
     return out
 
 
-def _check_cloth_volumes(d):
+def cloth_volumes_past_limit(d):
+    """[(kind, limit, text)] for "capsule" and "sphere" where a model with cloth draws more
+    of them at once than the game's stack array holds."""
     if not any(mr.extra.get("cloth") for r in d.bodyparts for mr in r.kids):
-        return
+        return []
     counts = cloth_volume_counts(d)
+    out = []
     for k, what, limit in ((1, "capsule", CLOTH_CAPSULES_MAX), (2, "sphere", CLOTH_SPHERES_MAX)):
         n = sum(c[k] for c in counts)
         if n <= limit:
             continue
         split = [c for c in counts if c[k]]
-        raise Refused("the model draws up to %d cloth %ss at once against %d: cloth collision "
-                      "copies them into a 16-record stack array and never checks the count%s, "
-                      "so the ones past it overwrite the stack%s. Delete %s, or put them on "
-                      "submodels of one bodypart that are never drawn together"
-                      % (n, what, limit,
-                         ", and the game adds one capsule of its own" if k == 1 else "",
-                         "" if len(split) < 2 else " (%s)" % ", ".join(
-                             "%s %d" % (c[0], c[k]) for c in split),
-                         "one" if n - limit == 1 else "%d of them" % (n - limit)))
+        out.append((what, limit,
+                    "the model draws up to %d cloth %ss at once against %d: cloth collision "
+                    "copies them into a 16-record stack array and never checks the count%s, "
+                    "so the ones past it overwrite the stack%s. Delete %s, or put them on "
+                    "submodels of one bodypart that are never drawn together"
+                    % (n, what, limit,
+                       ", and the game adds one capsule of its own" if k == 1 else "",
+                       "" if len(split) < 2 else " (%s)" % ", ".join(
+                           "%s %d" % (c[0], c[k]) for c in split),
+                       "one" if n - limit == 1 else "%d of them" % (n - limit))))
+    return out
+
+
+def _check_cloth_volumes(d):
+    over = cloth_volumes_past_limit(d)
+    if over:
+        raise Refused(over[0][2])
 
 
 STUDIOHDR_FLAGS_CLOTH = 0x0400
