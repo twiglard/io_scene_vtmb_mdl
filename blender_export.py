@@ -5300,10 +5300,12 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
         names = ([o.name for key in sorted(caps) if key[0] == gi
                   for _e, o in sorted(caps[key].items())]
                  + [sphs[key].name for key in sorted(sphs) if key[0] == gi])
+        one = len(names) == 1
         ask("cloth_volume_model_not_in_file", str(gi),
-            "cloth volume empties %s name model %d, and the file has %d"
-            % (", ".join(repr(n) for n in names), gi, len(flat)),
-            [("leave", "Leave them out",
+            "cloth volume %s %s %s model %d, and the file has %d"
+            % ("empty" if one else "empties", ", ".join(repr(n) for n in names),
+               "names" if one else "name", gi, len(flat)),
+            [("leave", "Leave it out" if one else "Leave them out",
               "%s %s not written, and the rest as the scene has it"
               % (" and ".join(names), "is" if len(names) == 1 else "are"))])
     bmap = bone_map(m, arm_obj)
