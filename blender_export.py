@@ -1978,6 +1978,19 @@ def _has_lid_morph_only_on_model(d, bi, mi):
     return False
 
 
+def _offer_rebuild_within_vertex_limit(asked, choices, rebuild, meshes):
+    """`asked`, after appending `rebuild` to `choices` when the model rebuilt from `meshes`
+    stays within MAXSTUDIOVERTS, or else with its vertex count against the limit added."""
+    numvertices = sum(len(v) for _m, v, _f in meshes)
+    # Rebuilt past MAXSTUDIOVERTS, the model could only be written with no vertex.
+    if numvertices > build_mod.MAXSTUDIOVERTS:
+        return (asked + ", and the model rebuilt from the scene would carry %d vertices "
+                "against MAXSTUDIOVERTS %d, so the renderer would draw nothing of it"
+                % (numvertices, build_mod.MAXSTUDIOVERTS))
+    choices.append(rebuild)
+    return asked
+
+
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                  donor_tris=None, place=None, empty=()):
     """One model's geometry replaced from the scene, its per-mesh triangles and its edits.
@@ -2037,9 +2050,10 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                 lacks = " and ".join(w for w, on in (
                     ("its morph targets", has_flexes),
                     ("its cloth binding", bool(mr.extra.get("cloth")))) if on)
-                choices.append(("rebuild", "Rebuild it without them",
-                                "%s's model is rebuilt from the scene, and the file then "
-                                "lacks %s" % (obj.name, lacks)))
+                asked = _offer_rebuild_within_vertex_limit(asked, choices, (
+                    "rebuild", "Rebuild it without them",
+                    "%s's model is rebuilt from the scene, and the file then lacks %s"
+                    % (obj.name, lacks)), runs)
             if ask("vertex_numbering_not_recovered", obj.name, asked, choices) == "keep":
                 return None
             drop_cloth, drop_flexes = bool(mr.extra.get("cloth")), has_flexes
@@ -2062,16 +2076,10 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         choices = [("keep", "Keep the file's mesh",
                     "%s's model is written as the file has it, with its cloth binding, and "
                     "the rest as the scene has it" % obj.name)]
-        numvertices = sum(len(v) for _m, v, _f in meshes)
-        # Rebuilt past MAXSTUDIOVERTS, the model could only be written with no vertex.
-        if numvertices > build_mod.MAXSTUDIOVERTS:
-            asked += (", and the model rebuilt without cloth would carry %d vertices against "
-                      "MAXSTUDIOVERTS %d, so the renderer would draw nothing of it"
-                      % (numvertices, build_mod.MAXSTUDIOVERTS))
-        else:
-            choices.append(("rebuild", "Rebuild it without cloth",
-                            "%s's model is rebuilt from the scene, and the file then lacks its "
-                            "cloth binding. The collision capsules and spheres stay" % obj.name))
+        asked = _offer_rebuild_within_vertex_limit(asked, choices, (
+            "rebuild", "Rebuild it without cloth",
+            "%s's model is rebuilt from the scene, and the file then lacks its cloth binding. "
+            "The collision capsules and spheres stay" % obj.name), meshes)
         if ask(stop[0], obj.name, asked, choices) == "keep":
             return None
         drop_cloth = True
