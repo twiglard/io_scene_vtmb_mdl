@@ -2059,13 +2059,20 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         d, bi, mi, meshes, carry if kept else None, flips)
     if stop is not None:
         asked = "%s: %s" % (obj.name, stop[1])
-        if ask(stop[0], obj.name, asked,
-               [("keep", "Keep the file's mesh",
-                 "%s's model is written as the file has it, with its cloth binding, and "
-                 "the rest as the scene has it" % obj.name),
-                ("rebuild", "Rebuild it without cloth",
-                 "%s's model is rebuilt from the scene, and the file then lacks its cloth "
-                 "binding. The collision capsules and spheres stay" % obj.name)]) == "keep":
+        choices = [("keep", "Keep the file's mesh",
+                    "%s's model is written as the file has it, with its cloth binding, and "
+                    "the rest as the scene has it" % obj.name)]
+        numvertices = sum(len(v) for _m, v, _f in meshes)
+        # Rebuilt past MAXSTUDIOVERTS, the model could only be written with no vertex.
+        if numvertices > build_mod.MAXSTUDIOVERTS:
+            asked += (", and the model rebuilt without cloth would carry %d vertices against "
+                      "MAXSTUDIOVERTS %d, so the renderer would draw nothing of it"
+                      % (numvertices, build_mod.MAXSTUDIOVERTS))
+        else:
+            choices.append(("rebuild", "Rebuild it without cloth",
+                            "%s's model is rebuilt from the scene, and the file then lacks its "
+                            "cloth binding. The collision capsules and spheres stay" % obj.name))
+        if ask(stop[0], obj.name, asked, choices) == "keep":
             return None
         drop_cloth = True
     lost = []
