@@ -5549,7 +5549,16 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                                      None if file_rec is None else file_rec[2])
             if radius is None:
                 continue
-            b = [_accessory_bone(o, m, arm_obj, bmap, "cloth capsule end") for o in ends]
+            b = []
+            for o in ends:
+                b.append(_accessory_bone(o, m, arm_obj, bmap, "cloth capsule end",
+                                         file_rec is not None, True))
+                if b[-1] in ("keep", "leave"):
+                    break
+            if b[-1] == "keep":
+                recs.append(file_rec)
+            if b[-1] in ("keep", "leave"):
+                continue
             if b[0] != b[1]:
                 two.append((gi, key[1], ends[0].parent_bone, ends[1].parent_bone))
             p = [cloth_volume_centre(o, arm_obj, scale) for o in ends]
@@ -5563,13 +5572,19 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
         recs = []
         for key in sorted(k for k in sphs if k[0] == gi):
             obj = sphs[key]
+            file_rec = (was[key[1]] if 0 <= key[1] < len(was)
+                        and not obj.get("vtmb_cloth_added") else None)
             radius = cloth_volume_radius(obj, scale, True,
-                                         was[key[1]][1] if 0 <= key[1] < len(was)
-                                         and not obj.get("vtmb_cloth_added") else None)
+                                         None if file_rec is None else file_rec[1])
             if radius is None:
                 continue
-            recs.append((_accessory_bone(obj, m, arm_obj, bmap, "cloth sphere"), radius)
-                        + cloth_volume_centre(obj, arm_obj, scale))
+            bi = _accessory_bone(obj, m, arm_obj, bmap, "cloth sphere", file_rec is not None,
+                                 True)
+            if bi == "keep":
+                recs.append(file_rec)
+            if bi in ("keep", "leave"):
+                continue
+            recs.append((bi, radius) + cloth_volume_centre(obj, arm_obj, scale))
         blob, n = _volume_blob(recs, was, "<if3f", 1)
         if blob != old:
             mr.extra["clothsphere"] = blob
@@ -7055,13 +7070,13 @@ def hulls_phy(arm_obj, d, scale, stem):
     prop's solid, since studiomdl writes all three from one `GetSurfaceProp`
     (`write.cpp:195`): 4727 of the 4757 shipped solids named for a bone carry their bone's,
     and 2268 of the 2564 others the header's. `scene_collision_text` goes after
-    `editparams`. Raises `SceneRefused` on two hulls on the armature with none on a bone, or
-    collision text that fails its check. A hull on a bone the armature has not got asks, and
-    leaving it out writes the rest, or no `.phy` when no hull is left. A hull on the armature
-    beside others and several hulls on one bone ask which to write. A dent asks to write the
-    part's convex hull or no `.phy`, a loose part that makes no convex piece to leave it out
-    or write no `.phy`, and more than one solid with no parent whether to write
-    no `.phy`.
+    `editparams`. Raises `SceneRefused` on collision text that fails its check. Several
+    hulls on the armature with none on a bone ask which is the prop's solid, or no `.phy`.
+    A hull on a bone the armature has not got asks, and leaving it out writes the rest, or
+    no `.phy` when no hull is left. A hull on the armature beside others and several hulls
+    on one bone ask which to write. A dent asks to write the part's convex hull or no
+    `.phy`, a loose part that makes no convex piece to leave it out or write no `.phy`, and
+    more than one solid with no parent whether to write no `.phy`.
 
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
@@ -7072,6 +7087,21 @@ def hulls_phy(arm_obj, d, scale, stem):
     tail = scene_collision_text(arm_obj) or b""
     at = {r.name: k for k, r in enumerate(d.bones)}
     whole = [o for o in objs if o.parent_type != "BONE"]
+    if len(whole) > 1 and len(whole) == len(objs):
+        names = [o.name for o in whole]
+        got = ask("several_hulls_on_armature", arm_obj.name,
+                  "%s are collision hulls on the armature itself, and a single-body prop's "
+                  ".phy has one solid: parent them to bones (Ctrl+P > Bone), or delete all "
+                  "but one. Nothing was written" % ", ".join(names),
+                  [(n, "Write %s as the prop's one solid" % n,
+                    "%s is written as the .phy's one solid, %s left out of the .phy but kept "
+                    "in the scene, and the rest as the scene has it"
+                    % (n, " and ".join(x for x in names if x != n)
+                       + (" is" if len(names) == 2 else " are")))
+                   for n in names[:3]] + [_no_phy_choice()])
+        if got == "no_phy":
+            return None
+        objs = whole = [whole[names.index(got)]]
     if whole and len(objs) > 1:
         text = ("%s is a collision hull on the armature itself, a single-body prop's one "
                 "solid, beside %d other hull%s: parent it to a bone (Ctrl+P > Bone), or "
@@ -7087,8 +7117,6 @@ def hulls_phy(arm_obj, d, scale, stem):
             choices.append(("bone_hulls", "Write the hulls on bones",
                             "The hulls on the armature itself are left out, and the hulls on "
                             "bones are written as the ragdoll's solids"))
-        if not choices:
-            raise SceneRefused(text)
         if ask("hull_on_armature_beside_others", whole[0].name, text,
                choices) == "armature_hull":
             objs = whole
