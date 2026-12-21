@@ -178,8 +178,9 @@ def ask_to_empty_model(name, n):
         "model %r carries %d vertices against MAXSTUDIOVERTS %d, so the renderer draws "
         "nothing of it" % (name, n, limit),
         [("empty", "Write the model with no vertex",
-          "%s is written with no mesh and no vertex, so the game draws nothing of it, as it "
-          "would not have anyway, and the rest is written as the scene has it" % name)])
+          "%s is written with no mesh, vertex, shape key or eyeball, so the game draws "
+          "nothing of it, as it would not have anyway, and the rest is written as the scene "
+          "has it" % name)])
 
 
 def models_past_vertex_limit(d):
@@ -8043,8 +8044,14 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     # Before the flexes, since add_flex stops first on a mesh past 32767 vertices.
     emptied = models_past_vertex_limit(d)
+    emptied_names = set()
     for bi, mi in emptied:
-        drops[(bi, mi)] = set(range(len(d.bodyparts[bi].kids[mi].kids)))
+        mr = d.bodyparts[bi].kids[mi]
+        drops[(bi, mi)] = set(range(len(mr.kids)))
+        mr.extra["eyes"] = []
+        emptied_names.add(_model_name(mr))
+    scene["eyes_added"] = [x for x in scene["eyes_added"] if x[1] not in emptied_names]
+    scene["eye_records"] = [x for x in scene["eye_records"] if x[0] not in emptied_names]
     appended = [x for x in appended if (x["bodypart"], 0) not in emptied]
     if write_flexes:
         # After the geometry, because add_flex bounds every key against the mesh's

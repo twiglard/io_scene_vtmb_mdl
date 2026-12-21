@@ -806,6 +806,8 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
             if owners is not None:
                 owners.append((bi, obj))
             if empty:
+                if face is not None:
+                    face["emptied_bodyparts"].add(bi)
                 continue
             if face is not None:
                 nk, nr = add_mesh_flexes(d, obj, bi, origins if cloth is None else [corig],
@@ -1046,8 +1048,9 @@ def _model_name(mr):
     return bytes(mr.raw[:128]).split(b"\0")[0].decode("latin1")
 
 
-def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0):
+def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=()):
     """The eyeball records and the mouth, written from the scene onto the models written.
+    No eyeball goes onto a bodypart of `emptied_bodyparts`, whose model has no vertex.
 
     Answers `apply_face`'s keys, its `eye_empties` naming an empty no record took -- a
     copy sharing an index, or one whose model is not written -- plus `eyeballs`, `mouth`,
@@ -1064,6 +1067,8 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0):
     per = {}
     for model, objs in export_mod.eyeball_objects(arm_obj).items():
         bi = models.get(model) if model else 0
+        if bi in emptied_bodyparts:
+            continue
         if bi is None:
             out["eye_empties"] += [(o.name, model, int(o["vtmb_eyeball"])) for o in objs]
             continue
@@ -1588,7 +1593,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
     if not bone_index:
         raise Refused("the armature has no bones")
     owners = []
-    face = {"flexes": 0, "flex_records": 0, "eye_meshes": []}
+    face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_bodyparts": set()}
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
         d, mesh_objs, bone_index, scale, owners, face)
     face["meshless"] = meshless_model(d, no_mesh)
@@ -1602,7 +1607,8 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
     # and the file lacks, and a lid or mouth flex no key or rule made is refused.
     face["controllers"], face["rules"], face["rule_flexdescs"] = export_mod.apply_flex(
         d, None, arm_obj)
-    face.update(scene_face(d, arm_obj, face.pop("eye_meshes"), bone_index, scale))
+    face.update(scene_face(d, arm_obj, face.pop("eye_meshes"), bone_index, scale,
+                           face.pop("emptied_bodyparts")))
     export_mod.face_flexes_refused(d)
     # The scene is the authority: a box or a set the user placed is written whatever the
     # option says, and the refit fills in only a scene that carries neither.
