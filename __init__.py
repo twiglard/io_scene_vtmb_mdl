@@ -1854,6 +1854,16 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                 chained_actions = (blender_export.ask(
                     "chained_actions", None, _chained_actions_text(skipped, src),
                     CHAINED_ACTIONS_CHOICES) if skipped else "skip")
+            included = None
+            if target != NONE and chained_actions == "write":
+                # Before the main file is written, so the export an include's answer reruns
+                # writes each file once.
+                included = blender_export.emit_include_actions(
+                    context, obj, src, arm_scale,
+                    content=blender_import.Content(paths.roots(src, *_prefs(context))),
+                    root_motion=self.root_motion,
+                    root_motion_in_keys=self.root_motion_in_keys)
+                context.scene.frame_set(frame)
             one = target not in (ALL, NONE)
             with blender_export.placed(objs, obj) as moved:
                 r = blender_export.export_actions(
@@ -1904,10 +1914,7 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
             written = set(actions.values()) | set(adds)
             if chained_actions == "write":
                 _report_includes(self, blender_export.write_include_actions(
-                    context, obj, src, arm_scale,
-                    content=blender_import.Content(paths.roots(src, *_prefs(context))),
-                    root_motion=self.root_motion,
-                    root_motion_in_keys=self.root_motion_in_keys))
+                    context, obj, src, arm_scale, emitted=included))
             else:
                 _report_skipped(self, [a for a in blender_export.skipped_actions(obj, src)
                                        if a not in written], src)

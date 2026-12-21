@@ -2672,16 +2672,30 @@ def _include_dest(inc, source, content):
 
 
 def write_include_actions(context, arm_obj, source, scale, content=None, root_motion="keep",
-                          root_motion_in_keys=True):
+                          root_motion_in_keys=True, emitted=None):
     """Writes each action an export of `source` skips into the include it was imported from,
     animations only: poses by bone name, the include's animation names kept, no armature
-    stash read. [(include, [(animation, action)], why not written or None)]."""
+    stash read. [(include, [(animation, action)], why not written or None)]. `emitted` is
+    what `emit_include_actions` returned for these arguments, written instead of emitting."""
+    rows, files = emitted if emitted is not None else emit_include_actions(
+        context, arm_obj, source, scale, content, root_motion, root_motion_in_keys)
+    for dest, data in files:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(data)
+    return rows
+
+
+def emit_include_actions(context, arm_obj, source, scale, content=None, root_motion="keep",
+                         root_motion_in_keys=True):
+    """`write_include_actions`'s rows and [(include path, bytes)], writing nothing, so a
+    question any include raises comes before any file is written."""
     groups = {}
     for act in skipped_actions(arm_obj, source):
         groups.setdefault(act["vtmb_source"], []).append(act)
     ad = arm_obj.animation_data
     restore = ad.action if ad else None
-    out = []
+    out, files = [], []
     try:
         for inc, acts in sorted(groups.items()):
             dest = _include_dest(inc, source, content)
@@ -2742,14 +2756,12 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
             if edits:
                 d = build_mod.apply_anims(build_mod.from_bytes(bytes(m.d)), edits, inc)
                 drop = leave_out_parts_not_carried(d)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with open(dest, "wb") as f:
-                    f.write(build_mod.emit(d, checksum=d.checksum, drop=drop))
+                files.append((dest, build_mod.emit(d, checksum=d.checksum, drop=drop)))
             out.append((dest, wrote, "; ".join(why) or None))
     finally:
         if ad is not None and ad.action is not restore:
             ad.action = restore
-    return out
+    return out, files
 
 
 def match_indices(anim_names, source, arm_obj=None):
