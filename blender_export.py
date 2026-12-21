@@ -1960,7 +1960,7 @@ def rebased_box(model, place):
 
 def _has_lid_morph_only_on_model(d, bi, mi):
     """Whether an eyeball names a lid morph whose flex records only this model carries,
-    which `face_flexes_refused` stops at once they are dropped."""
+    which `face_flexes_refused` asks about once they are dropped."""
     def flexdescs(mr):
         return {struct.unpack_from("<i", f.raw, 0)[0] for mesh in mr.kids for f in mesh.kids}
     here = flexdescs(d.bodyparts[bi].kids[mi])
@@ -3973,7 +3973,9 @@ def _material_index(d, name, added=None):
 
 
 def face_flexes_refused(d):
-    """Refused naming every lid or mouth flex that nothing in the file as written makes.
+    """Refused naming every lid or mouth flex that nothing in the file as written makes,
+    where the mouth's flex is one. Otherwise asks about the eyeballs, and writes each with
+    no lid flexes, as setting its Lid flexes to None would.
 
     The mouth's flex and lid flexes 0-5 are weights only a flex rule writes; lid flexes 6-7
     are weights the eyeball code writes and only a shape key shows (`r_studioflex.cpp:118-144`).
@@ -3990,6 +3992,8 @@ def face_flexes_refused(d):
     bad = ["the mouth's %s, which no flex rule writes" % names([i])
            for i in (struct.unpack_from("<i", r.raw, 16)[0] for r in d.mouths)
            if i not in rules]
+    mouth_bad = bool(bad)
+    eyes, named = [], []
     for bp in d.bodyparts:
         for mr in bp.kids:
             model = bytes(mr.raw[:128]).split(b"\0")[0].decode("latin1")
@@ -4006,14 +4010,37 @@ def face_flexes_refused(d):
                 if morphs:
                     bad.append("eyeball %d of %r: lid flexes %s, which no shape key carries"
                                % (k, model, names(morphs)))
-    if bad:
-        raise build_mod.Refused(
-            "nothing makes these face flexes, so the game would weight them for nothing: "
+                if inputs or morphs:
+                    eyes.append((e, inputs + morphs))
+                    named.append("eyeball %d of %r" % (k, model))
+    if not bad:
+        return
+    text = ("nothing makes these face flexes, so the game would weight them for nothing: "
             "%s. Write a flex rule of that name (Add flex line, in the armature's VTMB flex "
             "controllers panel) or a shape key of that name, or give the mouth a Jaw flex a "
             "rule writes (VTMB eyeballs and mouth), or set the eyeball empty's Lid flexes to "
             "None (VTMB eyeball)"
             % "; ".join(bad))
+    if mouth_bad:
+        raise build_mod.Refused(text)
+    ask("lid_flexes_without_rule_or_key", None, text,
+        [("none", "Write each named eyeball with no lid flexes",
+          "%s %s written with its eight lid flexes and both lid targets at 0, as with its "
+          "Lid flexes set to None, and the rest as the scene has it"
+          % (", ".join(named), "is" if len(named) == 1 else "are each"))])
+    for e, _ids in eyes:
+        struct.pack_into("<6i6f2i", e.raw, 0x44, *([0] * 6 + [0.0] * 6 + [0] * 2))
+    named_now = {struct.unpack_from("<i", r.raw, 0)[0] for r in d.flexrules}
+    for r in d.flexrules:
+        ops = r.extra.get("ops") or b""
+        named_now.update(v for op, v in struct.iter_unpack("<2i", bytes(ops))
+                         if op == mdl_mod.STUDIO_FETCH2)
+    named_now |= keys | build_mod.driven_flexdescs(d)
+    named_now.update(struct.unpack_from("<i", r.raw, 16)[0] for r in d.mouths)
+    # A slot the face pass appended for these names goes, as it would never have been
+    # appended. The file's own slots stay where they are.
+    build_mod.drop_flexdescs(d, {i for _e, ids in eyes for i in ids
+                                 if i >= d.file_flexdesc_count and i not in named_now})
 
 
 # The three lid-flex name sets the corpus carries, and there is no fourth: over the 602
@@ -4756,7 +4783,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
     they are 0 on 602 of 602 shipped records and the QC `eyeball` command has no token
     that sets them, so the scene draws neither.
 
-    Raises Refused naming every lid target component at or past its eyeball's radius.
+    Asks about every lid target component at or past its eyeball's radius.
     """
     out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
            "eye_empties": [], "eye_records": [], "lid_past_radius": [],
@@ -5041,13 +5068,26 @@ def _apply_eye_meshes(d, m, source, at, gone=None):
 
 
 def _lid_targets_refused(bad):
-    """Refused over [(eyeball empty, target component, value, radius)], if any."""
-    if bad:
-        raise build_mod.Refused(
-            "a lid target has to lie inside its eyeball's radius, since the game takes "
+    """Over [(eyeball empty, target component, value, radius, record, offset)], asks, then
+    writes each component as the float32 next to the radius toward zero, with its sign.
+    Refused where a radius is not positive, since no target lies inside it."""
+    if not bad:
+        return
+    text = ("a lid target has to lie inside its eyeball's radius, since the game takes "
             "asin(target / radius) and past the radius that has no value and Blender "
             "disables the lid driver: %s. Move the target inside or enlarge the sphere"
-            % "; ".join("%s %s is %g, radius %g" % x for x in bad))
+            % "; ".join("%s %s is %g, radius %g" % x[:4] for x in bad))
+    if any(write_mod.f32(x[3]) <= 0.0 for x in bad):
+        raise build_mod.Refused(text)
+    ask("lid_target_past_radius", None, text,
+        [("clamp", "Clamp each target to just below the radius",
+          "Each component named is written as the largest float below its eyeball's "
+          "radius, keeping its sign, so the lid turns as far as the game can take it, and "
+          "the rest is written as the scene has it. The scene keeps its targets")])
+    for _name, _component, t, radius, rec, at in bad:
+        bits = struct.unpack("<I", struct.pack("<f", radius))[0]
+        below = struct.unpack("<f", struct.pack("<I", bits - 1))[0]
+        struct.pack_into("<f", rec.raw, at, math.copysign(below, t))
 
 
 def _eye_pairs(recs, want):
@@ -5194,9 +5234,9 @@ def _apply_eyeball(d, rec, obj, scale, out, bone=None):
     upt, lot = lid_targets(obj, lids)
     # Compared as the float32 the record stores, which is what the game divides.
     out["lid_past_radius"] += [
-        (obj.name, "%s[%d]" % (nm, k), t, radius)
-        for nm, v in (("uppertarget", upt), ("lowertarget", lot)) for k, t in enumerate(v)
-        if abs(write_mod.f32(t)) >= write_mod.f32(radius)]
+        (obj.name, "%s[%d]" % (nm, k), t, radius, rec, at + 4 * k)
+        for nm, at, v in (("uppertarget", 0x5c, upt), ("lowertarget", 0x68, lot))
+        for k, t in enumerate(v) if abs(write_mod.f32(t)) >= write_mod.f32(radius)]
     # A shipped record says "no lid flexes" by holding zero in all eight, never -1, so an
     # empty scene list writes eight zeros and not a sentinel.
     ids = ([build_mod.flexdesc_index(d, x) if x else 0 for x in lids]

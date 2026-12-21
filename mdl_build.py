@@ -29,6 +29,7 @@ which nothing in a scene supplies.  It is what an exporter calls for a mesh whos
 count or UV seams moved.
 """
 
+import bisect
 import os
 import struct
 import sys
@@ -226,6 +227,8 @@ class Desc(object):
         self.seqs = []
         self.seqgroups = []
         self.flexdescs = []
+        # The flexdescs the file held when read: a slot past them was appended by the export.
+        self.file_flexdesc_count = 0
         self.flexcontrollers = []
         self.flexrules = []
         self.ikchains = []
@@ -922,6 +925,7 @@ def from_bytes(b):
     for k in range(i(344)):
         o = i(348) + k * 4
         d.flexdescs.append(Rec(_z(b[o:o + 4], 0x00), s(o + i(o))))
+    d.file_flexdesc_count = len(d.flexdescs)
     for k in range(i(352)):
         o = i(356) + k * 20
         # +0x00 is sztypeindex and +0x04 sznameindex, not the other way round.
@@ -2390,6 +2394,43 @@ def flexdesc_index(d, name):
             return i
     d.flexdescs.append(Rec(bytearray(4), name))
     return len(d.flexdescs) - 1
+
+
+def drop_flexdescs(d, gone):
+    """Take the flexdesc slots `gone`, which nothing names, out of `d`, and renumber each
+    later slot a flex rule, a flex record, an eyeball or the mouth names."""
+    dropped = set(gone)
+    gone = sorted(dropped)
+    if not gone:
+        return
+
+    def moved(i):
+        return i - bisect.bisect_left(gone, i)
+
+    def renumber(raw, off):
+        struct.pack_into("<i", raw, off, moved(struct.unpack_from("<i", raw, off)[0]))
+
+    d.flexdescs = [r for i, r in enumerate(d.flexdescs) if i not in dropped]
+    for r in d.flexrules:
+        renumber(r.raw, 0)
+        ops = bytearray(r.extra.get("ops") or b"")
+        for at in range(0, len(ops), 8):
+            if struct.unpack_from("<i", ops, at)[0] == M.STUDIO_FETCH2:
+                renumber(ops, at + 4)
+        r.extra["ops"] = bytes(ops)
+    for bp in d.bodyparts:
+        for mr in bp.kids:
+            for mesh in mr.kids:
+                for f in mesh.kids:
+                    renumber(f.raw, 0)
+            for e in (mr.extra or {}).get("eyes") or ():
+                offs = [0x44 + 4 * k for k in range(6)] + [0x74, 0x78]
+                # All eight at zero is an eyeball with no lid flexes, which names no slot.
+                if any(struct.unpack_from("<i", e.raw, o)[0] for o in offs):
+                    for o in offs:
+                        renumber(e.raw, o)
+    for r in d.mouths:
+        renumber(r.raw, 16)
 
 
 def add_flex(d, bi, mi, k, name, records, target=None):
