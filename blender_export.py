@@ -3063,8 +3063,14 @@ def scratch_skin_rows(d, arm_obj, mesh_objs):
         return len(d.skin)
     fam = int(arm_obj.get("vtmb_skin_family") or 0)
     if not 0 <= fam < len(rows):
-        raise SceneRefused("the armature's skin family is %d, but its skin table holds %d"
-                           % (fam, len(rows)))
+        ask("skin_family_outside_skin_table", None,
+            "the armature's skin family is %d, but its skin table holds %d"
+            % (fam, len(rows)),
+            [("one_family", "Write only the skin family on screen",
+              "The file carries one skin family, made from the materials the slots show, "
+              "and the armature's %d are not written. The armature keeps its table, so "
+              "setting the family and exporting again writes them all" % len(rows))])
+        return len(d.skin)
     have = {t.name: k for k, t in enumerate(d.textures)}
     col_ref, one_family = {}, False
     for obj in mesh_objs:
