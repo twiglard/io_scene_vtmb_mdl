@@ -4887,7 +4887,7 @@ def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False,
     """The file bone index an accessory empty is mounted on, or the user's answer "keep" or
     "leave", which only `can_keep_file_record` and `can_leave_out` offer.
 
-    An empty whose bone Blender deleted passes to the first surviving ancestor, which is
+    An empty whose bone Blender deleted passes to the first ancestor the file keeps, which is
     where `remove_bone` already put the file's own record. One on a deleted bone the user
     kept in the file stays on that bone.
     """
@@ -4905,7 +4905,7 @@ def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False,
             return b.index
     if want in getattr(m, "gone", {}):
         name = _passed_to(m, bmap, want)[0]
-        if name in bmap:
+        if name in bmap or name in getattr(m, "deleted_bones_kept", ()):
             return next(b.index for b in m.bones if b.name == name)
     return _ask_about_empty("accessory_bone_not_in_model", obj,
                             "%s %r is on bone %r, which is not one this model carries. %s"
@@ -4922,7 +4922,9 @@ def follow_deleted_bones(m, arm_obj, scale):
         if obj.type != "EMPTY" or obj.parent_type != "BONE" or obj.parent_bone in dbs:
             continue
         name = _passed_to(m, bmap, obj.parent_bone)[0]
-        if name not in bmap:
+        kept = name not in bmap
+        if kept and (name == obj.parent_bone
+                     or name not in getattr(m, "deleted_bones_kept", ())):
             continue
         at = record_space(obj, m, scale)
         if obj.get("vtmb_hitbox_group") is not None:
@@ -4930,9 +4932,10 @@ def follow_deleted_bones(m, arm_obj, scale):
             at = (mathutils.Matrix.Translation([(a + b) * 0.5 * scale for a, b in zip(lo, hi)])
                   @ mathutils.Matrix.Diagonal(
                       [(b - a) * 0.5 * scale for a, b in zip(lo, hi)] + [1.0]))
-        obj.parent_bone = bmap[name]
-        obj.matrix_parent_inverse = mathutils.Matrix.Translation(
-            (0.0, -dbs[bmap[name]].length, 0.0))
+        obj.parent_bone = name if kept else bmap[name]
+        if not kept:
+            obj.matrix_parent_inverse = mathutils.Matrix.Translation(
+                (0.0, -dbs[bmap[name]].length, 0.0))
         obj.matrix_basis = at
 
 
