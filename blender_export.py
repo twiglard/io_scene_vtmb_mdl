@@ -557,6 +557,12 @@ def object_motion_text(names):
         ", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3))
 
 
+def unwritable_text(names):
+    return "%s%s, which key%s no bone" % (
+        ", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3),
+        "s" if len(names) == 1 else "")
+
+
 def _channel(obj, path):
     """(owner, name, is a custom property) of an animated path. Raises ValueError where it
     resolves to nothing."""
@@ -602,13 +608,15 @@ class ActionSampler:
     `unkeyed_pose` is (action name, bones) where the armature's own action was sampled and
     leaves a transform the user posed without a key, which is written at rest. Else None.
     `object_motion` is True where the assigned action moves the armature object and the user
-    chose to write that. `moving_object` names those whose object motion is left out.
+    chose to write that. `moving_object` names those whose object motion is left out, and
+    `unwritable` those `assign` returned False for.
     """
 
     def __init__(self, context, arm_obj):
         self.scene, self.arm_obj = context.scene, arm_obj
         self.saved = self.unkeyed_pose = None
         self.others, self.moving_object, self.object_motion = {}, [], False
+        self.unwritable = []
 
     def __enter__(self):
         return self
@@ -636,6 +644,7 @@ class ActionSampler:
             arm.pose_position = "POSE"
 
     def assign(self, action):
+        """Assign `action`. False where it keys nothing an animation holds."""
         from . import blender_import
         if self.saved is None:
             self._save()
@@ -668,6 +677,22 @@ class ActionSampler:
         if action == self.shown:
             bones = list(dict.fromkeys(b for b, path in self.posed if path not in keyed))
             self.unkeyed_pose = (action.name, bones) if bones else None
+        if self.object_motion or any(self._is_pose_path(path) for path in keyed):
+            return True
+        self.unwritable.append(action.name)
+        if action == self.shown:
+            self.unkeyed_pose = None
+        return False
+
+    def _is_pose_path(self, path):
+        """Whether a curve on `path` can move a bone: it is no transform of the object."""
+        if _OBJECT_PLACEMENTS.match(path) or _OBJECT_SCALES.match(path):
+            return False
+        try:
+            self.arm_obj.path_resolve(path)
+        except ValueError:
+            return False
+        return True
 
     def _ask_about_object_motion(self, name, scales):
         return ask(
@@ -3906,7 +3931,9 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                             for a in claim]
                     continue
                 act = claim[0]
-                sampler.assign(act)
+                if not sampler.assign(act):
+                    why.append(unwritable_text([act.name]))
+                    continue
                 first, last = action_frames(act)
                 frames = list(range(first, last + 1))
                 mode = root_motion_mode(act, root_motion)
@@ -10296,7 +10323,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     edits, wrote, pending, unfitted, unkeepable = {}, [], [], [], []
     with ActionSampler(context, arm_obj) as sampler:
         for index, action in sorted(actions.items()):
-            sampler.assign(action)
+            if not sampler.assign(action):
+                continue
             anim = m.anims[index]
             first, last = action_frames(action)
             a = first if frame_start is None else frame_start
@@ -10321,7 +10349,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                           len(anim.movements if movements is None else movements)))
 
         for action in add:
-            sampler.assign(action)
+            if not sampler.assign(action):
+                continue
             first, last = action_frames(action)
             a = first if frame_start is None else frame_start
             b = last if frame_end is None else frame_end
@@ -10912,7 +10941,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                         for x in appended]
     return {"wrote": wrote, "added": added, "dropped": dropped, "unfitted": unfitted,
             "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose,
-            "moving_object": sampler.moving_object, "bones": len(m.bones),
+            "moving_object": sampler.moving_object, "unwritable": sampler.unwritable,
+            "bones": len(m.bones),
             "mesh": mesh, "scene": scene, "bytes": len(data), "was": len(m.d),
             "anims": len(m.anims), "sequences": len(d.seqs),
             "vtx": vtx, "removed": removed, "added_bones": added_bones,

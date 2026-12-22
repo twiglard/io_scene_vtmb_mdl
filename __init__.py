@@ -475,6 +475,11 @@ def _report_moving_object(op, names):
                   % blender_export.object_motion_text(names))
 
 
+def _report_unwritable(op, names):
+    if names:
+        op.report({"WARNING"}, "not written: %s" % blender_export.unwritable_text(names))
+
+
 def _section(lay, idname, title, icon="NONE"):
     """A real collapsible header where Blender offers one, else a captioned box.
 
@@ -2068,6 +2073,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_moving_object(self, r.get("moving_object"))
+        _report_unwritable(self, r.get("unwritable"))
         if target != NONE:
             written = set(actions.values()) | set(adds)
             if chained_actions == "write":
@@ -3229,8 +3235,8 @@ def _expression_key_warnings(context, arm_obj, filepath):
 
 
 def _scratch_actions(arm_obj=None):
-    """Every action keying a bone this armature has, so nothing needs marking up first, but
-    for `other_characters_actions`.
+    """Every action keying a bone this armature has, or played by it, so nothing needs
+    marking up first, but for `other_characters_actions`.
 
     Matched on the bone names rather than on `pose.bones` alone: a second rig's actions
     live in the same `bpy.data.actions`, and `sample_action` would assign one to this
@@ -3240,7 +3246,11 @@ def _scratch_actions(arm_obj=None):
     have = None if arm_obj is None else {b.name for b in arm_obj.data.bones}
     out = []
     others = [] if arm_obj is None else blender_export.other_characters_actions(arm_obj)
+    played = blender_export.armature_actions(arm_obj)
     for a in [a for a in bpy.data.actions if a not in others]:
+        if a in played:
+            out.append(a)
+            continue
         for fc in blender_import.action_fcurves(a):
             path = fc.data_path
             if not path.startswith('pose.bones["'):
@@ -3608,11 +3618,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_other_characters(self, blender_export.other_characters_actions(obj))
-        # One that keys no bone is in no animation, so nothing sampled it.
-        _report_moving_object(self, r["moving_object"] + [
-            a.name for a in blender_export.armature_actions(obj)
-            if a not in _scratch_actions(obj)
-            and blender_export.is_moving_object(blender_import.action_fcurves(a))])
+        _report_moving_object(self, r.get("moving_object"))
+        _report_unwritable(self, r.get("unwritable"))
         _report_placed(self, moved)
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:

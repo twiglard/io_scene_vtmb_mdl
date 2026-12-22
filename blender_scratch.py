@@ -1476,8 +1476,10 @@ def sample_action(context, arm_obj, action, d, sampler, scale=1.0, use_range=Fal
     Goes through `blender_export.read_poses` rather than composing parent-relative
     matrices here: a BONE_ROTATION_FROM_ROOT bone's local rotation is its *world* one, so
     the naive chain is wrong for it, and that inverse is already written and checked.
+    None where the action goes into no animation.
     """
-    sampler.assign(action)
+    if not sampler.assign(action):
+        return None
     if use_range:
         first, last = context.scene.frame_start, context.scene.frame_end
     else:
@@ -1540,6 +1542,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
             written.append((act, build_mod.add_animation(d, act.name, poses, fps, flags,
                                                          movements)))
     d.unkeyed_pose, d.moving_object = sampler.unkeyed_pose, sampler.moving_object
+    d.unwritable = sampler.unwritable
     seqs = scene_sequences(d, arm_obj, written, bone_index or {})
     cited = set()
     for rec in d.seqs:
@@ -2015,7 +2018,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "hull_inverted": export_mod.inverted_axes(d),
             "with_root_motion": moved, "unfitted": unfitted,
             "unkeepable": unkeepable, "unkeyed_pose": d.unkeyed_pose,
-            "moving_object": d.moving_object,
+            "moving_object": d.moving_object, "unwritable": d.unwritable,
             "bodyparts": len(d.bodyparts), "materials": len(d.textures),
             # Every material here is one this export added -- there is no donor to have
             # carried a texture record -- so the caller writing .vmt files needs the names
