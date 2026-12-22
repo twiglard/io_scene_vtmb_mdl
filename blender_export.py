@@ -2002,10 +2002,11 @@ def _keep_file_mesh_choice(name):
 
 
 def ask_about_faceless_meshes(m, source, deletion_blanks):
-    """{(bodypart, model)} to write with no vertex, after asking about each scene mesh with
-    no faces. `deletion_blanks` is whether the export writes a model whose object is gone
-    with no vertex, and there Leave adds the object to `_faceless_objects_left_out` instead."""
-    out = set()
+    """({(bodypart, model)} to write with no vertex, {(bodypart, model)} to write as the file
+    has them), after asking about each scene mesh with no faces. `deletion_blanks` is whether
+    the export writes a model whose object is gone with no vertex, and there Leave adds the
+    object to `_faceless_objects_left_out` instead."""
+    out, kept = set(), set()
     for key, obj in sorted(mesh_objects(m, source).items()):
         if obj.data.polygons:
             continue
@@ -2019,13 +2020,13 @@ def ask_about_faceless_meshes(m, source, deletion_blanks):
                    ("leave", "Leave the mesh out",
                     "%s's model is written with no vertex, shape key or eyeball, %s, and the "
                     "rest as the scene has it" % (obj.name, what))])
-        if got != "leave":
-            continue
-        if deletion_blanks:
+        if got == "keep":
+            kept.add(key)
+        elif deletion_blanks:
             _faceless_objects_left_out.add(obj.as_pointer())
         else:
             out.add(key)
-    return out
+    return out, kept
 
 
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
@@ -2064,12 +2065,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
-    keep = [_keep_file_mesh_choice(obj.name)]
-    if not obj.data.polygons:
-        ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name, keep)
-        return None
     if uv_layer_of(obj)[0] is None:
-        ask("mesh_without_uv_layer", obj.name, "%s has no UV layer" % obj.name, keep)
+        ask("mesh_without_uv_layer", obj.name, "%s has no UV layer" % obj.name,
+            [_keep_file_mesh_choice(obj.name)])
         return None
     carry = []
     runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
@@ -4815,7 +4813,7 @@ class _Named(object):
         self.name = name
 
 
-def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
+def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
     """The eyeball records and the one mouth record, written only where they differ.
 
     Answers `{changed, materials, radius_keys, lid_targets, eye_empties, eye_records,
@@ -4831,7 +4829,8 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
     appended, in index order, and its position is what an eye mesh's `materialparam`
     names. An empty naming no model edits records and never appends: the model it would
     land on is a guess. `source` is what finds the mesh objects whose `vtmb_eye_slots`
-    point a mesh at its eyeball; without it no mesh is touched.
+    point a mesh at its eyeball; without it no mesh is touched. `kept` holds the (bodypart,
+    model) keys written with the file's mesh, whose eye meshes are the file's too.
 
     Every index a scene holds is a NAME here and is resolved against this file: the two
     materials against mstudiotexture_t, the eight lid flexes and the mouth's flex against
@@ -4866,7 +4865,8 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
     at, added, gone = {}, [], {}
     bmap = None
     removal = bool(arm_obj.get("vtmb_eyeballs"))
-    parts = eye_mesh_parts(m, source, blanks_here(arm_obj, source)) if removal else {}
+    parts = (eye_mesh_parts(m, source, blanks_here(arm_obj, source), kept)
+             if removal else {})
     # A model record carries no name of its own in the description, so the name comes off
     # the parsed file walked beside it -- same file, same order.
     for bi, (bp, dbp) in enumerate(zip(m.bodyparts, d.bodyparts)):
@@ -4883,10 +4883,11 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
                     continue
                 if obj is None and i in have:
                     ask("eyeball_empty_gone_mesh_left", "%s/%d" % (model.name, i),
-                        "eyeball %d of model %r has no empty, and %s still draws it. "
-                        "Delete the eye's faces as well to remove the eyeball, which "
-                        "drops its mesh, or restore the empty"
-                        % (i, model.name, " and ".join(have[i])),
+                        "eyeball %d of model %r has no empty, and %s still draws it. %s"
+                        % (i, model.name, " and ".join(have[i]),
+                           "Restore the empty" if (bi, mi) in kept else
+                           "Delete the eye's faces as well to remove the eyeball, which "
+                           "drops its mesh, or restore the empty"),
                         [("keep", "Keep the file's eyeball record",
                           "Eyeball %d is written as the file has it, as if its empty were "
                           "still there" % i)])
@@ -4952,7 +4953,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
     out["eye_gone"] = gone
     if source is not None:
         out["eye_meshes"], meshed = _apply_eye_meshes(d, m, source, at,
-                                                      gone if removal else None)
+                                                      gone if removal else None, kept)
     out["eyes_added"] = [(name, model, i, k, (bi, mi, k) in meshed)
                          for name, model, i, bi, mi, k in added]
     out["changed"] += _apply_mouth(d, m, arm_obj, out)
@@ -5041,28 +5042,30 @@ def eye_mesh_drops(m, source, gone):
     return out
 
 
-def eye_mesh_parts(m, source, blanks=False):
+def eye_mesh_parts(m, source, blanks=False, kept=()):
     """{(bodypart, model): {eyeball index: [what draws it]}}: the eye meshes in the scene.
 
     A `vtmb_eye_slots` entry counts while its slot, resolved through `slot_moves`, still
     holds a face, so deleting an eye's faces is what takes its mesh away. A model no scene
     object supplies is carried as the file has it, so its file's eye meshes count -- unless
-    `blanks`, where the export writes such a model with no vertex and so no eye.
+    `blanks`, where the export writes such a model with no vertex and so no eye. A model in
+    `kept` is written with the file's mesh, so its file's eye meshes count too.
     """
     out = {}
     objs = mesh_objects(m, source) if source is not None else {}
     for bi, bp in enumerate(m.bodyparts):
         for mi, mo in enumerate(bp.models):
             at = out.setdefault((bi, mi), {})
-            obj = objs.get((bi, mi))
-            if obj is None and blanks and drawn_model(mo):
+            keep = (bi, mi) in kept
+            obj = None if keep else objs.get((bi, mi))
+            if obj is None and blanks and drawn_model(mo) and not keep:
                 continue
             if obj is None:
+                what = ("the kept file mesh %d of %r" if keep else
+                        "file mesh %d of %r, which no object in the scene supplies")
                 for j, x in enumerate(mo.meshes):
                     if x.materialtype == 1:
-                        at.setdefault(x.materialparam, []).append(
-                            "file mesh %d of %r, which no object in the scene supplies"
-                            % (j, mo.name))
+                        at.setdefault(x.materialparam, []).append(what % (j, mo.name))
                 continue
             moves = slot_moves(obj)[0]
             faces = collections.Counter(p.material_index for p in obj.data.polygons)
@@ -5076,7 +5079,7 @@ def eye_mesh_parts(m, source, blanks=False):
     return out
 
 
-def _apply_eye_meshes(d, m, source, at, gone=None):
+def _apply_eye_meshes(d, m, source, at, gone=None, kept=()):
     """Each mesh a `vtmb_eye_slots` stamp names, drawn as the eyeball it names.
 
     The stamp is [slot, eyeball index] per eye mesh, the slot being the one `vtmb_meshes`
@@ -5088,9 +5091,9 @@ def _apply_eye_meshes(d, m, source, at, gone=None):
     `gone` is {(bodypart, model): {eyeball index removed}}, given where the scene can
     remove an eyeball. Then every donor eye mesh is rewritten: an ordinary mesh, (0, 0) as
     on 9143 of 9143 shipped, where a scene object supplies the model, since its stamp says
-    which are eyes, and its eyeball's new position where none does.
+    which are eyes, and its eyeball's new position where none does or `kept` holds the model.
     """
-    objs = mesh_objects(m, source)
+    objs = {k: o for k, o in mesh_objects(m, source).items() if k not in kept}
     want = {}
     if gone is not None:
         for bi, dbp in enumerate(d.bodyparts):
@@ -7743,9 +7746,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "per model, so unparent all but one from the armature, or clear vtmb_index and "
             "the bodypart stamps on the copies"
             % (", ".join(repr(n) for n in names), label))
-    faceless_emptied = (set() if anim_only else
-                        ask_about_faceless_meshes(m, source,
-                                                  rewrite or blanks_here(arm_obj, source)))
+    faceless_emptied, kept_models = ((set(), set()) if anim_only else
+                                     ask_about_faceless_meshes(
+                                         m, source, rewrite or blanks_here(arm_obj, source)))
+    if not rewrite:
+        kept_models |= ignored_stale_models(m, source)
     # Before `bone_map` raises on an unresolvable one, and before the appends make each copy
     # a bone of the file in its own right.
     dup_bones = duplicate_bones(m, arm_obj)
@@ -8001,7 +8006,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scene["cloth_two_bone"] = vol.get("two_bone") or []
         # Deleting every box empty writes numhitboxsets 0, which nothing else would say.
         scene["hitboxsets"] = len(d.hitboxsets)
-        face = apply_face(d, m, arm_obj, scale, source, eye_models)
+        face = apply_face(d, m, arm_obj, scale, source, eye_models, kept_models)
         scene["face"] = face["changed"]
         scene["eyes_added"] = face["eyes_added"]
         scene["mouth_added"] = face["mouth_added"]
@@ -8124,7 +8129,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if key in eye_drops:
             cells.pop(key, None)
             rebuild[key] = obj
-    for key in faceless_emptied:
+    for key in faceless_emptied | kept_models:
         cells.pop(key, None)
         rebuild.pop(key, None)
     for bi, mi, name in blank or ():
