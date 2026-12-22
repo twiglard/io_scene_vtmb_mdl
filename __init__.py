@@ -32,6 +32,7 @@ from . import (checksum, cloth, mdl, mdl_build, mdl_rebuild, mdl_write, mesh_wri
                blender_panel)
 
 import contextlib
+import functools
 import importlib
 import json
 import os
@@ -838,8 +839,54 @@ def _op_values(op):
     return out
 
 
+@contextlib.contextmanager
+def _edits_in_data(context):
+    """Blender keeps an edit made in Edit Mode, or in Sculpt Mode under dyntopo, out of the
+    mesh or armature the export reads. Takes every such object out of Edit Mode, and on exit
+    puts the modes, the active object and the selection back."""
+    layer = context.view_layer
+    objs = list(layer.objects)
+    if any(o.mode == "SCULPT" for o in objs):
+        bpy.ops.ed.flush_edits()
+    edited = [o for o in objs if o.mode == "EDIT" and o.type in ("MESH", "ARMATURE")]
+    if not edited:
+        yield
+        return
+    active, selected = layer.objects.active, {o for o in objs if o.select_get()}
+    # One mode change moves every selected object of the active one's type.
+    for o in edited:
+        if o.mode == "EDIT":
+            layer.objects.active = o
+            bpy.ops.object.mode_set(mode="OBJECT")
+    layer.objects.active = active
+    try:
+        yield
+    finally:
+        for o in objs:
+            o.select_set(o in edited)
+        for o in sorted(edited, key=lambda o: o != active):
+            layer.objects.active = o
+            if o.mode != "EDIT" and bpy.ops.object.mode_set.poll():
+                bpy.ops.object.mode_set(mode="EDIT")
+        for o in objs:
+            o.select_set(o in selected)
+        layer.objects.active = active
+
+
+def _reads_edits(execute):
+    """An export's `execute` with `_edits_in_data` around it. A message box it returns opens
+    after the user's mode is back."""
+    @functools.wraps(execute)
+    def run(self, context):
+        with _edits_in_data(context):
+            got = execute(self, context)
+        return got() if callable(got) else got
+    return run
+
+
 def _question(op, context, exc):
-    """Asks the user in a message box, or without a window reports the refusal."""
+    """A function that asks the user in a message box and returns the operator's result, or
+    without a window the result of reporting the refusal."""
     if context.window is None or bpy.app.background:
         op.report({"ERROR"}, "refused: %s" % exc)
         return {"CANCELLED"}
@@ -852,10 +899,13 @@ def _question(op, context, exc):
     _pending[token] = {"op": type(op).bl_idname, "values": values, "site": exc.site,
                        "key": exc.key}
     _question_items[:] = [tuple(c) for c in exc.choices]
-    with _reports_to(op):
-        got = bpy.ops.vtmb.export_question("INVOKE_DEFAULT", token=token, lines=str(exc))
-    # FINISHED only when a script answered the box in advance (`skip_dialogs`).
-    return {"FINISHED"} if "FINISHED" in got else {"CANCELLED"}
+
+    def show():
+        with _reports_to(op):
+            got = bpy.ops.vtmb.export_question("INVOKE_DEFAULT", token=token, lines=str(exc))
+        # FINISHED only when a script answered the box in advance (`skip_dialogs`).
+        return {"FINISHED"} if "FINISHED" in got else {"CANCELLED"}
+    return show
 
 
 # Text lines and choices together that keep a box within 1000 pixels of window height.
@@ -1768,6 +1818,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                        "differs from the file.", icon="OUTLINER")
         lay.label(text="Everything else is carried across unchanged.", icon="LOCKED")
 
+    @_reads_edits
     def execute(self, context):
         obj = _export_armature(context)
         src = _base_path(self, context)
@@ -3388,6 +3439,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             for line in SCRATCH_DROPS:
                 box.label(text=line)
 
+    @_reads_edits
     def execute(self, context):
         obj = _export_armature(context)
         meshes = _scratch_meshes(context, obj)
