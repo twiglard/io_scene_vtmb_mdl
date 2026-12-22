@@ -2426,6 +2426,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "bits stay as the file has them"
                             % (e["object"] or e["model"],
                                sum(n for _k, n in e["flips_other"])))
+            if e["unmatched"]:
+                self.report({"WARNING"},
+                            "%s: the model is written as the file has it, and no scene vertex "
+                            "could be matched to one of the file's, so a change to its cloth's "
+                            "per-edge sigmas, normal flips or pins was not looked for and is "
+                            "not written" % e["object"])
+                if not moved:
+                    continue
             if e["why"] is not None:
                 self.report({"WARNING"},
                             "%s: %s, so %s"
@@ -2757,6 +2765,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "model and the model has no such record, so nothing "
                                      "of it was written" % (name, i, model or ""))
         for name, model, i, k, meshed in scene.get("eyes_added") or ():
+            if meshed and name in (scene.get("eyes_on_file_mesh") or ()):
+                self.report({"WARNING"},
+                            "%r appended as eyeball %d of model %r, and the mesh its material "
+                            "slot names is drawn as that eye with the vertices and faces the "
+                            "file has, since the model keeps the file's mesh"
+                            % (name, k, model))
+                continue
             self.report({"INFO"} if meshed else {"WARNING"},
                         "%r appended as eyeball %d of model %r%s"
                         % (name, k, model, "" if meshed else

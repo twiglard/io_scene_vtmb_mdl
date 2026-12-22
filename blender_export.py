@@ -4879,8 +4879,11 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
     `rebuilt` is {(bodypart, model): `edits["cloth_map"]`} for every model this export's
     geometry rebuild wrote, whose cloth object names the written numbering. A model in `kept`
     is written with the file's mesh and cloth object, and gets an entry only where a setting
-    of the cloth panel differs from that object's.
+    of the cloth panel differs from that object's, or where `unmatched` says that no scene
+    vertex is known to be one of the file's, so the per-edge sigmas, flips and pins can't be
+    compared.
     """
+    from . import blender_scratch as scratch_mod
     found = model_objects_with_stale(m, source)
     out = []
     for bi, mi, _bp, mo in mesh_mod.models_of(m):
@@ -4894,7 +4897,7 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
              "springs": 0, "flattens": False, "sigma_edges": 0,
              "flips": [], "flips_other": [], "pins": None, "pins_why": None,
              "repin": False, "scene": None, "rebuilt": (bi, mi) in (rebuilt or {}),
-             "kept": (bi, mi) in kept}
+             "kept": (bi, mi) in kept, "unmatched": False}
         out.append(e)
         if obj is None:
             e["why"] = "no mesh object in the scene belongs to this model"
@@ -4978,8 +4981,13 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
             e["repin"] = pins is not None and pins[0] != {q for q in range(nfix)
                                                           if q < len(pv) and pv[q] in ident}
             e["why"] = "the model is written as the file has it"
+            pin_group = str(obj.get("vtmb_cloth_pin_group") or scratch_mod.PIN_GROUP)
+            e["unmatched"] = not ident and (
+                obj.vertex_groups.get(pin_group) is not None
+                or any(me.attributes.get(a) is not None
+                       for a in ("vtmb_cloth_sigma", "vtmb_cloth_flip")))
             if not (e["scale"] or e["slack"] or e["sigma"] or e["sigma_edges"] or e["flips"]
-                    or e["repin"]):
+                    or e["repin"] or e["unmatched"]):
                 out.pop()
             continue
         e["moved"] = sum(1 for v, w in zip(pv_b, was)
@@ -5310,7 +5318,8 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
     out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
            "eye_empties": [], "eye_records": [], "eye_records_answered": [],
            "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "mouth_added": False,
-           "eyes_removed": [], "mouth_removed": False, "eye_gone": {}, "eye_at": {}}
+           "eyes_removed": [], "mouth_removed": False, "eye_gone": {}, "eye_at": {},
+           "eyes_added_at": {}}
     stray = stray_eyeballs(m, arm_obj)
     if stray:
         ask("eyeball_empty_unparented", None,
@@ -5420,6 +5429,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
     out["eyes_added"] = [(name, model, i, k, (bi, mi, k) in meshed)
                          for name, model, i, bi, mi, k in added]
     out["eyes_added_to_kept"] = {x[0] for x in added if (x[3], x[4]) in kept}
+    out["eyes_added_at"] = {x[0]: (x[3], x[4]) for x in added}
     out["changed"] += _apply_mouth(d, m, arm_obj, out)
     return out
 
@@ -8730,7 +8740,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # every row this replaces.
     family = None
     if anim_only:
-        face = {"eye_gone": {}, "eye_at": {}, "materials": []}
+        face = {"eye_gone": {}, "eye_at": {}, "eyes_added_at": {}, "materials": []}
         eye_names = []
         scene.update({"spring_end_renamed": [], "cloth_volumes": 0, "cloth_volumes_unread": 0,
                       "cloth_two_bone": [], "face": 0, "eyes_added": [], "mouth_added": False,
@@ -9075,6 +9085,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # After the geometry: a rest length is refitted against where the vertex now sits, and
     # a rebuilt model has just moved them.
     cloth_was = cloth_edits(m, source, d, cloth_maps, kept_models)
+    scene["eyes_on_file_mesh"] = {name for name, key in face["eyes_added_at"].items()
+                                  if key in kept_models}
     cloth = apply_cloth(d, m, source, cloth_was) if write_cloth else None
 
     for (bi, mi), ks in sorted(drops.items()):
