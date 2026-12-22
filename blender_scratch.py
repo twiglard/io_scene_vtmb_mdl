@@ -400,6 +400,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
     stash into the file's own vertex and then keying the triangle off Blender's corner put
     a moved UV on a key no slot held, so the edit arrived as a second vertex appended
     behind the first and the file's own one was left drawn by nothing.
+
+    An original that `ADDED_ATTR` marks takes Blender's normal and UV too, as when it was
+    added, or the hard edges and seams it had then would go at the next export.
     """
     take_uv, take_normal = "uvs" in fields, "normals" in fields
     dead = export_mod._dead_loops(me)
@@ -422,6 +425,8 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
             fresh[vi] = min(ri, fresh.get(vi, ri))
         runs = [(slot, members + [vi for ri, vi in visited if ri == at == fresh[vi]])
                 for at, (slot, members) in enumerate(runs)]
+    marks = _point_ints(me, export_mod.ADDED_ATTR) or ()
+    added = {*fresh, *(vi for vi, on in enumerate(marks) if on and vi in corners_of)}
 
     def averaged(vi):
         """(the normal every quiet corner of an original resolves to, how far it moved).
@@ -437,21 +442,21 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         So is one a corner still has, or an unedited hard edge would move at each export.
         """
         live = [li for li in corners_of.get(vi, ()) if li not in dead]
-        if vi in fresh:
+        if vi in added:
             live = live or corners_of[vi]
         elif not take_normal or not live or stash[vi] == (0.0, 0.0, 0.0):
             return stash[vi], 0.0
         acc = [0.0, 0.0, 0.0]
         for li in live:
             v = normals[li].vector
-            if vi not in fresh and max(abs(v[c] - stash[vi][c])
+            if vi not in added and max(abs(v[c] - stash[vi][c])
                                        for c in range(3)) <= export_mod.NORMAL_NOISE:
                 return stash[vi], 0.0
             for c in range(3):
                 acc[c] += v[c]
         length = (acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2) ** 0.5 or 1.0
         avg = tuple(x / length for x in acc)
-        if vi in fresh:
+        if vi in added:
             return avg, 0.0
         dev = max(abs(a - b) for a, b in zip(avg, stash[vi]))
         return (stash[vi] if dev <= export_mod.NORMAL_EPS else avg), dev
@@ -471,9 +476,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         and needs none of that.
         """
         base = decided[vi]
-        n = (base if li in dead or not (take_normal or vi in fresh)
+        n = (base if li in dead or not (take_normal or vi in added)
              else tuple(normals[li].vector))
-        u, w = uv_layer.data[li].uv if take_uv or vi in fresh else uvs[vi]
+        u, w = uv_layer.data[li].uv if take_uv or vi in added else uvs[vi]
         if base == (0.0, 0.0, 0.0) or max(abs(a - b) for a, b in zip(n, base)) \
                 <= export_mod.NORMAL_EPS:
             n = base
@@ -494,7 +499,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         for li in corners_of.get(vi, ()):
             n, u, w = corner(vi, li)
             duv = max(abs(u - su), abs(w - sw))
-            dn = max(abs(a - b) for a, b in zip(n, decided[vi] if vi in fresh else stash[vi]))
+            dn = max(abs(a - b) for a, b in zip(n, decided[vi] if vi in added else stash[vi]))
             if best is None or (duv, dn) < best[:2]:
                 best = (duv, dn, n, u, w)
         if best is None:

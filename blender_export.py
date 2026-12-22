@@ -53,6 +53,8 @@ NORMAL_EPS = 1.5e-2
 # reports them rather than deciding in silence.
 NORMAL_NOISE = 9.2e-3
 NORMAL_ATTR = "vtmb_normal"
+# 1 on a vertex an edit added before an export in place, whose normal and UV are the scene's.
+ADDED_ATTR = "vtmb_added"
 # Against the import stash an untouched bone compares exactly -- until an edit happens.
 # Leaving Edit Mode recomposes every bone from head/tail/roll, and that reaches bones the
 # edit never named: over andrei (171 bones) and toreador_male_armor_3 (73), moving a bone
@@ -2036,6 +2038,12 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
                         "set of tags cannot number both")
             else:
                 att.data.foreach_set("value", tags)
+    if tags is not None and first:
+        originals = {b for k, run in enumerate(origins) for b in run[:homes[k]]}
+        added = {b: 0 for run in origins for b in run if b is not None and b not in originals}
+        if added and me.attributes.get(ADDED_ATTR) is None:
+            me.attributes.new(ADDED_ATTR, "INT", "POINT")
+        _set_points(me, ADDED_ATTR, "value", 1, added, [[1]])
     if rows is not None:
         obj["vtmb_meshes"] = rows
         gone = {int(spec[k][0]) for k in dropped if k < len(spec)}
