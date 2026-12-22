@@ -1290,14 +1290,15 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
         own = {b: j for j, (b, home) in enumerate(flat) if home}
         for j, (b, _home) in enumerate(flat):
             own.setdefault(b, j)
+        if spec is not None and len(spec) == len(origins):
+            rows = [[int(spec[k][0]), n] for k, n in zip(kept, counts)]
         if all(carry[k] is None for k in kept):
             if me.attributes.get("vtmb_orig") is not None:
                 me.attributes.remove(me.attributes["vtmb_orig"])
-        elif spec is not None and len(spec) == len(origins):
+        elif rows is not None:
             tags = [-1] * len(me.vertices)
             for b, j in own.items():
                 tags[b] = j
-            rows = [[int(spec[k][0]), n] for k, n in zip(kept, counts)]
         else:
             return "its vtmb_meshes rows do not match the file's meshes"
     if tags is not None:
@@ -1305,6 +1306,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
         if att is None or len(att.data) != len(me.vertices):
             return "its vtmb_orig tags are missing"
         att.data.foreach_set("value", tags)
+    if rows is not None:
         obj["vtmb_meshes"] = rows
         gone = {int(spec[k][0]) for k in dropped if k < len(spec)}
         eye = [[int(a), int(b)] for a, b in obj.get("vtmb_eye_slots") or ()
@@ -2180,13 +2182,13 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     asked = None
     problems = []
     if not kept:
-        runs, origins, problems = _runs_by_file_mesh(obj, runs, origins, len(mr.kids))
+        runs, origins, problems = _runs_by_file_mesh(obj, runs, origins, empty, len(mr.kids))
         carry = [None] * len(runs)
     mismatch = None
     if problems or len(runs) != len(mr.kids):
         mismatch = ("%d meshes in the scene against %d in bodypart %d model %d%s; the file's "
                     "mesh partition is what the .vtx indexes" % (
-                        len(runs), len(mr.kids), bi, mi,
+                        len(runs), len(mr.kids) - (0 if kept else len(empty)), bi, mi,
                         ", where " + " and ".join(problems) if problems else ""))
     if not kept:
         carries = []
@@ -2267,11 +2269,11 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     return faces, unskinned, kept, edits
 
 
-def _runs_by_file_mesh(obj, runs, origins, count):
+def _runs_by_file_mesh(obj, runs, origins, empty, count):
     """(runs, origins, problems) of a split that lost the file's numbering, one run per file
     mesh of the model's `count` in file order, paired by the slot each speaks through now.
 
-    A mesh with no vertex in the file gets an empty run. `problems` says which
+    A mesh in `empty`, or with no vertex in the file, gets an empty run. `problems` says which
     meshes and slots found no partner, and the runs come back as given. An object whose
     `vtmb_meshes` holds another mesh count, or none, comes back as given too, by position."""
     stash = obj.get("vtmb_meshes") or ()
@@ -2283,8 +2285,8 @@ def _runs_by_file_mesh(obj, runs, origins, count):
     paired, problems = [], []
     for j, (was, n) in enumerate(stash):
         slot = slot_of(stash, moves, j)
-        got = left.pop(slot, None)
-        if got is None and int(n):
+        got = None if j in empty else left.pop(slot, None)
+        if got is None and int(n) and j not in empty:
             problems.append("no face is on the material slot of file mesh %d%s"
                             % (j, " (%s)" % names[was] if was < len(names) else ""))
         paired.append(got or ((slot, [], []), []))
