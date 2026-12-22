@@ -1613,13 +1613,12 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     what the export writes of a mesh, a mirror needing both positions and normals. Without
     positions every move is made on a copy, `_mesh_at_file_placement` reading the original.
     """
-    inv = arm_obj.matrix_world.inverted()
     written = {o.as_pointer() for o in objs}
     todo, moved_as_copy = [], set()
     for obj in objs:
         _take_applied_transform(obj)
-        rel = inv @ obj.matrix_world
-        if not is_moved_from(inv, obj.matrix_world):
+        rel = placement_on(arm_obj, obj)
+        if rel is None:
             continue
         if rel.determinant() < 0:
             choices = [_mesh_local_choice(obj)]
@@ -2472,7 +2471,45 @@ def meshes_with_changed_bindings(model, donor, written):
     return out
 
 
-def _one_skin(v, groups, bone_index, stash):
+def _parent_bone(obj):
+    """(armature, pose bone) that `obj`, or the nearest object above it that hangs from a
+    bone, is parented to in Object mode, or None."""
+    while obj is not None:
+        if (obj.parent_type == "BONE" and obj.parent is not None
+                and obj.parent.type == "ARMATURE"):
+            pb = obj.parent.pose.bones.get(obj.parent_bone)
+            return None if pb is None else (obj.parent, pb)
+        obj = obj.parent
+    return None
+
+
+def parent_bone_index(obj, bone_index):
+    """The written index of the bone `obj` is parented to, or None."""
+    got = _parent_bone(obj)
+    if got is None:
+        return None
+    pb = got[1]
+    return bone_index.get(pb.name, bone_index.get(pb.get("vtmb_bone_name")))
+
+
+def placement_on(arm_obj, obj):
+    """`obj`'s 4x4 relative to `arm_obj`, with the bone it is parented to at rest: the file
+    holds vertices at the rest pose, and the game moves them with the bone as Blender does.
+    None where that moves no point (`is_moved_from`)."""
+    got = _parent_bone(obj)
+    world = obj.matrix_world
+    if got is not None:
+        arm, pb = got
+        rest = pb.bone.matrix_local
+        if any(abs(pb.matrix[r][c] - rest[r][c]) > PLACED_TOL
+               for r in range(3) for c in range(4)):
+            world = (arm.matrix_world @ rest @ pb.matrix.inverted_safe()
+                     @ arm.matrix_world.inverted_safe() @ world)
+    inv = arm_obj.matrix_world.inverted()
+    return inv @ world if is_moved_from(inv, world) else None
+
+
+def _one_skin(v, groups, bone_index, stash, parent=None):
     """(weights, bones, count, whether a binding was lost) for one vertex, keeping the
     file's slot order where the vertex keeps the file's bones -- the order is not
     derivable, so losing it would move bytes on a rewrite that changed nothing.
@@ -2489,10 +2526,15 @@ def _one_skin(v, groups, bone_index, stash):
     `[(0, 1.0)]` already. Writing that here is what makes one scene state produce one
     record whichever path takes it, and the count is reported rather than left to be
     found in game.
+
+    `parent` is the bone the object is parented to in Object mode, which takes a vertex no
+    group binds.
     """
     pairs = sorted(((g.weight, -bone_index[groups[g.group].name])
                     for g in v.groups if groups[g.group].name in bone_index),
                    reverse=True)[:4]
+    if parent is not None and not any(x > 0.0 for x, _ in pairs):
+        pairs = [(1.0, -parent)]
     w = [x for x, _ in pairs] + [0.0] * (4 - len(pairs))
     b = [-x for _, x in pairs] + [0] * (4 - len(pairs))
     n = sum(1 for x in w if x > 0.0)
@@ -2628,6 +2670,7 @@ def read_mesh(obj, model, bone_index, fields):
         sn = _stashed(me, COUNT_ATTR, n, width=1, field="value")
         skin = list(zip(sw, sb, [int(x[0]) for x in sn])) if sb and sw and sn else None
     out = []
+    parent = parent_bone_index(obj, bone_index)
     for i, v in enumerate(me.vertices):
         x = mdl_mod.Vertex()
         x.pos = tuple(v.co)
@@ -2636,7 +2679,7 @@ def read_mesh(obj, model, bone_index, fields):
         x.normal = normals[i]
         x.uv = (uvs[i][0], 1.0 - uvs[i][1]) if uvs[i] else None
         x.weights, x.bones, x.numbones, lost = _one_skin(
-            v, obj.vertex_groups, bone_index, skin[i] if skin else None)
+            v, obj.vertex_groups, bone_index, skin[i] if skin else None, parent)
         unskinned += lost
         out.append(x)
     return out, edited, blind, unskinned
@@ -2803,12 +2846,14 @@ def off_bone0(obj, model, bone_index):
     """
     if model.filetype not in mdl_mod.QUANT_MAX:
         return 0
-    other = {g.index for g in obj.vertex_groups if bone_index.get(g.name) not in (None, 0)}
-    if not other:
+    bones = {g.index: bone_index[g.name] for g in obj.vertex_groups if g.name in bone_index}
+    parent = parent_bone_index(obj, bone_index)
+    if not parent and not any(bones.values()):
         return 0
     return sum(1 for v in obj.data.vertices
-               if any(g.group in other and g.weight > mesh_mod.WEIGHT_FLOOR
-                      for g in v.groups))
+               if any(bones.get(g.group) and g.weight > mesh_mod.WEIGHT_FLOOR
+                      for g in v.groups)
+               or (parent and not any(g.group in bones and g.weight > 0.0 for g in v.groups)))
 
 
 HDR_VECTORS = (("vtmb_eyeposition", mdl_mod.HDR_EYEPOSITION),

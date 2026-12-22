@@ -107,14 +107,17 @@ def add_bones(d, arm_obj, scale=1.0, surfaceprop="flesh"):
     return index
 
 
-def _skin(v, groups, bone_index):
-    """The four heaviest bone bindings of one Blender vertex, as [(bone, weight), ...]."""
+def _skin(v, groups, bone_index, parent=None):
+    """The four heaviest bone bindings of one Blender vertex, as [(bone, weight), ...], or
+    `parent`, the bone its object is parented to, where no group binds it."""
     pairs = []
     for g in v.groups:
         name = groups[g.group].name
         if name in bone_index and g.weight > 0.0:
             pairs.append((g.weight, bone_index[name]))
     pairs.sort(key=lambda x: (-x[0], x[1]))
+    if not pairs and parent is not None:
+        return [(parent, 1.0)]
     return [(b, w) for w, b in pairs[:4]]
 
 
@@ -393,7 +396,8 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
     # out and differ between loops of one vertex, which would split every vertex there is.
     stash = _point_vectors(me, "vtmb_normal", 3)
     uvs = _point_vectors(me, "vtmb_uv", 2)
-    skins = [_skin(v, obj.vertex_groups, bone_index) for v in me.vertices]
+    parent = export_mod.parent_bone_index(obj, bone_index)
+    skins = [_skin(v, obj.vertex_groups, bone_index, parent) for v in me.vertices]
     unskinned = sum(1 for s in skins if not s)
 
     def rec(vi, n, u, w):
@@ -1110,9 +1114,10 @@ def fit_hitboxes(d, mesh_objs, bone_index, arm_obj, scale=1.0, floor=0.05,
            for f in (struct.unpack_from("<12f", r.raw, 0x58) for r in d.bones)]
     lo, hi = {}, {}
     for obj in mesh_objs:
+        parent = export_mod.parent_bone_index(obj, bone_index)
         for v in obj.data.vertices:
             p = (v.co[0] / scale, v.co[1] / scale, v.co[2] / scale)
-            for bi, w in _skin(v, obj.vertex_groups, bone_index):
+            for bi, w in _skin(v, obj.vertex_groups, bone_index, parent):
                 if w < floor:
                     continue
                 m = inv[bi]
@@ -2065,10 +2070,8 @@ def fit_hull(mesh_objs, scale=1.0, arm_obj=None):
     armature instead and each `co` goes through the matrix `placed` would apply.
     """
     lo = hi = None
-    inv = arm_obj.matrix_world.inverted() if arm_obj is not None else None
     for obj in mesh_objs:
-        rel = (inv @ obj.matrix_world
-               if inv is not None and export_mod.is_moved_from(inv, obj.matrix_world) else None)
+        rel = None if arm_obj is None else export_mod.placement_on(arm_obj, obj)
         for v in obj.data.vertices:
             co = v.co if rel is None else rel @ v.co
             p = [co[c] / scale for c in range(3)]
