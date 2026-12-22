@@ -375,7 +375,8 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
     corner whose original sits in another run, where two of the reasons `why` names would
     give up the partition. A slot naming no file mesh gets a run after the file's. A vertex
     with no original goes right after a run's originals and settles its normal as they do,
-    so the export after it is stamped writes the same bytes.
+    so the export after it is stamped writes the same bytes. Without it a mesh no face is on
+    is left out of the runs, `origins` and `carry`.
     """
     me = obj.data
     if not me.polygons:
@@ -424,6 +425,12 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
                     carry.extend(
                         kept_at + [None] * (len(out[0][ri][1]) - len(kept_at))
                         for ri, (_n, kept_at) in enumerate(spans))
+                # None of the 9705 shipped meshes with a .dx80.vtx is without a triangle.
+                undrawn = [i for i, run in enumerate(out[0]) if not run[2]]
+                for i in reversed(() if place_by_slot else undrawn):
+                    del out[0][i], out[3][i]
+                    if carry is not None:
+                        del carry[i]
                 return out[0], unskinned, out[1], None, out[2], out[3]
 
     take_normal = "normals" in fields

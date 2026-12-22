@@ -1962,14 +1962,15 @@ def stamp_appended(d, rows, arm_obj=None):
         obj["vtmb_appended"] = True
         moves = slot_moves(obj)[0]
         stash = obj.get("vtmb_meshes")
-        if row["partition"] and stash is not None:
+        if row["partition"] and stash is not None and len(stash) == len(row["slots"]):
             # The runs were the import's meshes, so its counts and tags still number them.
             obj["vtmb_meshes"] = [[slot, int(x[1])]
                                   for (slot, _r, _n), x in zip(row["slots"], stash)]
         else:
             # A copy's stash and tags describe its original, which the split renumbered.
             obj["vtmb_meshes"] = [[slot, n] for slot, _r, n in row["slots"]]
-            _drop_vertex_tags(obj)
+            if not row["partition"]:
+                _drop_vertex_tags(obj)
         stamp_slots(obj)
         # An eye stamp no empty on this model claims is a copy's, naming its original's
         # eyeball, which this model has not got.
@@ -3089,8 +3090,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     user kept the file's mesh. Where the user answered Rebuild, `edits["left_out"]` is
     (what the model was written without, the question's text, whether its flexes went).
 
-    `remake_cloth` takes out the cloth an export generated from this object, asking nothing,
-    `edits["remake_cloth"]` telling the caller to make it again from the edited mesh.
+    `remake_cloth` takes out the cloth an export generated from this object, or an imported
+    one with faces on another file mesh's slot, asking nothing, `edits["remake_cloth"]`
+    telling the caller to make it again from the edited mesh.
 
     Faces on a slot naming no file mesh come back in `edits["new_runs"]`, a run per slot for
     `add_new_meshes`. Only where the numbering is lost does that ask first.
@@ -3117,6 +3119,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
             obj, bone_index, 1.0, fields, carry, empty, place_by_slot=True,
             missing_uv=(0.0, 0.0))
+    is_cloth_moved = bool(kept and remake_cloth and mr.extra.get("cloth")
+                          and obj.get("vtmb_cloth")
+                          and _has_cloth_copies_in_other_mesh(obj, origins, carry[:count]))
     for k in meshes_from_file if kept else ():
         verts, faces = _file_mesh_run(d, bi, mi, k, donor_tris, place)
         runs[k] = (runs[k][0], verts, faces)
@@ -3125,7 +3130,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     drop_cloth = drop_flexes = False
     # A cloth object `author_cloth` made from this mesh can be made from it again.
     remake = bool(remake_cloth and mr.extra.get("cloth")
-                  and obj.get("vtmb_cloth_generated") and obj.get("vtmb_cloth"))
+                  and (obj.get("vtmb_cloth_generated") or is_cloth_moved)
+                  and obj.get("vtmb_cloth"))
     cloth = None if remake else mr.extra.get("cloth")
     asked = None
     problems, new_faces = [], ""
@@ -3338,6 +3344,19 @@ def _meshes_without_faces(mr, obj, empty, donor_tris=None):
     return out, listed("file mesh %d%s" % (j, " (%s)" % names[int(stash[j][0])]
                                            if int(stash[j][0]) < len(names) else "")
                        for j in out)
+
+
+def _has_cloth_copies_in_other_mesh(obj, origins, carry):
+    """Whether a vertex the import stamped with a cloth particle is copied into a file mesh
+    other than its own, which happens where a face of it changed to that mesh's slot."""
+    from . import blender_scratch as scratch_mod
+    stamps = scratch_mod.stamped_particles(obj)
+    if stamps is None:
+        return False
+    home = {vi: k for k, was in enumerate(carry)
+            for vi, o in zip(origins[k], was) if o is not None}
+    return any(o is None and stamps[vi] and home.get(vi) != k
+               for k, was in enumerate(carry) for vi, o in zip(origins[k], was))
 
 
 def _runs_by_file_mesh(obj, runs, origins, empty, count):
