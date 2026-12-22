@@ -606,6 +606,10 @@ def _material(m, index, content, family=0):
     if row and 0 <= index < len(row):
         ref = row[index]
     name = m.materials[ref] if 0 <= ref < len(m.materials) else "material_%d" % index
+    return _named_material(name, m.material_paths, content)
+
+
+def _named_material(name, search_paths, content):
     mat = bpy.data.materials.get(name)
     if mat is None:
         mat = bpy.data.materials.new(name)
@@ -614,8 +618,8 @@ def _material(m, index, content, family=0):
     # Reuse by name, but top up a material left over from an import that found no
     # texture -- returning it as-is kept it white however good the new lookup got.
     mat.use_nodes = True
-    if m.material_paths:
-        mat["vtmb_search_paths"] = list(m.material_paths)
+    if search_paths:
+        mat["vtmb_search_paths"] = list(search_paths)
 
     bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
     if bsdf is not None:
@@ -627,7 +631,7 @@ def _material(m, index, content, family=0):
                 bsdf.inputs[sock].default_value = 0.0
                 break
 
-    img, opacity = (_find_image(content, m.material_paths, name)
+    img, opacity = (_find_image(content, search_paths, name)
                     if bsdf is not None else (None, False))
     if img is None:
         return mat
@@ -639,6 +643,29 @@ def _material(m, index, content, family=0):
     tex.location = (bsdf.location.x - 400, bsdf.location.y)
     mat.node_tree.links.new(bsdf.inputs["Base Color"], tex.outputs["Color"])
     return mat
+
+
+def keep_skin_materials(arm_obj):
+    """A fake user on each material the armature's skin table names, when it holds more than
+    one family: a save drops a material that no slot shows."""
+    if len(arm_obj.get("vtmb_skin_table") or ()) <= int(arm_obj.get("vtmb_skin_refs") or 0):
+        return
+    for name in arm_obj.get("vtmb_skin_materials") or ():
+        mat = bpy.data.materials.get(str(name)) if name else None
+        if mat is not None:
+            mat.use_fake_user = True
+
+
+def load_skin_materials(arm_obj, names, content):
+    """Each of `names` the blend has no material of, made again as the import made it. Answers
+    those whose texture `content` has not got, which are not made."""
+    paths, missing = [str(x) for x in arm_obj.get("vtmb_cdtexture") or ()], []
+    for name in sorted({x for x in names if bpy.data.materials.get(x) is None}):
+        if content is None or _find_image(content, paths, name)[0] is None:
+            missing.append(name)
+        else:
+            _named_material(name, paths, content)
+    return missing
 
 
 def _flex_key(f):
@@ -1611,6 +1638,7 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
     arm_obj["vtmb_skin_families"] = len(m.skins)
     arm_obj["vtmb_skin_refs"] = len(m.skins[0]) if m.skins else 0
     arm_obj["vtmb_skin_table"] = [r for row in m.skins for r in row]
+    keep_skin_materials(arm_obj)
     arm_obj["vtmb_skin_family"] = 0
     alt = sum(1 for f in m.skins[1:] if f != m.skins[0]) if m.skins else 0
     arm_obj["vtmb_skin_alt"] = alt

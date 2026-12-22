@@ -373,10 +373,11 @@ def show_skin_family(context, arm_obj, family):
     would be read back by the export as this family's record renamed.
     """
     rows = skin_rows(arm_obj)
-    mats = list(arm_obj.get("vtmb_skin_materials") or ())
+    mats = [str(x) for x in arm_obj.get("vtmb_skin_materials") or ()]
     plan, missing = [], []
     # Read before any slot is re-pointed, since a slot with no face is found by its name.
     moves = {o.name: blender_export.slot_moves(o)[0] for o in arm_meshes(context, arm_obj)}
+    _load_family_materials(context, arm_obj, rows[family], mats)
     # Every mesh in one pass: the export inverts one row for the whole model, so a
     # half-switched scene names one texture record two ways and is refused outright.
     for o, at, r in skin_slots(context, arm_obj):
@@ -405,14 +406,27 @@ def show_skin_family(context, arm_obj, family):
             for area in win.screen.areas:
                 area.tag_redraw()
     arm_obj["vtmb_skin_family"] = family
+    # A scene imported before the import kept them has none a slot does not show.
+    blender_import.keep_skin_materials(arm_obj)
     return moved, []
+
+
+def _load_family_materials(context, arm_obj, row, names):
+    """The names in `row` the blend still has no material of, after loading those whose
+    texture the game folders hold: Blender drops a material with no user on save."""
+    gone = {names[r] for r in row if 0 <= r < len(names) and names[r]
+            and bpy.data.materials.get(names[r]) is None}
+    if not gone:
+        return []
+    return blender_import.load_skin_materials(arm_obj, gone, _content(context, arm_obj))
 
 
 def _missing_text(family, missing):
     more = " and %d more" % (len(missing) - 3) if len(missing) > 3 else ""
-    return ("family %d names a material the blend does not have: %s%s. Nothing was moved; "
-            "add or rename a material to that name, or re-import"
-            % (family, ", ".join(missing[:3]), more))
+    return ("family %d names a material the blend does not have: %s%s, and its texture is not "
+            "under the game folders either. Nothing was moved. Set Game root in the addon "
+            "preferences and try again, which loads it from the game, or add a material of "
+            "that name" % (family, ", ".join(missing[:3]), more))
 
 
 def _skin_armature(op, context):
@@ -425,6 +439,7 @@ def _skin_armature(op, context):
 
 def _write_skin_rows(arm_obj, rows, names=None):
     blender_export.write_skin_table(arm_obj, rows, names)
+    blender_import.keep_skin_materials(arm_obj)
 
 
 class VTMB_OT_set_skin_family(bpy.types.Operator):
@@ -540,8 +555,7 @@ class VTMB_OT_remove_skin_family(bpy.types.Operator):
         if fam == self.family:
             show = max(0, fam - 1)
             names = [str(x) for x in arm_obj.get("vtmb_skin_materials") or ()]
-            gone = sorted({names[r] for r in rows[show] if 0 <= r < len(names)
-                           and names[r] and bpy.data.materials.get(names[r]) is None})
+            gone = _load_family_materials(context, arm_obj, rows[show], names)
             if gone:
                 self.report({"ERROR"}, _missing_text(show, gone))
                 return {"CANCELLED"}
