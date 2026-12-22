@@ -4889,6 +4889,29 @@ def follow_deleted_bones(m, arm_obj):
                 (0.0, -dbs[bmap[name]].length, 0.0))
 
 
+def follow_written_bones(d, arm_obj):
+    """The mouth and each knockback of the sequence stash given the name this export in place
+    wrote its record's bone under, where a deletion or a rename changed it: both hold a name
+    out of the file, and the next export would ask about one the file has not got."""
+    names = [b.name for b in d.bones]
+
+    def follow(row, at):
+        if row.get("bone") and 0 <= at < len(names) and row["bone"] != names[at]:
+            row["bone"] = names[at]
+
+    mouth = arm_obj.get("vtmb_mouth")
+    if mouth and d.mouths:
+        follow(mouth, struct.unpack_from("<i", d.mouths[0].raw, 0)[0])
+    seqs = arm_obj.get("vtmb_sequences") or ()
+    if len(seqs) != len(d.seqs):
+        return
+    for seq, rec in zip(seqs, d.seqs):
+        rows, recs = seq.get("knockbacks") or (), rec.extra.get("knockbacks") or ()
+        if len(rows) == len(recs):
+            for row, x in zip(rows, recs):
+                follow(row, struct.unpack_from("<i", x.raw, 0x08)[0])
+
+
 def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()):
     """[(name, type, bone, 12 floats)] out of the scene, in bone space (`bone_space`).
 
@@ -10423,6 +10446,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if hulls or built is not None:
             stamp_left_out_hulls(arm_obj)
         follow_deleted_bones(m, arm_obj)
+        follow_written_bones(d, arm_obj)
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
         stamp_appended(d, appended, arm_obj)
