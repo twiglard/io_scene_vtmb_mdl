@@ -124,6 +124,8 @@ _hull_pieces = set()
 picked_model_objects = set()
 # {object pointer: its own mesh} while `placed` has a temporary copy of that mesh on the object.
 _scene_mesh_by_object = {}
+# {object pointer: `slot_faces` of its mesh} from before `placed` moved the mesh.
+_slot_faces_by_object = {}
 # {object name: `_restore_applied_normals`' counts} for each mesh whose custom normals it set. An
 # answered question reruns the export, so they stay here until one reports them.
 restored_normals = {}
@@ -1364,7 +1366,8 @@ def _restore_applied_normals(obj, move, stash):
 
 def _take_applied_transform(obj):
     """What Object > Apply leaves behind when it moves the vertices, moved with them: the
-    stashed normals, the stashed positions, and the placement the file holds the mesh at.
+    stashed normals, the stashed positions, the place of each slot's first face, and the
+    placement the file holds the mesh at.
     The custom normals the Apply bent are restored in the scene's mesh, so the next export
     reads the same."""
     move = _transform_applied(obj)
@@ -1384,6 +1387,16 @@ def _take_applied_transform(obj):
             continue
         reach = max(1.0, max(abs(x) for x in o["vtmb_orig_co"]))
         o["vtmb_orig_co"] = _moved_points(move, list(o["vtmb_orig_co"]))
+        # `slot_moves` compares a face's centre for equality, so the mesh's own is stamped.
+        faces = [float(x) for x in o.get("vtmb_slot_faces") or ()]
+        for i in range(0, len(faces) - 3, 4):
+            centre = move @ mathutils.Vector(faces[i:i + 3])
+            at = [x for x in slot_faces(me) if x[3] == faces[i + 3]
+                  and (centre - mathutils.Vector(x[:3])).length <= 1e-4 * reach]
+            if faces[i + 3]:
+                faces[i:i + 3] = at[0][:3] if len(set(at)) == 1 else centre
+        if faces:
+            o["vtmb_slot_faces"] = faces
         held = o.pop(PLACEMENT_KEY, None)
         held = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)]) @ back if held else back
         if any(abs(held[r][c] - (r == c)) > PLACED_TOL * (reach if c == 3 else 1.0)
@@ -1461,6 +1474,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     try:
         for obj, rel, _row in todo:
             scene_me = me = obj.data
+            _slot_faces_by_object[obj.as_pointer()] = slot_faces(me)
             if obj.as_pointer() in moved_as_copy:
                 _scene_mesh_by_object[obj.as_pointer()] = scene_me
                 obj.data = me = scene_me.copy()
@@ -1492,6 +1506,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     finally:
         copies = set()
         for obj, _rel, _row in todo:
+            _slot_faces_by_object.pop(obj.as_pointer(), None)
             scene_me = _scene_mesh_by_object.pop(obj.as_pointer(), None)
             if scene_me is not None and obj.data != scene_me:
                 copied, obj.data = obj.data, scene_me
@@ -1942,7 +1957,7 @@ def _stamp_added_slots(obj, added):
     moves = slot_moves(obj)[0]
     if moves is None:
         return [slot for slot, _ref in added]
-    mats, now = obj.data.materials, slot_faces(obj.data)
+    mats, now = obj.data.materials, _unmoved_slot_faces(obj)
     names = [str(x) for x in obj["vtmb_slot_mats"]]
     faces = [float(x) for x in obj.get("vtmb_slot_faces") or ()]
     refs = [int(x) for x in obj.get("vtmb_skinrefs") or ()]
@@ -4245,6 +4260,12 @@ def slot_faces(me):
     return out
 
 
+def _unmoved_slot_faces(obj):
+    """`slot_faces` of `obj`'s mesh at its mesh-local positions, which `placed` may have moved
+    it from. `vtmb_slot_faces` holds mesh-local positions."""
+    return _slot_faces_by_object.get(obj.as_pointer()) or slot_faces(obj.data)
+
+
 def stamp_slots(obj, moves=None):
     """What each slot holds and which faces use it, which is what `slot_moves` reads.
 
@@ -4255,7 +4276,7 @@ def stamp_slots(obj, moves=None):
     """
     me = obj.data
     names = [m.name if m else "" for m in me.materials]
-    now = slot_faces(me)
+    now = _unmoved_slot_faces(obj)
     if moves is None:
         obj["vtmb_slot_mats"] = names
         obj["vtmb_slot_faces"] = [x for pair in now for x in pair]
@@ -4306,7 +4327,7 @@ def slot_moves(obj):
     if len(faces) == 4 * len(stamp):
         keys = [tuple(faces[4 * slot:4 * slot + 4]) for slot in range(len(stamp))]
         at = {}
-        for j, key in enumerate(slot_faces(obj.data)):
+        for j, key in enumerate(_unmoved_slot_faces(obj)):
             if key[3]:
                 at.setdefault(key, []).append(j)
         for slot, key in enumerate(keys):
@@ -6495,9 +6516,11 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
                             "The mesh drawing eyeball %d is written as the file has it, as if "
                             "its faces were still there, and the rest as the scene has it" % i))
                     if ask("eyeball_mesh_gone_empty_left", obj.name,
-                           "eyeball %d of model %r still has its empty %r, and no mesh draws "
-                           "it any more. Delete the empty as well to remove the eyeball, or "
-                           "restore the eye's faces" % (i, model.name, obj.name),
+                           "eyeball %d of model %r still has its empty %r, and %s"
+                           % (i, model.name, obj.name, _moved_eye_faces_text(
+                               mesh_objects(m, source).get((bi, mi)), model, i)
+                              or "no mesh draws it any more. Delete the empty as well to "
+                                 "remove the eyeball, or restore the eye's faces"),
                            choices) == "keep":
                         out["eye_meshes_from_file"].setdefault((bi, mi), set()).add(i)
                     else:
@@ -6745,6 +6768,42 @@ def eye_mesh_parts(m, source, blanks=False, kept=()):
                     at.setdefault(int(param), []).append(
                         "material slot %d (%s) of %r" % (here, mat, obj.name))
     return out
+
+
+def _moved_eye_faces_text(obj, model, i):
+    """Where the faces of eyeball `i`'s mesh in the file are now, with the way back, where
+    `obj` still has them on a slot that does not draw the eyeball. Else empty."""
+    from . import blender_scratch as scratch_mod
+    tags = scratch_mod._point_ints(obj.data, "vtmb_orig") if obj is not None else None
+    if tags is None:
+        return ""
+    start, own = 0, set()
+    for x in model.meshes:
+        if x.materialtype == 1 and x.materialparam == i:
+            own.update(range(start, start + x.numvertices))
+        start += x.numvertices
+    slots = collections.Counter(p.material_index for p in obj.data.polygons
+                                if all(tags[v] in own for v in p.vertices))
+    if not slots:
+        return ""
+    mats, moves = obj.data.materials, slot_moves(obj)[0]
+
+    def label(slot):
+        mat = mats[slot] if slot < len(mats) else None
+        return "material slot %d%s" % (slot, " (%s)" % mat.name if mat else "")
+
+    target = "the slot of the eye's material"
+    names = [str(x) for x in obj.get("vtmb_slot_mats") or ()]
+    for slot, param in obj.get("vtmb_eye_slots") or ():
+        here = int(slot) if moves is None else moves.get(int(slot))
+        if int(param) == i and here is not None:
+            target = label(here)
+        elif int(param) == i and int(slot) < len(names):
+            target = "a new slot holding %s, since the eye's was deleted" % names[int(slot)]
+    return ("its faces are on %s of %r, which does not draw the eyeball. Assign them to %s, "
+            "or delete the empty as well to remove the eyeball"
+            % (" and ".join(label(slot) for slot, _n in slots.most_common(3)), obj.name,
+               target))
 
 
 def _apply_eye_meshes(d, m, source, at, gone=None, kept=()):
