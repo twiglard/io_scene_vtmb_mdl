@@ -2849,13 +2849,17 @@ def _report_joined(op, name, joined):
 
 def _report_scratch_phy(op, phy):
     """What the scratch export wrote of collision, out of `export_scene`'s "phy"."""
-    if phy is None:
-        op.report({"INFO"}, "no collision hull objects, so no .phy was written: the model "
-                            "has no collision and no ragdoll")
-    elif "stale" in phy:
-        op.report({"WARNING"}, "no collision hull objects, so no .phy was written, and %s "
-                               "from before is beside the model, left as it was: the engine "
-                               "loads it with this model" % phy["stale"])
+    if "stale" in phy:
+        n = phy["left_out"]
+        why = ("no collision hull objects, so no .phy was written" if not n else
+               "no .phy was written, as answered, so the scene's %d collision hull%s left out"
+               % (n, " is" if n == 1 else "s are"))
+        if phy["stale"] is None:
+            op.report({"INFO"}, why + ": the model has no collision and no ragdoll")
+        else:
+            op.report({"WARNING"}, "%s, and %s from before is beside the model, left as it "
+                                   "was: the engine loads it with this model"
+                      % (why, phy["stale"]))
     else:
         n = len(phy["solids"])
         op.report({"INFO"}, "wrote a .phy of %d solid%s and %d joint%s, %d convex piece%s, "

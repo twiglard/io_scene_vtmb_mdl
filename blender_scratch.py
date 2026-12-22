@@ -1763,7 +1763,9 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     every texture name, since with no donor every material is one the export added.
 
     The collision hulls are read before it too, so a dent stops the export with nothing
-    written; with none, no `.phy` is, and one already beside `path` is left as it is."""
+    written; with none, or an answer that leaves them out, no `.phy` is, and one already
+    beside `path` is left as it is. "phy" is then {"stale": that file's path or None,
+    "left_out": how many hull objects the scene has}."""
     (d, faces, unskinned, kept, moved, crowded, unfitted, unkeepable, cloths,
      stray, hbox, seqs, face) = build(context, arm_obj, mesh_objs, actions,
                                       embedded_name(path), **kw)
@@ -1779,8 +1781,9 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             f.write(phy_mod.phy_file(checksum, phy["surfaces"], phy["text"]))
         phy = {k: phy[k] for k in ("solids", "joints", "totalmass", "parts", "breaks",
                                    "joined")}
-    elif os.path.exists(stem + ".phy"):
-        phy = {"stale": stem + ".phy"}
+    else:
+        phy = {"stale": stem + ".phy" if os.path.exists(stem + ".phy") else None,
+               "left_out": len(export_mod.hull_objects(arm_obj))}
     return {"bytes": len(data), "vtx_bytes": len(vtx),
             "vtx2_bytes": st["dx7_2bone"]["bytes"], "vtx2_groups": st["dx7_2bone"]["groups"],
             "bones": len(d.bones), "phy": phy,
