@@ -1589,13 +1589,14 @@ def _restore_applied_normals(obj, move, stash):
         now_at = array.array("f", [0.0]) * len(unmoved)
         me.vertices.foreach_get("co", now_at)
         home, home_at = obj["vtmb_orig_co"], unmoved[:]
-        near = 1e-5 * max(1.0, max(abs(c) for c in home))
+        near, moved = 1e-5 * max(1.0, max(abs(c) for c in home)), set(range(len(me.vertices)))
         for i, j in enumerate(scratch_mod.stamped_tags(me)):
             if 0 <= j and j * 3 + 3 <= len(home):
                 at = home_at[i * 3:i * 3 + 3] = array.array("f", home[j * 3:j * 3 + 3])
                 # The rounding left by `move` and back turns a face of almost no area.
                 if all(abs(a - b) <= near for a, b in zip(at, unmoved[i * 3:i * 3 + 3])):
                     unmoved[i * 3:i * 3 + 3] = at
+                    moved.discard(i)
 
         def normals_at(co):
             copied.vertices.foreach_set("co", co)
@@ -1604,7 +1605,7 @@ def _restore_applied_normals(obj, move, stash):
 
         # An added vertex has no stashed normal, so its own loses the bend.
         was = normals_at(unmoved)
-        imported = normals_at(home_at)
+        imported, unread = normals_at(home_at), _dead_loops(copied)
         copied.normals_split_custom_set([
             at if any(at) else was[i * 3:i * 3 + 3] for i, at in enumerate(
                 stash[loop.vertex_index * 3:loop.vertex_index * 3 + 3] for loop in copied.loops)])
@@ -1624,15 +1625,21 @@ def _restore_applied_normals(obj, move, stash):
     # the bend can shrink a small edit, so an edited one is off both ways.
     for i, (vi, k) in enumerate(zip(corner_verts, order)):
         want = stash[vi * 3:vi * 3 + 3]
-        if (i not in dead and any(want) and not is_near(imported[k * 3:k * 3 + 3], want)
+        if (i not in dead and k not in unread and any(want)
+                and not is_near(imported[k * 3:k * 3 + 3], want)
                 and not is_near(now[i * 3:i * 3 + 3], bent[i * 3:i * 3 + 3], NORMAL_NOISE)):
             kept.add(vi)
-    moved, unbent = _turned_normals(move, stash), _turned_normals(move, unbent)
+    turned, unbent = _turned_normals(move, stash), _turned_normals(move, unbent)
+    # On a face of 1e-9 `unbent` is off by the rounding of the positions, so a vertex among
+    # unmoved ones takes the import's own normal.
+    tilted = {vi for p in me.polygons if not moved.isdisjoint(p.vertices) for vi in p.vertices}
     out = []
     for i, (vi, k) in enumerate(zip(corner_verts, order)):
-        n = now[i * 3:i * 3 + 3]
-        if vi not in kept and i not in dead:
-            n, at_import = unbent[k * 3:k * 3 + 3], moved[vi * 3:vi * 3 + 3]
+        n, at_import = now[i * 3:i * 3 + 3], turned[vi * 3:vi * 3 + 3]
+        if vi not in kept and any(at_import) and vi not in tilted:
+            n = at_import
+        elif vi not in kept and i not in dead:
+            n = unbent[k * 3:k * 3 + 3]
             if any(at_import) and is_near(n, at_import):
                 n = at_import
         out.append(n)
