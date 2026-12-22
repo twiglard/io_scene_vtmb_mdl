@@ -8,6 +8,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import uuid
 import zlib
 
 import bpy
@@ -21,6 +22,10 @@ from . import phy as phy_mod
 from . import tth as tth_mod
 from . import vpk as vpk_mod
 from . import vtx as vtx_mod
+
+# On an armature and on each action imported with it, the same id, which tells the actions of
+# one file imported twice apart.
+IMPORT = "vtmb_import_id"
 
 _PACK_CACHE = {}
 
@@ -292,6 +297,7 @@ def build_armature(context, m, name, scale, root_motion=True):
     arm_obj["vtmb_scale"] = scale
     arm_obj["vtmb_checksum"] = m.checksum
     arm_obj["vtmb_source"] = m.path
+    arm_obj[IMPORT] = uuid.uuid4().hex
     arm_obj["vtmb_includes"] = list(m.includes)
     # Per-model and not per-material, so nothing else in the scene can carry it back out.
     arm_obj["vtmb_cdtexture"] = list(m.material_paths)
@@ -1491,6 +1497,7 @@ def build_actions(m, arm_obj, wanted, scale, root_motion=True):
         action["vtmb_activity"] = (seq.activity or "") if seq is not None else ""
         action["vtmb_numframes"] = a.numframes
         action["vtmb_source"] = src.path
+        action[IMPORT] = arm_obj[IMPORT]
         action["vtmb_anim_index"] = a.index
         # The record's own name, which Blender cannot be asked for afterwards: it
         # deduplicates, so `walk.001` is what two animations called `walk` look like in a

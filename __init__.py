@@ -1973,10 +1973,12 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     if rest:
                         self.report({"WARNING"},
                                     blender_export.describe_unwritten(rest))
+                    others = blender_export.other_imports_actions(obj)
                     _report_other_characters(self, [
                         a for a in blender_export.named_for_another_file(
                             [x.name for x in m.anims], src, obj)
-                        if not blender_export.is_imported_for(a, obj)], donor=True)
+                        if a in others or not blender_export.is_imported_for(a, obj)],
+                        donor=True)
             else:
                 if _appends_active(self, act, adds) \
                         or blender_export.from_another_file(act, src):
@@ -2859,6 +2861,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 act[blender_export.MODE_ATTR] = "extract"
             if not act.get("vtmb_source") and blender_export.same_file(self.filepath, src):
                 act["vtmb_source"] = self.filepath
+                if obj.get(blender_import.IMPORT):
+                    act[blender_import.IMPORT] = obj[blender_import.IMPORT]
         what = ", ".join("%s from %r (%d frames)" % (n, a, f)
                          for _, n, a, f, _ in r["wrote"]) or "nothing"
         if r["added"]:

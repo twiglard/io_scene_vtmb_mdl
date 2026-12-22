@@ -3778,6 +3778,8 @@ def resolve_target(m, action, name):
 
 
 def same_file(a, b):
+    if a and a == b:
+        return True
     try:
         return bool(a) and bool(b) and os.path.samefile(a, b)
     except OSError:
@@ -3802,27 +3804,48 @@ def is_imported_for(act, arm_obj):
         blender_panel.chain_paths(arm_obj) or ())
 
 
+def other_imports_actions(arm_obj):
+    """The actions another armature's import made of animations this one was imported with
+    too, less those this one plays."""
+    from . import blender_import
+    own = arm_obj.get(blender_import.IMPORT)
+    ids = {o.get(blender_import.IMPORT) for o in bpy.data.objects if o.type == "ARMATURE"}
+    ids -= {None, own}
+    if own is None or not ids:
+        return []
+
+    def animation(a):
+        return a.get("vtmb_source"), a.get("vtmb_anim_index"), a.get("vtmb_anim_name")
+
+    has = {animation(a) for a in bpy.data.actions if a.get(blender_import.IMPORT) == own}
+    played = armature_actions(arm_obj)
+    return [a for a in bpy.data.actions if a.get(blender_import.IMPORT) in ids
+            and animation(a) in has and a not in played]
+
+
 def other_characters_actions(arm_obj):
     """The actions only another armature was imported with, less those this one plays."""
     from . import blender_panel
     others = set().union(*(blender_panel.chain_paths(o) or () for o in bpy.data.objects))
     others -= blender_panel.chain_paths(arm_obj) or set()
     played = armature_actions(arm_obj)
-    return [a for a in bpy.data.actions if others and a.get("vtmb_source") and a not in played
-            and os.path.normcase(os.path.normpath(a["vtmb_source"])) in others]
+    return other_imports_actions(arm_obj) + [
+        a for a in bpy.data.actions if others and a.get("vtmb_source") and a not in played
+        and os.path.normcase(os.path.normpath(a["vtmb_source"])) in others]
 
 
 def named_for_another_file(anim_names, source, arm_obj):
     """The actions named after an animation of `source` that do not replace it: those of
     another file, but for one the armature plays that came with another character, and for
-    the armature's own where `source` is not its own file."""
+    the armature's own where `source` is not its own file. `other_imports_actions` too."""
     if arm_obj is None:
         return []
     played, names = armature_actions(arm_obj), set(anim_names)
     found = [a for a in bpy.data.actions if a.name in names and from_another_file(a, source)
              and (a not in played or is_imported_for(a, arm_obj))]
     if same_file(arm_obj.get("vtmb_source"), source):
-        return found
+        return found + [a for a in other_imports_actions(arm_obj)
+                        if same_file(a.get("vtmb_source"), source)]
     others = other_characters_actions(arm_obj)
     return [a for a in found if a in others]
 
@@ -4015,7 +4038,9 @@ def match_indices(anim_names, source, arm_obj=None):
     named, stamped, loose = {}, {}, []
     elsewhere = named_for_another_file(anim_names, source, arm_obj)
     for act in bpy.data.actions:
-        i = None if act in elsewhere else named_index(anim_names, act)
+        if act in elsewhere:
+            continue
+        i = named_index(anim_names, act)
         if i is not None:
             named[i] = act
             continue

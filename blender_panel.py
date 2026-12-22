@@ -3243,7 +3243,8 @@ class VTMB_OT_copy_action(bpy.types.Operator):
         new = act.copy()
         new.name = name
         new.use_fake_user = True
-        for key in ("vtmb_source", "vtmb_anim_index", "vtmb_anim_name"):
+        for key in ("vtmb_source", "vtmb_anim_index", "vtmb_anim_name",
+                    blender_import.IMPORT):
             if key in new:
                 del new[key]
         ad = obj.animation_data or obj.animation_data_create()
@@ -3359,49 +3360,38 @@ EVENT_HANDLERS = {
 }
 
 
-def _action_seq(arm_obj, act):
-    """(stash index, the sequence dict) whose first blend names this action, else (None, None).
+def _stash_name(arm_obj, act):
+    """The name that the sequences of `arm_obj` have for `act`'s animation, or None for an
+    action that another import made and this armature does not play.
 
-    Chained actions belong to another file and no sequence here names them, which is why
-    the match is on the action's own name rather than on `vtmb_anim_index`.
+    An action imported with the armature has its animation's name, also after a rename or
+    where Blender had to call it "run_0.001". A copy made of it since has its own.
     """
-    stash = arm_obj.get("vtmb_sequences") if arm_obj is not None else None
-    for k, seq in enumerate(stash or ()):
+    was = act.get("vtmb_anim_name")
+    if was is None or not blender_export.same_file(arm_obj.get("vtmb_source"),
+                                                   act.get("vtmb_source")):
+        return act.name
+    if (act.get(blender_import.IMPORT) != arm_obj.get(blender_import.IMPORT)
+            and act not in blender_export.armature_actions(arm_obj)):
+        return None
+    if act.name == was or any(str(col[0]) == act.name for seq in arm_obj["vtmb_sequences"]
+                              for col in list(seq.get("blends") or ())[:1] if len(col)):
+        return act.name
+    keys = ("vtmb_anim_name", "vtmb_anim_index", "vtmb_source", blender_import.IMPORT)
+    alike = [a for a in bpy.data.actions if all(a.get(k) == act.get(k) for k in keys)]
+    first = min(alike, key=lambda a: (a.name != was, len(a.name), a.name))
+    return str(was) if first == act else act.name
+
+
+def _action_seqs(arm_obj, act):
+    """[(stash index, sequence)] whose first blend is this action."""
+    if arm_obj is None or not arm_obj.get("vtmb_sequences"):
+        return []
+    name, out, exact = _stash_name(arm_obj, act), [], []
+    own = blender_export.same_file(arm_obj.get("vtmb_source"), act.get("vtmb_source"))
+    for k, seq in enumerate(arm_obj.get("vtmb_sequences")):
         blends = seq.get("blends") or []
-        if blends and blends[0] and blends[0][0] == act.name:
-            return k, seq
-    return None, None
-
-
-def _action_armature(context, act):
-    obj = context.object
-    if obj is not None and obj.type == "ARMATURE" and _action_seq(obj, act)[0] is not None:
-        return obj
-    for o in bpy.data.objects:
-        if o.type == "ARMATURE" and _action_seq(o, act)[0] is not None:
-            return o
-    return None
-
-
-def _event_sequences(arm_obj, act):
-    """[(stash index, sequence)] whose first blend is this action, so whose events it shows.
-
-    An action Blender had to call "run_0.001", another character having "run_0", answers to
-    its animation's name on the armature of its own file.
-    """
-    stash = arm_obj.get("vtmb_sequences") if arm_obj is not None else None
-    own = (act.get("vtmb_source") and arm_obj is not None
-           and blender_export.same_file(arm_obj.get("vtmb_source"), act["vtmb_source"]))
-    name, was = act.name, str(act.get("vtmb_anim_name") or "")
-    if own and re.fullmatch(re.escape(was) + r"\.\d{3}", name):
-        other = bpy.data.actions.get(was)
-        if other is None or not blender_export.same_file(other.get("vtmb_source"),
-                                                         act["vtmb_source"]):
-            name = was
-    out, exact = [], []
-    for k, seq in enumerate(stash or ()):
-        blends = seq.get("blends") or []
-        if blends and blends[0] and blends[0][0] == name:
+        if name is not None and blends and blends[0] and blends[0][0] == name:
             out.append((k, seq))
             # Three shipped models have two animations of one name.
             cells = seq.get("blend_index") or []
@@ -3410,12 +3400,17 @@ def _event_sequences(arm_obj, act):
     return exact or out
 
 
-def _event_armature(context, act):
-    """The armature whose sequences hold this action's events: the active one where it plays
-    the action or is of its file, else one of its file, else any."""
-    arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and _event_sequences(o, act)]
-    own = [o for o in arms if blender_export.same_file(o.get("vtmb_source"),
-                                                       act.get("vtmb_source"))]
+def _action_seq(arm_obj, act):
+    """The first of `_action_seqs`, else (None, None)."""
+    return (_action_seqs(arm_obj, act) or [(None, None)])[0]
+
+
+def _action_armature(context, act):
+    """The armature whose sequences name this action: the active one where it plays the
+    action or was imported with it, else one imported with it, else any."""
+    arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and _action_seqs(o, act)]
+    own = [o for o in arms if o.get(blender_import.IMPORT) == act.get(blender_import.IMPORT)
+           and blender_export.same_file(o.get("vtmb_source"), act.get("vtmb_source"))]
     obj = context.object
     if obj in arms and (not own or obj in own or act in blender_export.armature_actions(obj)):
         return obj
@@ -3486,7 +3481,7 @@ def _sync_markers(act, events):
 
 def _sync_events(arm_obj, act):
     """Move the events whose marker the user moved, then every marker to its event's frame."""
-    events = [e for _k, seq in _event_sequences(arm_obj, act) for e in seq.get("events") or ()]
+    events = [e for _k, seq in _action_seqs(arm_obj, act) for e in seq.get("events") or ()]
     if not events and not _markers(act):
         return
     for e, cycle in zip(events, _event_cycles(act, events)):
@@ -3497,8 +3492,12 @@ def _sync_events(arm_obj, act):
 
 def sync_armature_events(arm_obj):
     """`_sync_events` over every action whose events `arm_obj` holds, for an export."""
+    names = {str(seq["blends"][0][0]) for seq in arm_obj.get("vtmb_sequences") or ()
+             if seq.get("events") and seq.get("blends") and seq["blends"][0]}
     for act in bpy.data.actions:
-        if _event_sequences(arm_obj, act) and _event_armature(bpy.context, act) == arm_obj:
+        if ((_markers(act) or names & {act.name, act.get("vtmb_anim_name")})
+                and _action_seqs(arm_obj, act)
+                and _action_armature(bpy.context, act) == arm_obj):
             _sync_events(arm_obj, act)
 
 
@@ -3523,7 +3522,7 @@ def sync_edited_events(_scene, depsgraph):
         if not marks or list(act.get(EVENT_FRAMES) or ()) == (
                 list(blender_export.action_frames(act)) + [mk.frame for mk in marks]):
             continue
-        arm_obj = _event_armature(bpy.context, act)
+        arm_obj = _action_armature(bpy.context, act)
         if arm_obj is not None:
             _sync_events(arm_obj, act)
 
@@ -3558,7 +3557,7 @@ class VTMB_OT_add_event(bpy.types.Operator):
 
     def execute(self, context):
         act = panel_action(context)
-        arm_obj = _event_armature(context, act) if act else None
+        arm_obj = _action_armature(context, act) if act else None
         if act is None or arm_obj is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
@@ -3567,7 +3566,7 @@ class VTMB_OT_add_event(bpy.types.Operator):
                                    "plus a terminator")
             return {"CANCELLED"}
         _sync_events(arm_obj, act)
-        k, seq = _event_sequences(arm_obj, act)[0]
+        k, seq = _action_seqs(arm_obj, act)[0]
         first, last = blender_export.action_frames(act)
         cycle = min(1.0, max(0.0, (context.scene.frame_current - first)
                              / float(max(1, last - first))))
@@ -3596,12 +3595,12 @@ class VTMB_OT_remove_event(bpy.types.Operator):
 
     def execute(self, context):
         act = panel_action(context)
-        arm_obj = _event_armature(context, act) if act else None
+        arm_obj = _action_armature(context, act) if act else None
         if act is None or arm_obj is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
         _sync_events(arm_obj, act)
-        rows = [(k, i) for k, seq in _event_sequences(arm_obj, act)
+        rows = [(k, i) for k, seq in _action_seqs(arm_obj, act)
                 for i in range(len(seq.get("events") or ()))]
         if not 0 <= self.index < len(rows):
             self.report({"ERROR"}, "no event %d on this sequence" % self.index)
@@ -3622,11 +3621,11 @@ def draw_action_events(lay, context, act):
     Drawn from `vtmb_sequences`: a marker carries a name and a frame, so the stash is the
     only thing that can say what an event's options string was. The frame is the marker's.
     """
-    arm_obj = _event_armature(context, act)
+    arm_obj = _action_armature(context, act)
     if arm_obj is None:
         lay.label(text="no imported sequence names this action", icon="INFO")
         return
-    seqs = [seq for _k, seq in _event_sequences(arm_obj, act)]
+    seqs = [seq for _k, seq in _action_seqs(arm_obj, act)]
     events = [e for seq in seqs for e in seq.get("events") or ()]
     labels = [str(seq.get("label") or "") for seq in seqs for _e in seq.get("events") or ()]
     first, last = blender_export.action_frames(act)
