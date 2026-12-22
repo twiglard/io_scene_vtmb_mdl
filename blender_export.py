@@ -2154,8 +2154,9 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
         return None
     if mo.cloths:
         from . import blender_import
-        _set_points(me, "vtmb_cloth_particle", "value", 1, own,
-                    [[x] for x in blender_import.cloth_particle_stamps(mo, len(verts))])
+        for nth in range(sum(c.row == 0 for c in mo.cloths)):
+            _set_points(me, cloth_mod.scene_name("vtmb_cloth_particle", nth), "value", 1, own,
+                        [[x] for x in blender_import.cloth_particle_stamps(mo, len(verts), nth)])
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
     # A placement an earlier export wrote stands between the file's normals and the mesh's.
     if "normals" in wrote and ("positions" in wrote or PLACEMENT_KEY not in obj):
@@ -2549,6 +2550,7 @@ def claimed_groups(obj):
     """
     from . import blender_scratch as scratch_mod
     out = {str(obj.get("vtmb_cloth_pin_group") or scratch_mod.PIN_GROUP)}
+    out.update(str(v) for k, v in obj.items() if k.startswith("vtmb_cloth_pin_group_"))
     for mod in obj.modifiers:
         out.add(getattr(mod, "vertex_group", "") or "")
     keys = getattr(obj.data, "shape_keys", None)
@@ -3121,7 +3123,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             missing_uv=(0.0, 0.0))
     is_cloth_moved = bool(kept and remake_cloth and mr.extra.get("cloth")
                           and obj.get("vtmb_cloth")
-                          and _has_cloth_copies_in_other_mesh(obj, origins, carry[:count]))
+                          and _has_cloth_copies_in_other_mesh(
+                              obj, origins, carry[:count], mr.extra["cloth"]["cols"]))
     for k in meshes_from_file if kept else ():
         verts, faces = _file_mesh_run(d, bi, mi, k, donor_tris, place)
         runs[k] = (runs[k][0], verts, faces)
@@ -3346,16 +3349,16 @@ def _meshes_without_faces(mr, obj, empty, donor_tris=None):
                        for j in out)
 
 
-def _has_cloth_copies_in_other_mesh(obj, origins, carry):
-    """Whether a vertex the import stamped with a cloth particle is copied into a file mesh
-    other than its own, which happens where a face of it changed to that mesh's slot."""
+def _has_cloth_copies_in_other_mesh(obj, origins, carry, cloths):
+    """Whether a vertex the import stamped with a particle of one of the model's `cloths` cloth
+    objects is copied into a file mesh other than its own, which happens where a face of it
+    changed to that mesh's slot."""
     from . import blender_scratch as scratch_mod
-    stamps = scratch_mod.stamped_particles(obj)
-    if stamps is None:
-        return False
+    stamps = [scratch_mod.stamped_particles(obj, nth) for nth in range(cloths)]
+    on_cloth = {vi for s in stamps for vi, p in enumerate(s or ()) if p}
     home = {vi: k for k, was in enumerate(carry)
             for vi, o in zip(origins[k], was) if o is not None}
-    return any(o is None and stamps[vi] and home.get(vi) != k
+    return any(o is None and vi in on_cloth and home.get(vi) != k
                for k, was in enumerate(carry) for vi, o in zip(origins[k], was))
 
 
@@ -5984,8 +5987,8 @@ def cloth_flip_moves(cl, offsets, flips, col):
     the particle, bit 15 the flip. The owner byte is the COLUMN of the row-0 cloth object
     that drives the vertex, so 0xff is a vertex this model draws rigidly and any other
     column is a vertex a sibling object owns. `blender_import._stamp_cloth` puts row 0's
-    FIRST object on the mesh and stamps the attribute only where the owner byte is that
-    object's column, so every other column reads False whatever the file holds and writing
+    FIRST object on the mesh and stamps `vtmb_cloth_flip` only where the owner byte is
+    that object's column, so every other column reads False whatever the file holds and writing
     it would clear the file's own bits -- 293 of them on `tremere_female_armor_3`, the one
     shipped model of 60 carrying two objects in row 0 (BUGS 154). Those are counted and
     left alone.
@@ -6092,14 +6095,15 @@ def _sides_split_alike(me, corners, vertex, of):
     return [swap.get(t, t) for t in corners]
 
 
-def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
+def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     """The cloth object the scene's Cloth box asks for, put on a written model that has none.
 
     `origins` is the Blender vertex of each written vertex and `tris` the drawn triangles,
     mesh-local, both one list per written mesh. Vertices at one position share a particle,
     as on every shipped object, so the model's own vertices keep their order. A part of the
     mesh connected to no pinned vertex takes owner 0xff and is drawn rigidly. On an imported
-    cloth the particles are the file's, as `stamped_particles` has them.
+    cloth the particles are the file's, as `stamped_particles` has them, and so is each cloth
+    object after the first, `nth` being `cloth.scene_name`'s.
 
     {particles, pinned, rigid, meshes, flips}, `rigid` counting that part's vertices, `meshes`
     the bound ones and `flips` the bit per Blender vertex of a two-sided sheet, whose sides
@@ -6107,13 +6111,13 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     ordinary mesh.
     """
     from . import blender_scratch as scratch_mod
-    params = scratch_mod.cloth_params(obj)
+    params = scratch_mod.cloth_params(obj, nth)
     if params is None:
         return None
     preset, sigma, slack, cscale, group = params
     vertex = [vi for run in origins for vi in run]
     co = [tuple(c / scale for c in v.co) for v in obj.data.vertices]
-    stamps = scratch_mod.stamped_particles(obj)
+    stamps = scratch_mod.stamped_particles(obj, nth)
 
     def key_of(vi):
         # Five decimals, as `pin_first` reads the pin group's positions.
@@ -6138,9 +6142,13 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
         corners = [t for t in corners if not any(of[j] in rigid for j in t)]
         moved = set(of[j] for t in corners if any(of[j] not in pinned for j in t) for j in t)
         corners = [t for t in corners if all(of[j] in moved for j in t)]
+    has_next = scratch_mod.stamped_particles(obj, nth + 1) is not None
+    if not corners and (nth or has_next):
+        return (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
+                if has_next else None)
     drawn = corners
     corners = _sides_split_alike(obj.data, corners, vertex, of)
-    flips = scratch_mod.flip_flags(obj, vertex)
+    flips = scratch_mod.flip_flags(obj, vertex, nth)
     whole = isinstance(flips, bool)
     windings, turned = {}, {}
     for t in corners:
@@ -6194,7 +6202,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     _verts, faces, npin, order = got
     index = {parts[o]: i for i, o in enumerate(order)}
     pv = [anchor[parts[o]] for o in order]
-    per_edge = None if sigma is not None else scratch_mod.sigma_edges(obj, vertex, corners)
+    per_edge = (None if sigma is not None
+                else scratch_mod.sigma_edges(obj, vertex, corners, nth))
     c = cloth_mod.generate([co[vertex[j]] for j in pv], faces, npin, pv=pv, preset=preset,
                            sigma=sigma, slack=slack, scale=cscale,
                            sigma0=per_edge and {
@@ -6216,11 +6225,18 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
             bind[k] = [None if q is None else (q, flips[base + j], q)
                        for j, q in enumerate(here)]
         base += len(run)
-    d.bodyparts[bi].kids[mi].extra["cloth"] = cloth_mod.region(
+    extra, cl = d.bodyparts[bi].kids[mi].extra, cloth_mod.region(
         cloth_mod.pack(c), c.numparticles, bind)
-    return {"particles": c.numparticles, "pinned": npin, "meshes": sorted(bind),
-            "rigid": sum(1 for j in set(j for t in corners for j in t) if of[j] not in index),
-            "flips": dict(zip(vertex, flips)) if two_sided else None}
+    extra["cloth"] = cloth_mod.with_column(extra["cloth"], cl) if nth and extra.get("cloth") else cl
+    out = {"particles": c.numparticles, "pinned": npin, "meshes": sorted(bind),
+           "rigid": sum(1 for j in set(j for t in corners for j in t) if of[j] not in index),
+           "flips": dict(zip(vertex, flips)) if two_sided else None}
+    more = (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
+            if has_next else None)
+    if more is not None:
+        out["meshes"] = sorted({*bind, *more["meshes"]})
+        out.update((key, out[key] + more[key]) for key in ("particles", "pinned", "rigid"))
+    return out
 
 
 def needs_cloth(mo, obj):

@@ -569,6 +569,31 @@ def region(blob, npart, bind):
             "slots": [(0, 4)], "meshes": meshes}
 
 
+def with_column(cl, more):
+    """The region `cl` with the one object of the region `more` as its row's next column."""
+    size, col = len(cl["data"]), cl["cols"]
+    slots = [(k, at + 4) for k, at in cl["slots"]] + [(col, size + 4)]
+    data = bytearray(struct.pack("<%di" % len(slots), *[at for _k, at in slots])
+                     + cl["data"][4 * col:] + more["data"][4:])
+    meshes = {k: ([at + 4 for at in arrays], n) for k, (arrays, n) in cl["meshes"].items()}
+    for k, (arrays, n) in more["meshes"].items():
+        new = [at + size for at in arrays]
+        old = meshes.setdefault(k, (new, n))[0]
+        for j in range(n):
+            if data[new[0] + j] != 0xff:
+                data[old[0] + j] = col
+                for a, b in zip(old[1:], new[1:]):
+                    data[a + j * 2:a + j * 2 + 2] = data[b + j * 2:b + j * 2 + 2]
+    return {"data": bytes(data), "cols": col + 1, "rows": 1, "table": 0, "slots": slots,
+            "meshes": meshes}
+
+
+def scene_name(name, nth):
+    """The name a mesh object holds `name`'s value under for the model's `nth` cloth object of
+    row 0: `name` itself for the first, the only one on 59 of the 60 shipped cloth models."""
+    return "%s_%d" % (name, nth) if nth else name
+
+
 def unpack_object(data, at):
     """One shipped `mstudiocloth_t` read out of a carried region blob.
 

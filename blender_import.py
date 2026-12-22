@@ -1247,7 +1247,7 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
 PIN_GROUP = "vtmb_pinned"
 
 
-def _stamp_sigma(obj, c, verts, fallback, stamps):
+def _stamp_sigma(obj, c, verts, fallback, stamps, nth=0):
     """Each group-0 spring's own sigma on the mesh edges that carry it, one per side of a
     two-sided sheet, and `fallback` on the rest. Answers how many springs `edge_keys` finds
     no edge for. `stamps` is `cloth_particle_stamps`'."""
@@ -1262,16 +1262,16 @@ def _stamp_sigma(obj, c, verts, fallback, stamps):
     for q, k in keys.items():
         w0, w1 = c.springs[q][2], c.springs[q][3]
         buf[at[k]] = (w0 - w1) / 2.0
-    att = me.attributes.new("vtmb_cloth_sigma", "FLOAT", "EDGE")
+    att = me.attributes.new(cloth_mod.scene_name("vtmb_cloth_sigma", nth), "FLOAT", "EDGE")
     att.data.foreach_set("value", buf)
     return len(missed)
 
 
-def cloth_particle_stamps(model, nvert):
-    """Per vertex of the model, 1 + the particle of the cloth `_stamp_cloth` reads that moves
-    it, or 0. The vertex a pin that moves nothing stands on has that pin's number too."""
+def cloth_particle_stamps(model, nvert, nth=0):
+    """Per vertex of the model, 1 + the particle of its `nth` cloth of row 0 that moves it,
+    or 0. The vertex a pin that moves nothing stands on has that pin's number too."""
     out = [0] * nvert
-    for c in [c for c in model.cloths if c.row == 0][:1]:
+    for c in [c for c in model.cloths if c.row == 0][nth:nth + 1]:
         for p, v in enumerate(c.pv):
             if v < nvert:
                 out[v] = p + 1
@@ -1282,8 +1282,9 @@ def cloth_particle_stamps(model, nvert):
     return out
 
 
-def _stamp_cloth(obj, model, verts):
-    """The model's row-0 cloth object put on the mesh object, and what would not fit.
+def _stamp_cloth(obj, model, verts, nth=0):
+    """The model's row-0 cloth objects from the `nth` on put on the mesh object, each under
+    `cloth.scene_name`'s names, and what would not fit.
 
     Row 0 is what the importer draws, and 59 of the 60 shipped cloth models carry exactly
     one object there. `scale` is exact, `slack` is the median group-1 ratio and reproduces a
@@ -1298,27 +1299,33 @@ def _stamp_cloth(obj, model, verts):
     edge of the mesh reaches, which keep the value the file gave them.
     """
     row0 = [c for c in model.cloths if c.row == 0]
-    if not row0:
+    if len(row0) <= nth:
         return []
+
+    def named(name):
+        return cloth_mod.scene_name(name, nth)
+
     out = []
-    if len(row0) > 1:
-        out.append("%s carries %d cloth objects in row 0 and the exporter writes one, so "
-                   "only the first is in the scene" % (obj.name, len(row0)))
-    c = row0[0]
+    if nth == 1:
+        out.append("%s has %d cloth objects. The Cloth panel shows and changes the first "
+                   "alone, and an export with a donor reads no edit of the others"
+                   % (obj.name, len(row0)))
+    c = row0[nth]
     obj["vtmb_cloth"] = 1
     pos = [verts[v].pos if v < len(verts) else (0.0, 0.0, 0.0) for v in c.pv]
     r = cloth_mod.recover(c.scale, c.springs, c.ns0, pos if c.pv else None)
     if r.preset is not None:
-        obj["vtmb_cloth_preset"] = r.preset
+        obj[named("vtmb_cloth_preset")] = r.preset
     else:
-        obj["vtmb_cloth_scale"] = c.scale
+        obj[named("vtmb_cloth_scale")] = c.scale
         if r.slack is not None:
-            obj["vtmb_cloth_slack"] = r.slack
+            obj[named("vtmb_cloth_slack")] = r.slack
     if r.sigma is not None:
         # Every mesh edge gets a value, so the attribute alone describes the object and a
         # spring an edit adds has a number to take. The object key of the same name stays
         # what the panel writes, and setting it there is what flattens the object.
-        miss = _stamp_sigma(obj, c, verts, r.sigma, cloth_particle_stamps(model, len(verts)))
+        miss = _stamp_sigma(obj, c, verts, r.sigma,
+                            cloth_particle_stamps(model, len(verts), nth), nth)
         if miss:
             out.append("%s: %d of %d group-0 springs run between two vertices the mesh has "
                        "no edge between, so their sigma stays out of the scene and a "
@@ -1345,8 +1352,8 @@ def _stamp_cloth(obj, model, verts):
     nvert = len(obj.data.vertices)
     pinned = set(v for v in c.pv[:c.numfixed] if v < nvert)
     over = sum(1 for v in c.pv[:c.numfixed] if v >= nvert)
-    obj["vtmb_cloth_pin_group"] = PIN_GROUP
-    vg = obj.vertex_groups.new(name=PIN_GROUP)
+    obj[named("vtmb_cloth_pin_group")] = named(PIN_GROUP)
+    vg = obj.vertex_groups.new(name=named(PIN_GROUP))
     if pinned:
         vg.add(sorted(pinned), 1.0, "REPLACE")
     if over or len(c.pv) < c.numfixed:
@@ -1357,14 +1364,14 @@ def _stamp_cloth(obj, model, verts):
     # Bit 15 of +0x34 negates that vertex's normal. The attribute is what the exporter
     # reads; the object key stays for an authored sheet, which has no attribute at all.
     if flips == {True}:
-        obj["vtmb_cloth_flip"] = 1
+        obj[named("vtmb_cloth_flip")] = 1
     if flipped:
-        att = obj.data.attributes.new("vtmb_cloth_flip", "BOOLEAN", "POINT")
+        att = obj.data.attributes.new(named("vtmb_cloth_flip"), "BOOLEAN", "POINT")
         att.data.foreach_set("value", [bool(flipped.get(i))
                                        for i in range(len(obj.data.vertices))])
-        att = obj.data.attributes.new("vtmb_cloth_particle", "INT", "POINT")
-        att.data.foreach_set("value", cloth_particle_stamps(model, nvert))
-    return out
+        att = obj.data.attributes.new(named("vtmb_cloth_particle"), "INT", "POINT")
+        att.data.foreach_set("value", cloth_particle_stamps(model, nvert, nth))
+    return out + _stamp_cloth(obj, model, verts, nth + 1)
 
 
 def _bind_slot(arm_obj, action):

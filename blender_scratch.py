@@ -651,15 +651,19 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
 PIN_GROUP = "vtmb_pinned"
 
 
-def cloth_params(obj):
-    """(preset, sigma, slack, scale, pin group) for a mesh marked as cloth, else None.
+def cloth_params(obj, nth=0):
+    """(preset, sigma, slack, scale, pin group) for a mesh marked as cloth, else None. `nth` is
+    `cloth.scene_name`'s.
 
     A preset that is none of the 17 asks whether to write the mesh as an ordinary one,
     which answers None, or as cloth with no preset.
     """
     if not obj.get("vtmb_cloth"):
         return None
-    preset = str(obj.get("vtmb_cloth_preset") or "") or None
+    preset, sigma, slack, scale, group = [
+        obj.get(cloth_mod.scene_name("vtmb_cloth_" + key, nth))
+        for key in ("preset", "sigma", "slack", "scale", "pin_group")]
+    preset = str(preset or "") or None
     if preset is not None and preset not in cloth_mod.PRESETS:
         got = export_mod.ask("cloth_preset_not_known", obj.name,
                              "%s names cloth preset %r, which is not one of the 17"
@@ -672,9 +676,7 @@ def cloth_params(obj):
         if got == "ordinary":
             return None
         preset = None
-    return (preset, obj.get("vtmb_cloth_sigma"), obj.get("vtmb_cloth_slack"),
-            obj.get("vtmb_cloth_scale"),
-            str(obj.get("vtmb_cloth_pin_group") or PIN_GROUP))
+    return preset, sigma, slack, scale, str(group or cloth_mod.scene_name(PIN_GROUP, nth))
 
 
 def pin_first(obj, verts, faces, group, scale=1.0):
@@ -730,7 +732,7 @@ def is_flip_normals_on(obj):
     return bool(obj.get("vtmb_cloth_flip", True))
 
 
-def flip_flags(obj, origins):
+def flip_flags(obj, origins, nth=0):
     """One flip bit per output vertex, from the mesh attribute or from the object key.
 
     Bit 15 of `mstudiomesh_t +0x34` negates that vertex's normal and 63 of the 84 shipped
@@ -738,16 +740,16 @@ def flip_flags(obj, origins):
     The object key is what an authored sheet and a `.blend` saved before the attribute
     shipped have, and it covers every vertex.
     """
-    per_vertex = _point_ints(obj.data, "vtmb_cloth_flip")
+    per_vertex = _point_ints(obj.data, cloth_mod.scene_name("vtmb_cloth_flip", nth))
     if per_vertex is None:
         return is_flip_normals_on(obj)
     return [bool(per_vertex[vi]) for vi in origins]
 
 
-def stamped_particles(obj):
+def stamped_particles(obj, nth=0):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
     and None for one an edit added. None for a mesh no import with cloth made."""
-    stamps = _point_ints(obj.data, "vtmb_cloth_particle")
+    stamps = _point_ints(obj.data, cloth_mod.scene_name("vtmb_cloth_particle", nth))
     tags, home = stamped_tags(obj.data), obj.get("vtmb_orig_co")
     if stamps is None or tags is None or home is None:
         return stamps
@@ -762,7 +764,7 @@ def stamped_particles(obj):
             for v, o, s in zip(obj.data.vertices, tags, stamps)]
 
 
-def sigma_edges(obj, origins, faces):
+def sigma_edges(obj, origins, faces, nth=0):
     """{ascending output particle pair: the sigma its Blender edge holds}, or None.
 
     28 of the 59 shipped row-0 objects give each group-0 spring its own sigma, and group 0
@@ -771,7 +773,7 @@ def sigma_edges(obj, origins, faces):
     reads the edge it was split from.
     """
     me = obj.data
-    att = me.attributes.get("vtmb_cloth_sigma")
+    att = me.attributes.get(cloth_mod.scene_name("vtmb_cloth_sigma", nth))
     if att is None or att.domain != "EDGE" or len(att.data) != len(me.edges):
         return None
     buf = [0.0] * len(me.edges)
