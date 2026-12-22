@@ -4066,7 +4066,7 @@ def replacing_poses(context, arm_obj, m, frames, scale, anim, action, mode, samp
     leave the action out."""
     last, in_keys = len(frames) - 1, action.get("vtmb_root_motion")
 
-    def read(blocks=None, taken_out=False):
+    def read(blocks=None, taken_out=False, frames=frames):
         return read_poses(context, arm_obj, m, frames, scale, anim,
                           root_motion_in_keys=taken_out, keep_missing=keep_missing,
                           object_motion=sampler.object_motion, movements=blocks)
@@ -4082,23 +4082,26 @@ def replacing_poses(context, arm_obj, m, frames, scale, anim, action, mode, samp
     blocks = None
     if anim.movements and (in_keys is None or anim.movements[-1].endframe != last):
         poses = read()
-        if poses is None:
+        ends = poses and in_keys is None and read(frames=action_frames(action))
+        if poses is None or ends is None:
             return None, None
         path = [p[0][0] for p in poses]
         if in_keys is None:
-            # No import made this action, so nothing but its path says whether the travel of
-            # the file's blocks, which an earlier export may have taken from it, is in it.
-            end = anim.movements[-1].position
-            in_keys = (math.dist([path[-1][i] - path[0][i] for i in (0, 1)], end[:2])
-                       < math.dist(path[-1][:2], path[0][:2]))
+            # Only its path says whether it travels itself or stays in place for the blocks.
+            # 16 of 1044 shipped roots in place end over a quarter of the block's way off.
+            in_keys = (math.dist(ends[0][0][0][:2], ends[-1][0][0][:2])
+                       > 0.25 * math.hypot(*anim.movements[-1].position[:2]))
         if anim.movements[-1].endframe != last:
-            blocks = _fitting_movements(anim, path, in_keys and root_motion_in_keys)
+            start, end = action_frames(action)
+            blocks = _fitting_movements(anim, path, in_keys and root_motion_in_keys,
+                                        last >= end - start)
     return read(blocks, bool(in_keys and root_motion_in_keys)), blocks
 
 
-def _fitting_movements(anim, path, in_keys):
+def _fitting_movements(anim, path, in_keys, is_whole_action):
     """`anim`'s blocks over the length of `path`, the root bone's position per frame: played
-    over the new length, or cut or held where that is closer to a path that has the travel."""
+    over the new length, or cut or held where that is closer to a path that has the travel.
+    A part of an action that stays in place gets that part of the way."""
     last = len(path) - 1
 
     def off(blocks):
@@ -4107,7 +4110,7 @@ def _fitting_movements(anim, path, in_keys):
                              mdl_mod.anim_position(a, f)[0][:2]) for f, p in enumerate(path))
 
     ways = [write_mod.movements_over(anim, last, stretch) for stretch in (True, False)]
-    return min(ways, key=off) if in_keys else ways[0]
+    return min(ways, key=off) if in_keys else ways[0 if is_whole_action else 1]
 
 
 def emit_include_actions(context, arm_obj, source, scale, content=None, root_motion="keep",
