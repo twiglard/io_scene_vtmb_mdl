@@ -413,6 +413,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
 
         An exactly-zero stash is kept whatever the corners say: Blender hands back
         (0, 0, 1) for one and no average can be near it, which is BUGS 35 on this path.
+        So is one a corner still has, or an unedited hard edge would move at each export.
         """
         live = [li for li in corners_of.get(vi, ()) if li not in dead]
         if vi in fresh:
@@ -422,6 +423,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         acc = [0.0, 0.0, 0.0]
         for li in live:
             v = normals[li].vector
+            if vi not in fresh and max(abs(v[c] - stash[vi][c])
+                                       for c in range(3)) <= export_mod.NORMAL_NOISE:
+                return stash[vi], 0.0
             for c in range(3):
                 acc[c] += v[c]
         length = (acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2) ** 0.5 or 1.0
@@ -469,7 +473,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         for li in corners_of.get(vi, ()):
             n, u, w = corner(vi, li)
             duv = max(abs(u - su), abs(w - sw))
-            dn = max(abs(a - b) for a, b in zip(n, decided[vi]))
+            dn = max(abs(a - b) for a, b in zip(n, decided[vi] if vi in fresh else stash[vi]))
             if best is None or (duv, dn) < best[:2]:
                 best = (duv, dn, n, u, w)
         if best is None:
