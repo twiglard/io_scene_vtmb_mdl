@@ -788,21 +788,26 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
     the 4464 shipped files carry exactly one bodypart; the material unit is the mesh.
 
     `face`, where given, collects `flexes` and `flex_records` from the shape keys and
-    `eye_meshes` from `eye_slots`, for `scene_face` to point at its records.
+    `eye_meshes` from `eye_slots`, for `scene_face` to point at its records. It gets
+    `all_meshes_left_out` where an answer that says so left out the last mesh to write.
     """
     slot_of = {}
     total_unskinned = total_kept = 0
     crowded, cloths, stray, seams = [], [], [], []
-    for obj in mesh_objs:
+    for at, obj in enumerate(mesh_objs):
+        is_only = not d.bodyparts and not any(o.data.polygons for o in mesh_objs[at + 1:])
+        left_out = False
         if not obj.data.polygons:
             export_mod.ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name,
-                           [_leave_mesh_out_choice(obj)])
-            continue
-        if (export_mod.uv_layer_of(obj)[0] is None
-                and export_mod.ask("mesh_without_uv_layer", obj.name,
-                                   "%s has no UV layer" % obj.name,
-                                   [_leave_mesh_out_choice(obj), zero_uvs_choice(obj)])
-                == "leave"):
+                           [_leave_mesh_out_choice(obj, is_only)])
+            left_out = True
+        elif export_mod.uv_layer_of(obj)[0] is None:
+            left_out = export_mod.ask(
+                "mesh_without_uv_layer", obj.name, "%s has no UV layer" % obj.name,
+                [_leave_mesh_out_choice(obj, is_only), zero_uvs_choice(obj)]) == "leave"
+        if left_out:
+            if is_only and face is not None:
+                face["all_meshes_left_out"] = True
             continue
         runs, unskinned, kept, _why, _edits, origins = split_mesh(
             obj, bone_index, scale, missing_uv=(0.0, 0.0))
@@ -892,7 +897,12 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
     return list(d.faces), total_unskinned, total_kept, crowded, cloths, stray, seams
 
 
-def _leave_mesh_out_choice(obj):
+def _leave_mesh_out_choice(obj, is_only=False):
+    if is_only:
+        return ("leave", "Leave it out",
+                "%s is not written, and no other mesh is left to write. The file holds one "
+                "bodypart of one model with no mesh, as ticking Skeleton without mesh does, so "
+                "the game draws nothing of the model" % obj.name)
     return ("leave", "Leave it out",
             "%s is not written, as the export with a donor leaves out an appended mesh it "
             "cannot write, and the rest is written as the scene has it" % obj.name)
@@ -1680,7 +1690,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
     face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_bodyparts": set()}
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
         d, mesh_objs, bone_index, scale, owners, face)
-    face["meshless"] = meshless_model(d, no_mesh)
+    face["meshless"] = meshless_model(d, no_mesh or face.pop("all_meshes_left_out", False))
     if face["meshless"]:
         faces = list(d.faces)
     # Before the eyeballs, whose iris records append a column to every row.
