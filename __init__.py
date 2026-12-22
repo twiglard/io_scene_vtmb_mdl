@@ -3594,14 +3594,13 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "
                                   "per tangent handedness, so both sides light their bump "
                                   "map the right way" % (name, copies))
-        nvol, vmoved = r.get("cloth_volumes") or (0, 0)
+        nvol, vleft = r.get("cloth_volumes") or (0, 0)
         if nvol:
             self.report({"INFO"}, "%d cloth collision capsule or sphere record%s written from "
                                   "the scene's empties%s"
                         % (nvol, "" if nvol == 1 else "s",
-                           "" if not vmoved else
-                           "; %d named a model no object here carries and went on the first"
-                           % vmoved))
+                           "" if not vleft else
+                           "; %d naming a model this export does not write left out" % vleft))
         for two in r.get("cloth_two_bone") or ():
             self.report({"WARNING"}, _two_bone_capsule(*two))
         nbox, nset = r.get("scene_hitboxes") or (0, 0)

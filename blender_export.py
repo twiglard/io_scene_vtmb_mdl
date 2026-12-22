@@ -6832,6 +6832,29 @@ def volume_model_text(gi, obj):
             "the deleted mesh object %r" % mesh.name)
 
 
+def ask_to_leave_out_volumes(caps, sphs, is_written, absent_text):
+    """Asks to leave out the volumes whose model `is_written` says no to, once per model.
+    `absent_text` ends the question for one naming a model by its number."""
+    absent = {}
+    for gi, o in ([(key[0], o) for key in sorted(caps)
+                   for _e, o in sorted(caps[key].items())]
+                  + [(key[0], sphs[key]) for key in sorted(sphs)]):
+        if not is_written(gi):
+            what = volume_model_text(gi, o)
+            absent.setdefault(
+                (str(gi), what + absent_text) if gi >= 0
+                else (what, what + ", which this export does not write"), []).append(o.name)
+    for (instance, what), names in absent.items():
+        one = len(names) == 1
+        ask("cloth_volume_model_not_in_file", instance,
+            "cloth volume %s %s %s %s"
+            % ("empty" if one else "empties", ", ".join(repr(n) for n in names),
+               "names" if one else "name", what),
+            [("leave", "Leave it out" if one else "Leave them out",
+              "%s %s not written, and the rest as the scene has it"
+              % (" and ".join(names), "is" if one else "are"))])
+
+
 def _pick_volume_empty(site, instance, objs, what, add):
     """The one of `objs`, all claiming `what`, that the user picks to write as it."""
     names = [o.name for o in objs]
@@ -6977,24 +7000,8 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
         return {"changed": 0, "unread": sum(len(e) for e in caps.values()) + len(sphs),
                 "two_bone": []}
     flat = [mr for dbp in d.bodyparts for mr in dbp.kids]
-    absent = {}
-    for gi, o in ([(key[0], o) for key in sorted(caps)
-                   for _e, o in sorted(caps[key].items())]
-                  + [(key[0], sphs[key]) for key in sorted(sphs)]):
-        if not 0 <= gi < len(flat):
-            what = volume_model_text(gi, o)
-            absent.setdefault(
-                (str(gi), "%s, and the file has %d" % (what, len(flat))) if gi >= 0
-                else (what, what + ", which this export does not write"), []).append(o.name)
-    for (instance, what), names in absent.items():
-        one = len(names) == 1
-        ask("cloth_volume_model_not_in_file", instance,
-            "cloth volume %s %s %s %s"
-            % ("empty" if one else "empties", ", ".join(repr(n) for n in names),
-               "names" if one else "name", what),
-            [("leave", "Leave it out" if one else "Leave them out",
-              "%s %s not written, and the rest as the scene has it"
-              % (" and ".join(names), "is" if len(names) == 1 else "are"))])
+    ask_to_leave_out_volumes(caps, sphs, lambda gi: 0 <= gi < len(flat),
+                             ", and the file has %d" % len(flat))
     bmap = bone_map(m, arm_obj)
     changed, two = 0, []
     for gi, mr in enumerate(flat):

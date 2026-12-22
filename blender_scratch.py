@@ -1044,8 +1044,9 @@ def _leave_out_choice(obj):
 
 def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
     """Every cloth capsule and sphere empty, on the model its object came from. Returns
-    (records, records put on the first model because no imported object carries theirs,
-    capsules with their ends on two bones as `apply_cloth_volumes` names them).
+    (records, volumes left out because this export writes no model of theirs, capsules with
+    their ends on two bones as `apply_cloth_volumes` names them). In a scene with no
+    imported object, a volume's model number is the written file's.
 
     Where one lands decides nothing the engine does: the gather at 0x2c014a00 collects the
     selected submodel of every bodypart into one list, and each bodypart here has one.
@@ -1054,12 +1055,15 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
     for bi, obj in owners:
         if obj.get("vtmb_index") is not None:
             at.setdefault(int(obj["vtmb_index"]), bi)
-    has_imported = bool(at)
+    if not at:
+        at = {bi: bi for bi, _obj in owners}
     past = 1 + max([int(o.get("vtmb_cloth_volume_model") or 0)
                     for o in arm_obj.children_recursive] + list(at), default=0)
     unnumbered = {obj.name: past + bi for bi, obj in owners if obj.get("vtmb_index") is None}
     at.update((n, n - past) for n in unnumbered.values())
     caps, sphs = export_mod.cloth_volume_objects(arm_obj, unnumbered)
+    export_mod.ask_to_leave_out_volumes(caps, sphs, at.__contains__,
+                                        ", which this export does not write")
 
     def bone(obj, what):
         """The written index of the empty's bone, or None where the user answered to leave
@@ -1075,8 +1079,9 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
             return None
         return bone_index[want]
 
-    blobs, n, moved, two = {}, 0, 0, []
-    for key in sorted(caps):
+    left = sum(k[0] not in at for k in list(caps) + list(sphs))
+    blobs, n, two = {}, 0, []
+    for key in sorted(k for k in caps if k[0] in at):
         ends = caps[key]
         if set(ends) != {0, 1}:
             export_mod._capsule_end_gone(ends, key[0], key[1], donor=False)
@@ -1095,11 +1100,9 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         rec = struct.pack("<2i7f", b0, b1, radius,
                           *(export_mod.cloth_volume_centre(ends[0], scale)
                             + export_mod.cloth_volume_centre(ends[1], scale)))
-        bi = at.get(key[0], 0)
-        moved += (has_imported or key[0] < 0) and key[0] not in at
-        blobs.setdefault((bi, "clothcollide"), []).append(rec)
+        blobs.setdefault((at[key[0]], "clothcollide"), []).append(rec)
         n += 1
-    for key in sorted(sphs):
+    for key in sorted(k for k in sphs if k[0] in at):
         obj = sphs[key]
         b = bone(obj, obj.name)
         if b is None:
@@ -1109,13 +1112,11 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
             continue
         rec = struct.pack("<if3f", b, radius,
                           *export_mod.cloth_volume_centre(obj, scale))
-        bi = at.get(key[0], 0)
-        moved += (has_imported or key[0] < 0) and key[0] not in at
-        blobs.setdefault((bi, "clothsphere"), []).append(rec)
+        blobs.setdefault((at[key[0]], "clothsphere"), []).append(rec)
         n += 1
     for (bi, k), recs in blobs.items():
         d.bodyparts[bi].kids[0].extra[k] = b"".join(recs)
-    return n, moved, two
+    return n, left, two
 
 
 def add_attachments(d, arm_obj, bone_index, scale=1.0):
@@ -1711,9 +1712,8 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
         hitboxes and not nset) else 0
     add_attachments(d, arm_obj, bone_index, scale)
     build_mod.mark_bones_used(d)
-    nvol, vmoved, d.cloth_two_bone = add_cloth_volumes(d, arm_obj, owners, bone_index,
-                                                       scale)
-    d.cloth_volumes = (nvol, vmoved)
+    nvol, vleft, d.cloth_two_bone = add_cloth_volumes(d, arm_obj, owners, bone_index, scale)
+    d.cloth_volumes = (nvol, vleft)
     add_springbones(d, arm_obj, bone_index)
     add_poseparams(d, arm_obj)
     _n, moved, unfitted, unkeepable, seqs = add_actions(
