@@ -7323,6 +7323,29 @@ def _leave_hull_out_choice(obj):
             "the rest is written as the scene has it" % obj.name)
 
 
+def first_frame_pose(source, d, m):
+    """{file bone name: the 3x4 from the space of the bone `d` holds to model space as the
+    donor's first sequence poses it in its first frame}, at rest with no sequence. A bone the
+    donor has not got follows its nearest ancestor that it has. A prop's one solid is in the
+    space of that pose: of the 195 shipped props posed unlike their rest, the mesh as posed
+    fits the solid's box within 5% on 143, the mesh at rest on 16."""
+    rests = bone_rests(d, m)
+    was = mdl_mod.Mdl(source)
+    k = was.seqs[0].blends[0][0] if was.seqs else -1
+    if not 0 <= k < len(was.anims):
+        return rests
+    posed = {b.name: mdl_mod.mat_mul(w, b.posetobone) for b, w in
+             zip(was.bones, was.world_matrices(was.local_pose(was.anims[k], 0)))}
+    out = {}
+    for b in m.bones:
+        up = b
+        while up.name not in posed and up.parent >= 0:
+            up = m.bones[up.parent]
+        out[b.name] = (mdl_mod.mat_mul(posed[up.name], rests[b.name]) if up.name in posed
+                       else rests[b.name])
+    return out
+
+
 def _float_changed(value, text):
     try:
         return phy_mod._f32(float(value)) != phy_mod._f32(float(text))
@@ -7330,7 +7353,7 @@ def _float_changed(value, text):
         return True
 
 
-def read_hulls(arm_obj, m, data, scale, names):
+def read_hulls(arm_obj, m, data, scale, names, source, d):
     """What the armature's collision hulls change in the donor's `.phy` bytes `data`, or
     None when the import did not give every solid its object (`vtmb_phy_solids`).
 
@@ -7342,7 +7365,9 @@ def read_hulls(arm_obj, m, data, scale, names):
 
     A new hull where the solid's own hull was deleted takes that solid over: its values and
     limits stay the file's where the hull sets none, and nine zero limits, what Hull from
-    weights stamps, set none.
+    weights stamps, set none. The one solid of a prop is in model space and named for no
+    bone, so a hull on any bone takes it over, its points moved by `first_frame_pose`.
+    Several such hulls ask which.
 
     {"surfaces": {ordinal: rebuilt Surface}, "values": {ordinal: {key: text}}, "joints":
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
@@ -7390,6 +7415,21 @@ def read_hulls(arm_obj, m, data, scale, names):
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
            "deleted": [], "limits": {}, "rebuilt": [], "edited": []}
+    prop = (len(solids) == 1 and low.get(solids[0].get("name", "").lower()) is None
+            and solids[0].get("name", "").lower() not in
+            {b.lower() for b in getattr(m, "gone", ())})
+    if prop and new and 0 not in claims:
+        names_k = [o.name for o, _ in new]
+        got = names_k[0] if len(new) == 1 else ask(
+            "several_hulls_for_one_solid", arm_obj.name,
+            "%s are all new collision hulls, and the file's .phy is a single-body prop's, "
+            "with one solid: delete all but one. Nothing was written" % _quoted(names_k),
+            [(n, "Use %s" % n,
+              "%s is written as the prop's one solid, the others left out of the .phy, and "
+              "the rest as the scene has it" % n) for n in names_k[:3]])
+        claims[0] = [new[names_k.index(got)]]
+        out["taken"][got] = 0
+        new = []
     free = {}
     for k, kv in enumerate(solids):
         if k not in claims and k not in gone_bone:
@@ -7410,7 +7450,8 @@ def read_hulls(arm_obj, m, data, scale, names):
             out["deleted"].append(label)
             continue
         o, fb = claims[k][0]
-        if fb != low.get(label.lower()):
+        moved = prop and fb is not None
+        if fb != low.get(label.lower()) and not moved:
             out["drop"].append(label)
             new.append((o, fb))
             continue
@@ -7440,7 +7481,7 @@ def read_hulls(arm_obj, m, data, scale, names):
             if jv:
                 out["joints"][k] = jv
                 out["edited"] += [(label, key, joints[k][key], t) for key, t in jv.items()]
-        if not hull_unchanged(o, s, scale):
+        if moved or not hull_unchanged(o, s, scale):
             # The donor's tag; `rewrite_phy` tags every solid of a file with more than one.
             try:
                 surf, bad = hull_surface(o, scale, s.dummy[8:], with_dents_filled=True,
@@ -7448,6 +7489,8 @@ def read_hulls(arm_obj, m, data, scale, names):
             except _HullsNotWritten:
                 return {}
             dents += [(o.name, label, n, c) for n, c in bad]
+            if surf is not None and moved:
+                surf = phy_mod.move_surface(surf, first_frame_pose(source, d, m)[fb])
             if surf is not None and phy_mod.surface_bytes(surf) != phy_mod.surface_bytes(s):
                 out["surfaces"][k] = surf
                 if "volume" in kv and "volume" not in vals:
@@ -7895,7 +7938,7 @@ def hulls_phy(arm_obj, d, scale, stem):
             "joined": joined, "objects": [owner[k][0].name for k in order]}
 
 
-def scene_hulls(arm_obj, m, source, content, scale):
+def scene_hulls(arm_obj, m, source, content, scale, d):
     """`read_hulls` over the donor's `.phy`, or None when the armature has no hull object
     or the donor no `.phy`, which `hulls_phy` then makes from the hull objects. Raises
     `SceneRefused` on an import that did not give every solid its object, so no hull can be
@@ -7931,7 +7974,7 @@ def scene_hulls(arm_obj, m, source, content, scale):
               "deleting them would do")])
         return {}
     names = {v: k for k, v in bone_map(m, arm_obj).items()}
-    return read_hulls(arm_obj, m, data, scale, names)
+    return read_hulls(arm_obj, m, data, scale, names, source, d)
 
 
 def bone_rests(d, m):
@@ -8967,7 +9010,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if anim_only:
         hulls = built = collision = None
     else:
-        hulls = scene_hulls(arm_obj, m, source, content, scale)
+        hulls = scene_hulls(arm_obj, m, source, content, scale, d)
         # A donor with no `.phy`: the hull objects are the whole of it (the user, 2026-10-29).
         built = (hulls_phy(arm_obj, d, scale, os.path.splitext(os.path.basename(dest))[0])
                  if hulls is None else None)
