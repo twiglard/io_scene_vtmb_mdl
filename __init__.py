@@ -2381,10 +2381,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             if phy["dropped"]:
                 self.report({"INFO"},
                             "%s: the solid%s of %s dropped with the bone or the collision "
-                            "hull deleted, so that part of the body has no collision and "
-                            "no ragdoll segment of its own"
+                            "hull deleted, so %s"
                             % (phy["file"], "" if len(phy["dropped"]) == 1 else "s",
-                               ", ".join(repr(n) for n in phy["dropped"])))
+                               ", ".join(repr(n) for n in phy["dropped"]),
+                               blender_export.NO_SOLID_TEXT))
             names = r["hulls_dropped"]
             if names:
                 self.report({"INFO"},

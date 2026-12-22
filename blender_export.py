@@ -8764,6 +8764,9 @@ def _ask_about_hull(site, obj, text, choices=()):
     return got
 
 
+NO_SOLID_TEXT = "that part of the body has no collision and no ragdoll segment of its own"
+
+
 def _ask_hull_bone_missing(obj, bones_gone):
     """Asks about a hull on a bone the armature has not got. `bones_gone` are the deleted
     bones, by the file's names, which an import names a hull for in `vtmb_phy_name`."""
@@ -8773,9 +8776,9 @@ def _ask_hull_bone_missing(obj, bones_gone):
     _ask_about_hull(
         "hull_bone_not_in_armature", obj,
         "%s is a collision hull on bone %r, %s. A solid is named for its bone: parent the "
-        "hull to one (Ctrl+P > Bone) to keep it. Nothing was written"
+        "hull to one (Ctrl+P > Bone) to keep it. Without it %s. Nothing was written"
         % (obj.name, obj.parent_bone, "which was deleted in the scene" if deleted else
-           "which the armature has not got"))
+           "which the armature has not got", NO_SOLID_TEXT))
 
 
 def stamp_answered_hulls(arm_obj):
