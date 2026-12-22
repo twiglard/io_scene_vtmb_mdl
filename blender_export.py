@@ -2110,7 +2110,8 @@ def kept_models_missing_an_eye(d, m, arm_obj, source, fields, write_cloth, place
     for (bi, mi), empty in sorted(drops.items()):
         obj = objs[bi, mi]
         if rebuild_cell(trial, obj, bi, mi, bone_index, fields,
-                        place=(placed or {}).get(obj.name), empty=empty) is None:
+                        place=(placed or {}).get(obj.name), empty=empty,
+                        remake_cloth=write_cloth) is None:
             out.add((bi, mi))
     return out
 
@@ -2195,8 +2196,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     # A cloth object `author_cloth` made from this mesh can be made from it again.
     remake = bool(remake_cloth and not kept and mr.extra.get("cloth")
                   and obj.get("vtmb_cloth_generated") and obj.get("vtmb_cloth"))
-    if remake:
-        mr.extra["cloth"] = None
+    cloth = None if remake else mr.extra.get("cloth")
     asked = None
     problems = []
     if not kept:
@@ -2213,7 +2213,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         has_flexes = any(x.kids for x in mr.kids)
         if has_flexes:
             carries.append("morph targets, which are keyed by vertex")
-        if mr.extra.get("cloth"):
+        if cloth:
             carries.append("a cloth binding, which is one entry per vertex per row")
         if carries:
             asked = ("%s: the file's own vertex numbering could not be recovered -- %s -- "
@@ -2226,18 +2226,21 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             elif not has_flexes or not _has_lid_morph_only_on_model(d, bi, mi):
                 lacks = " and ".join(w for w, on in (
                     ("its morph targets", has_flexes),
-                    ("its cloth binding", bool(mr.extra.get("cloth")))) if on)
+                    ("its cloth binding", bool(cloth))) if on)
                 asked = _offer_rebuild_within_vertex_limit(asked, choices, (
                     "rebuild", "Rebuild it without them",
                     "%s's model is rebuilt from the scene, and the file then lacks %s"
                     % (obj.name, lacks)), runs)
             if ask("vertex_numbering_not_recovered", obj.name, asked, choices) == "keep":
                 return None
-            drop_cloth, drop_flexes = bool(mr.extra.get("cloth")), has_flexes
+            drop_cloth, drop_flexes = bool(cloth), has_flexes
     if mismatch is not None:
         ask("mesh_count_changed", obj.name, "%s: %s" % (obj.name, mismatch),
             [_keep_file_mesh_choice(obj.name)])
         return None
+    # After the questions, since an answer of Keep keeps the file's cloth object.
+    if remake:
+        mr.extra["cloth"] = None
     # `origins` is one list per run and the written model-local numbering is the runs
     # concatenated in that order, which is the order `replace_model` is handed.
     vertex = [vi for run in origins for vi in run]
