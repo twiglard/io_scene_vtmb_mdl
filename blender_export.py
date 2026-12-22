@@ -375,7 +375,8 @@ def bone_map(m, arm_obj):
     The stash is taken first and a Blender bone is claimed once, so a name freed by a rename
     cannot be picked up by a second file bone. A bone with no stash -- one the user built,
     or a scene older than the stamp -- resolves by its own name, which is what every export
-    before this did.
+    before this did. What is left resolves by the names an earlier in-place export
+    replaced, for an include file of the same model.
 
     A record more than one pose bone claims goes to `_one_claimant` rather than to whichever
     came first in `pose.bones`, whose order is the armature's and not the user's. Where it
@@ -412,7 +413,88 @@ def bone_map(m, arm_obj):
         if b.name not in out and b.name in dbs and b.name not in taken:
             out[b.name] = b.name
             taken.add(b.name)
+    earlier = {}
+    for pb in arm_obj.pose.bones:
+        for was in pb.get("vtmb_bone_names_earlier") or ():
+            earlier.setdefault(str(was), []).append(pb.name)
+    for b in m.bones:
+        names = [n for n in earlier.get(b.name, ()) if n not in taken]
+        if b.name not in out and len(names) == 1:
+            out[b.name] = names[0]
+            taken.add(names[0])
     return out
+
+
+def bone_indices(m, arm_obj):
+    """{armature bone name: index in the file}. A bone deleted in Blender and kept in the file
+    answers to the file's name."""
+    bmap = bone_map(m, arm_obj)
+    out = {bmap[b.name]: b.index for b in m.bones if b.name in bmap}
+    for b in m.bones:
+        if b.name not in bmap and b.name not in arm_obj.data.bones:
+            out.setdefault(b.name, b.index)
+    return out
+
+
+def restamp_bones(d, m, arm_obj, scene, anim_only):
+    """After an export over the armature's own file, set every bone name the scene keeps from
+    that file to the name just written: each bone's own, the mouth's, a spring bone chain's
+    end and each knockback's. The hitbox and attachment empties name theirs by parenting,
+    which Blender renames and `follow_deleted_bones` moves.
+
+    A renamed bone's `vtmb_bone_names_earlier` holds its former names, which an include file
+    of the same model still has."""
+    added, gone = getattr(m, "added", ()), getattr(m, "gone", ())
+    for was, now in zip(m.bones, d.bones):
+        pb = arm_obj.pose.bones.get(now.name)
+        stamp = None if pb is None else pb.get("vtmb_bone_name")
+        if stamp is None or stamp == now.name:
+            continue
+        if was.name in added:
+            pb.pop("vtmb_bone_names_earlier", None)
+        else:
+            pb["vtmb_bone_names_earlier"] = [
+                *[str(x) for x in pb.get("vtmb_bone_names_earlier") or ()], str(stamp)]
+        pb["vtmb_bone_name"] = now.name
+
+    def written_name(name, k):
+        """What a stash saying `name` has to say, its record being on bone `k`."""
+        if anim_only and name not in gone and not (
+                0 <= k < len(m.bones) and m.bones[k].name == name):
+            return name
+        return d.bones[k].name if 0 <= k < len(d.bones) else ""
+
+    def update_bone(row, k):
+        """Sets the bone of the stash `row`. True where that changed it, the record's values
+        in the bone's own space then being the ones to keep."""
+        name = str(row.get("bone") or "")
+        now = written_name(name, k) if name else ""
+        if now == name:
+            return False
+        row["bone"] = now
+        return True
+
+    mouth = arm_obj.get("vtmb_mouth")
+    if d.mouths and mouth:
+        k, *forward = struct.unpack_from("<i3f", d.mouths[0].raw, 0)
+        if update_bone(mouth, k) and mouth.get("forward") is not None:
+            mouth["forward"] = forward
+    stamps = scene.get("spring_stamps") or {
+        (c.name, c.nth): k for k, c in spring_chains(arm_obj)[0].items()}
+    for (name, nth), k in stamps.items():
+        chain = SpringChain(arm_obj.pose.bones[name], nth)
+        if k < len(d.springbones) and chain.get("vtmb_spring_end"):
+            end = struct.unpack_from("<i", d.springbones[k].raw, 0x04)[0]
+            chain["vtmb_spring_end"] = written_name(str(chain["vtmb_spring_end"]), end)
+    # Where the number of sequences moved, `_restamp_sequences` stashes the file's anew.
+    stash = arm_obj.get("vtmb_sequences") or ()
+    for s, rec in zip(stash, d.seqs if len(d.seqs) == len(stash) else ()):
+        kbs, have = s.get("knockbacks") or (), rec.extra.get("knockbacks") or ()
+        for kb, r in zip(kbs, have if len(have) == len(kbs) else ()):
+            k = struct.unpack_from("<i", r.raw, 0x08)[0]
+            if update_bone(kb, k) and kb.get("raw"):
+                raw = str(kb["raw"])
+                kb["raw"] = raw[:0x18] + r.raw[0x0c:0x24].hex() + raw[0x48:]
 
 
 def knockback_bones(d, m):
@@ -2485,8 +2567,7 @@ def parent_bone_index(obj, bone_index):
     got = _parent_bone(obj)
     if got is None:
         return None
-    pb = got[1]
-    return bone_index.get(pb.name, bone_index.get(pb.get("vtmb_bone_name")))
+    return bone_index.get(got[1].name)
 
 
 def placement_on(arm_obj, obj):
@@ -3037,7 +3118,7 @@ def kept_models_missing_an_eye(d, m, arm_obj, source, fields, write_cloth, place
     if write_cloth:
         remove_cloth(trial, m, source)
     objs = mesh_objects(m, source)
-    bone_index = {b.name: b.index for b in m.bones}
+    bone_index = bone_indices(m, arm_obj)
     _set_scene_lid_flexes(trial, m, arm_obj, eyeball_objects(arm_obj, renamed), gone)
     out = set()
     for (bi, mi), empty in sorted(drops.items()):
@@ -3907,11 +3988,7 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
 
 def _num_reweighted(obj, mo, donor, m, arm_obj):
     """How many vertices of `obj` the scene binds otherwise than the file's `donor` vertices."""
-    bone_index = {b.name: b.index for b in m.bones}
-    # A bone renamed in Blender renames its vertex group too.
-    for pb in arm_obj.pose.bones:
-        if pb.get("vtmb_bone_name") in bone_index:
-            bone_index.setdefault(pb.name, bone_index[pb["vtmb_bone_name"]])
+    bone_index = bone_indices(m, arm_obj)
     if mo.filetype in mdl_mod.QUANT_MAX:
         return off_bone0(obj, mo, bone_index)
     parent, n = parent_bone_index(obj, bone_index), 0
@@ -4140,7 +4217,7 @@ def _stale_stamps_text(stale, source):
 
 
 def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
-                write_cloth=False, held_of=None):
+                write_cloth=False, held_of=None, arm_obj=None):
     """{(bodypart, model): vertices} for every model of `m` the scene supplies, plus the
     models it does not, the fields the file cannot carry, the objects holding a vertex whose
     fifth bone group no record can hold, the vertices whose normal moved by more than the
@@ -4154,10 +4231,12 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
     instead of naming it missing. `rebuild_all` sends every model the scene supplies down
     the rebuild path, for a `.vtx` written from nothing. `write_cloth` sends a quantised one
     the scene marks as cloth there too. `held_of` is {(bodypart, model):
-    `_mesh_at_file_placement`'s `held`} for each moved model whose positions stay."""
+    `_mesh_at_file_placement`'s `held`} for each moved model whose positions stay. With no
+    `arm_obj` a vertex group binds the bone the file calls by its name."""
     found = mesh_objects(m, source)
     ignored = ignored_stale_models(m, source)
-    bone_index = {b.name: b.index for b in m.bones}
+    bone_index = ({b.name: b.index for b in m.bones} if arm_obj is None
+                  else bone_indices(m, arm_obj))
     donor_meshes = {}
     donor_faces = _donor_faces(source, m, donor_meshes)
     edits, rebuild, missing, unsupported, renormals = {}, {}, [], set(), 0
@@ -5377,7 +5456,7 @@ def apply_springbones(d, m, arm_obj):
     claimed, add, drop = spring_chains(arm_obj)
     out = {"changed": 0, "ends": 0, "switched": 0, "unclaimed": [],
            "added": [], "removed": [], "stamps": {}, "gone": [], "over_mask": 0,
-           "end_renamed": [], "ends_now": {}}
+           "end_renamed": []}
 
     def name_of(i):
         return m.bones[i].name if 0 <= i < len(m.bones) else "bone %d" % i
@@ -5399,7 +5478,8 @@ def apply_springbones(d, m, arm_obj):
                  for k in range(had) if k not in drop)
     claimed = dict((renum[k], chain) for k, chain in claimed.items() if k in renum)
 
-    file_names = {v: k for k, v in bone_map(m, arm_obj).items()} if add else {}
+    bmap = bone_map(m, arm_obj)
+    file_names = {v: k for k, v in bmap.items()}
     for chain in add:
         for b in m.bones:
             if b.name == file_names.get(chain.name, chain.name):
@@ -5441,9 +5521,12 @@ def apply_springbones(d, m, arm_obj):
             # below already follow -- writing -1 here would repoint the chain at the leaf.
             want = have
         elif end:
-            # `m.bones` keeps the file's names, so the end resolves through its bone's stamp.
-            eb = spring_end_bone(arm_obj, str(end))
-            fname = str(end) if eb is None else str(eb.get("vtmb_bone_name") or eb.name)
+            # `m.bones` keeps the file's names, so the end resolves through `bone_map`.
+            if 0 <= have < len(m.bones) and m.bones[have].name == end and end in bmap:
+                eb = arm_obj.pose.bones[bmap[end]]
+            else:
+                eb = spring_end_bone(arm_obj, str(end))
+            fname = str(end) if eb is None else file_names.get(eb.name, str(end))
             if eb is not None and eb.name != end:
                 out["end_renamed"].append((k, str(end), eb.name))
             # +0x00 carries the start bone as -1-bone when the chain starts disabled, and
@@ -5453,9 +5536,6 @@ def apply_springbones(d, m, arm_obj):
                 want = have
             else:
                 out["ends"] += 1
-            if fname in getattr(m, "gone", ()):
-                now = m.bones[want].name if want >= 0 else ""
-                out["ends_now"][chain.name, chain.nth] = bone_map(m, arm_obj).get(now, now)
         else:
             want = -1
         if have != want:
@@ -5802,36 +5882,6 @@ def follow_deleted_bones(m, arm_obj, scale):
             obj.matrix_parent_inverse = mathutils.Matrix.Translation(
                 (0.0, -dbs[bmap[name]].length, 0.0))
         obj.matrix_basis = at
-
-
-def follow_written_bones(d, arm_obj):
-    """The mouth and each knockback of the sequence stash given the name this export in place
-    wrote its record's bone under, where a deletion or a rename changed it, and what the
-    record holds in that bone's space: both hold a name out of the file, and the next export
-    would ask about one the file has not got."""
-    names = [b.name for b in d.bones]
-
-    def follow(row, at):
-        if not row.get("bone") or not 0 <= at < len(names) or row["bone"] == names[at]:
-            return False
-        row["bone"] = names[at]
-        return True
-
-    mouth = arm_obj.get("vtmb_mouth")
-    if mouth and d.mouths:
-        at, *forward = struct.unpack_from("<i3f", d.mouths[0].raw, 0)
-        if follow(mouth, at) and mouth.get("forward") is not None:
-            mouth["forward"] = forward
-    seqs = arm_obj.get("vtmb_sequences") or ()
-    if len(seqs) != len(d.seqs):
-        return
-    for seq, rec in zip(seqs, d.seqs):
-        rows, recs = seq.get("knockbacks") or (), rec.extra.get("knockbacks") or ()
-        if len(rows) == len(recs):
-            for row, x in zip(rows, recs):
-                if follow(row, struct.unpack_from("<i", x.raw, 0x08)[0]) and row.get("raw"):
-                    raw = str(row["raw"])
-                    row["raw"] = raw[:0x18] + x.raw[0x0c:0x24].hex() + raw[0x48:]
 
 
 def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()):
@@ -7823,13 +7873,18 @@ def _apply_mouth(d, m, arm_obj, out):
         return _add_mouth(d, m, arm_obj, mouth, out)
     raw = d.mouths[0].raw
     have = struct.unpack_from("<i3fi", raw, 0)
+    file_bone = m.bones[have[0]].name if 0 <= have[0] < len(m.bones) else None
     # A key absent means the scene never said, so the file's own value stands -- the rule
     # a spring bone's end bone and an out-of-range blend cell already follow.
     bone = str(mouth.get("bone") or "")
     bi, name = have[0], bone
-    if bone:
+    # The import stashes the file's name and the panel's picker Blender's, and after a rename
+    # either can be the name of another bone too.
+    if bone and bone != file_bone:
         name, moved = _passed_to(m, bone_map(m, arm_obj), bone)
-        bi = next((b.index for b in m.bones if b.name == name), None)
+        bi = bone_indices(m, arm_obj).get(bone) if name == bone else None
+        if bi is None:
+            bi = next((b.index for b in m.bones if b.name == name), None)
         if bi is None:
             ask("mouth_bone_not_in_model", None,
                 "the mouth is on bone %r, which is not one this model carries" % bone,
@@ -11137,7 +11192,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     scene = {"bones": 0, "materials": 0, "sequences": 0, "springs": 0,
              "spring_ends": 0, "spring_switched": 0, "spring_unclaimed": [],
              "spring_added": [], "spring_removed": [], "spring_stamps": {},
-             "spring_gone": [], "spring_over_mask": 0, "spring_ends_now": {},
+             "spring_gone": [], "spring_over_mask": 0,
              "stale": 0,
              "accessories": 0, "hitboxsets": 0,
              "rebased": 0, "requantised": [], "root_turned": [], "reparented": [],
@@ -11206,7 +11261,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         sp = apply_springbones(d, m, arm_obj)
         scene["springs"] = sp["changed"]
         for key in ("ends", "switched", "unclaimed", "added", "removed", "stamps",
-                    "gone", "over_mask", "end_renamed", "ends_now"):
+                    "gone", "over_mask", "end_renamed"):
             scene["spring_" + key] = sp[key]
         scene["accessories"] = apply_accessories(d, m, arm_obj, scale, kept_stray_empties)
         # Deleting every box empty writes numhitboxsets 0, which nothing else would say.
@@ -11335,7 +11390,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["crowded"], mesh["blind_normals"], mesh["uv_spare"], donor_faces, \
         mesh["unskinned"], mesh["stray_groups"] = read_meshes(
             m, source, mesh_fields, boxes, blank, rebuild_all=rewrite,
-            write_cloth=write_cloth, held_of=held_of)
+            write_cloth=write_cloth, held_of=held_of, arm_obj=arm_obj)
     if anim_only:
         cells, rebuild = {}, {}
     if (mesh_fields and not cells and not rebuild and not mesh["missing"] and not blank
@@ -11414,7 +11469,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["tangents"] += t
     mesh["models"] = len(cells)
     mesh["in_place"] = [scene_objs[key].name for key in sorted(cells)]
-    bone_index = {b.name: b.index for b in m.bones}
+    bone_index = bone_indices(m, arm_obj)
     cloth_maps, numbering, flexes_left_out, remade_cloth = {}, {}, set(), set()
     flex_sources = {}
     # The eyeball records whose lid morphs went with a rebuild the user answered.
@@ -11732,7 +11787,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for o in hulls_dropped:
             o["vtmb_phy_left_out"] = True
         follow_deleted_bones(m, arm_obj, scale)
-        follow_written_bones(d, arm_obj)
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
         stamp_appended(d, appended, arm_obj)
@@ -11751,6 +11805,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
                                                        eyes["at"])
             scene["lids_unstamped"] = unstamp_lid_flexes(d, m, arm_obj, lids_dropped)
+        # Last, since `bone_map` pairs `m` by the stamps this replaces. An include's records
+        # are not what the armature's stashes describe.
+        if same_file(arm_obj.get("vtmb_source"), dest):
+            restamp_bones(d, m, arm_obj, scene, anim_only)
     if not write_flexes:
         mesh["appended_without_flexes"] = [
             (x["name"], len(x["object"].data.shape_keys.key_blocks) - 1)

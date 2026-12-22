@@ -682,8 +682,9 @@ def _restamp_sequences(obj, written, src, added, dropped_seqs, seqlist=None):
 
 
 def _restamp_spring_ends(obj, written, src, scene):
-    """The end bone just written over each deleted one a chain names, since the file no
-    longer says where that was. Only when the file written is the one the scene reads."""
+    """After an export with no donor, the end bone just written over each deleted one a chain
+    names, since the file no longer says where that was. Only when the file written is the
+    one the scene reads. With a donor `blender_export.restamp_bones` does it."""
     if blender_export.same_file(written, src):
         for (name, nth), end in scene["spring_ends_now"].items():
             blender_export.SpringChain(obj.pose.bones[name], nth)["vtmb_spring_end"] = end
@@ -3025,7 +3026,6 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            "them" if len(un) > 1 else "it",
                            "their" if len(un) > 1 else "its",
                            "them" if len(un) > 1 else "it"))
-        _restamp_spring_ends(obj, self.filepath, src, scene)
         spring_added = scene.get("spring_added") or []
         spring_removed = scene.get("spring_removed") or []
         if spring_added or spring_removed:

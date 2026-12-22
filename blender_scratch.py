@@ -1187,6 +1187,15 @@ def _hitgroup_prop(arm_obj, bname):
     return None if pb is None else pb.get("vtmb_hitgroup")
 
 
+def _imported_name(arm_obj, bname):
+    """The name bone `bname` was imported by, whatever it has been called since."""
+    pb = arm_obj.pose.bones.get(bname)
+    if pb is None:
+        return bname
+    return str([*(pb.get("vtmb_bone_names_earlier") or ()),
+                pb.get("vtmb_bone_name") or bname][0])
+
+
 def fit_hitboxes(d, mesh_objs, bone_index, arm_obj, scale=1.0, floor=0.05,
                  name="default"):
     """One box per bone that owns geometry, in that bone's own space. Returns the count.
@@ -1220,8 +1229,9 @@ def fit_hitboxes(d, mesh_objs, bone_index, arm_obj, scale=1.0, floor=0.05,
     for bi in sorted(lo):
         bname = d.bones[bi].name or ""
         g = _hitgroup_prop(arm_obj, bname)
-        boxes.append((bi, int(_hitgroup_of(bname) if g is None else g),
-                      tuple(lo[bi]), tuple(hi[bi])))
+        if g is None:
+            g = _hitgroup_of(_imported_name(arm_obj, bname))
+        boxes.append((bi, int(g), tuple(lo[bi]), tuple(hi[bi])))
     if boxes:
         build_mod.add_hitbox(d, boxes, name)
     return len(boxes)
@@ -1551,9 +1561,9 @@ def scene_mouth(d, arm_obj, bone_index):
     """The one mstudiomouth_t off `vtmb_mouth`, or nothing where the armature has none.
 
     The bone is a Blender name where the panel's picker set it and the file's where the
-    import did, so both are tried. On a deleted bone it passes to the bone above, its
-    direction with it. With no file to keep a value from, a field the stash lacks asks rather
-    than being guessed.
+    import did, and `stash_bones` answers to both. On a deleted bone it passes to the bone
+    above, its direction with it. With no file to keep a value from, a field the stash lacks
+    asks rather than being guessed.
     """
     mouth = arm_obj.get("vtmb_mouth")
     if not mouth:
@@ -1569,9 +1579,7 @@ def scene_mouth(d, arm_obj, bone_index):
                        "value to keep -- set it in the armature's VTMB eyeballs and mouth "
                        "panel" % " and no ".join(lack), [export_mod.leave_mouth_out_choice()])
         return 0
-    bi = bone_index.get(bone)
-    if bi is None:
-        bi = stash_bones(arm_obj, bone_index).get(bone)
+    bi = stash_bones(arm_obj, bone_index).get(bone)
     file_bones = getattr(d, "file_bones", None)
     if bi is None and file_bones is not None and file_bones.passed_to(bone) is not None:
         _top, bi, at = file_bones.passed_to(bone)
@@ -1641,6 +1649,7 @@ def add_springbones(d, arm_obj, bone_index):
     claimed, add, drop = export_mod.spring_chains(arm_obj)
     unread, gone = _file_chains(d, bone_index, {**claimed, **drop})
     claimed.update(unread)
+    ends = stash_bones(arm_obj, bone_index)
     out = {"spring_added": [], "spring_stamps": {}, "bones_gone": gone, "ends_gone": [],
            "spring_ends_now": {},
            "spring_removed": [(k, c.name) for k, c in drop.items()] + gone,
@@ -1651,10 +1660,8 @@ def add_springbones(d, arm_obj, bone_index):
                           % chain.text)
         start = bone_index[chain.name]
         end = chain.get("vtmb_spring_end")
-        renamed = export_mod.spring_end_bone(arm_obj, end) if end else None
-        end = renamed.name if renamed is not None else end
         endbone = -1
-        at = _written_bone(d, bone_index, end) if end else None
+        at = ends.get(end, _written_bone(d, bone_index, end)) if end else None
         if end and at is None:
             export_mod.ask("spring_end_not_written", chain.text.replace("'", ""),
                            "spring bone chain %s ends at %s"
@@ -1666,8 +1673,8 @@ def add_springbones(d, arm_obj, bone_index):
                 up = struct.unpack_from("<i", d.bones[up].raw, 0x04)[0]
                 steps += 1
             if up == start:
-                endbone = at if at != start or end in bone_index else -1
-                if end not in bone_index:
+                endbone = at if at != start or end in ends else -1
+                if end not in ends:
                     now = d.bones[at].name if endbone >= 0 else ""
                     out["ends_gone"].append((chain.text, end, now))
                     if not isinstance(chain, _FileChain):
@@ -1805,16 +1812,19 @@ def add_poseparams(d, arm_obj):
 
 
 def stash_bones(arm_obj, bone_index):
-    """{the name the file gave a bone: its index in the file being written}.
+    """{the name the file gave a bone: its index in the file being written}, plus the Blender
+    name of each bone where the file gave that name to none.
 
     A knockback in the stash names its bone by the file's name, and `add_bones` keys by
-    Blender's, which a rename moves; `vtmb_bone_name` on the pose bone is the bridge. A
-    bone with no stamp answers to its own name.
+    Blender's, which a rename moves; `vtmb_bone_name` on the pose bone is the bridge.
     """
     out = {}
-    for pb in arm_obj.pose.bones:
-        if pb.name in bone_index:
-            out.setdefault(str(pb.get("vtmb_bone_name") or pb.name), bone_index[pb.name])
+    for was, names in export_mod._stash_claims(arm_obj).items():
+        name = export_mod._one_claimant(was, names) or names[0]
+        if name in bone_index:
+            out[was] = bone_index[name]
+    for name, k in bone_index.items():
+        out.setdefault(name, k)
     return out
 
 
