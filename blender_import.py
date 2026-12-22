@@ -228,6 +228,7 @@ def stamp_rest(pb, dbs, parent):
     pb["vtmb_rest_local"] = [f for row in local for f in row]
     pb["vtmb_rest_matrix"] = [f for row in db.matrix_local for f in row]
     pb["vtmb_rest_head_tail"] = list(db.head_local) + list(db.tail_local)
+    pb["vtmb_rest_length"] = db.length
 
 
 def stamp_bone(pb, b, dbs, parent):

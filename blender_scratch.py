@@ -995,8 +995,8 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         if b0 != b1:
             two.append((key[0], key[1], ends[0].parent_bone, ends[1].parent_bone))
         rec = struct.pack("<2i7f", b0, b1, radius,
-                          *(export_mod.cloth_volume_centre(ends[0], arm_obj, scale)
-                            + export_mod.cloth_volume_centre(ends[1], arm_obj, scale)))
+                          *(export_mod.cloth_volume_centre(ends[0], scale)
+                            + export_mod.cloth_volume_centre(ends[1], scale)))
         bi = at.get(key[0], 0)
         moved += bool(at) and key[0] not in at
         blobs.setdefault((bi, "clothcollide"), []).append(rec)
@@ -1010,7 +1010,7 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         if radius is None:
             continue
         rec = struct.pack("<if3f", b, radius,
-                          *export_mod.cloth_volume_centre(obj, arm_obj, scale))
+                          *export_mod.cloth_volume_centre(obj, scale))
         bi = at.get(key[0], 0)
         moved += bool(at) and key[0] not in at
         blobs.setdefault((bi, "clothsphere"), []).append(rec)

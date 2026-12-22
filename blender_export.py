@@ -564,6 +564,15 @@ def stashed_matrix(arm_obj, name, key):
     return mathutils.Matrix([tuple(v[i * 4:i * 4 + 4]) for i in range(4)])
 
 
+def has_import_ends(arm_obj, name):
+    """True when the bone's stored head and tail equal the importer's stash exactly. False
+    where there is no stash."""
+    pb = arm_obj.pose.bones.get(name)
+    ends = pb.get("vtmb_rest_head_tail") if pb is not None else None
+    db = arm_obj.data.bones[name]
+    return ends is not None and list(ends) == list(db.head_local) + list(db.tail_local)
+
+
 def is_rest_unedited(arm_obj, name):
     """True when the bone's stored head and tail equal the importer's stash exactly and its
     roll is within REST_EPS of it. False where any part of the rest stash is missing.
@@ -571,12 +580,10 @@ def is_rest_unedited(arm_obj, name):
     Leaving Edit Mode copies head and tail bit for bit on a bone nobody edited, while
     `matrix_local`, derived from them again, moves by up to 8.5e-3 on a bone at the 1e-4 floor.
     """
-    pb = arm_obj.pose.bones.get(name)
-    ends = pb.get("vtmb_rest_head_tail") if pb is not None else None
     was = stashed_matrix(arm_obj, name, "vtmb_rest_matrix")
     db = arm_obj.data.bones[name]
-    if (ends is None or was is None or "vtmb_rest_local" not in pb
-            or list(ends) != list(db.head_local) + list(db.tail_local)):
+    if (was is None or not has_import_ends(arm_obj, name)
+            or "vtmb_rest_local" not in arm_obj.pose.bones[name]):
         return False
     axis = db.tail_local - db.head_local
     turn = (db.AxisRollFromMatrix(db.matrix_local.to_3x3(), axis=axis)[1]
@@ -3893,14 +3900,22 @@ def bone_space(obj):
     the parent inverse and the world matrix in `matrix_basis`, so the whole product is
     read. The import's parent inverse cancels the tail offset, and while it still does,
     `matrix_basis` is read alone: Edit Mode recomputes every bone's length, by up to 7.6e-06
-    on andrei, and the product would carry that into every record. On a bone Blender
-    deleted, `matrix_basis` alone, where `remove_bone` already moved the file's record.
+    on andrei, and the product would carry that into every record. The recomputed length
+    can also leave `_tail_inverse`'s bound, by 7.6e-05 on creation1_lower, so on a bone that
+    `has_import_ends` the inverse is compared exactly with the length the import stashed.
+    On a bone Blender deleted, `matrix_basis` alone, where `remove_bone` already moved the
+    file's record.
     """
     arm_obj = obj.parent
     bone = (arm_obj.data.bones.get(obj.parent_bone)
             if arm_obj is not None and arm_obj.type == "ARMATURE"
             and obj.parent_type == "BONE" else None)
     if bone is None or _tail_inverse(obj.matrix_parent_inverse, bone.length):
+        return obj.matrix_basis
+    was = arm_obj.pose.bones[bone.name].get("vtmb_rest_length")
+    if (was is not None and obj.matrix_parent_inverse[1][3] == -was
+            and _tail_inverse(obj.matrix_parent_inverse, was)
+            and has_import_ends(arm_obj, bone.name)):
         return obj.matrix_basis
     return (mathutils.Matrix.Translation((0.0, bone.length, 0.0))
             @ obj.matrix_parent_inverse @ obj.matrix_basis)
@@ -4084,7 +4099,12 @@ def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
             if bi in ("keep", "leave"):
                 continue
             lo, hi = hitbox_extent(obj, scale)
-            recs.append((bi, int(obj.get("vtmb_hitbox_group") or 0), lo + hi))
+            box = (bi, int(obj.get("vtmb_hitbox_group") or 0), lo + hi)
+            # One edited box has the whole list written again, so the others keep the file's.
+            if (rec is not None and box[:2] == rec[:2]
+                    and all(_same(a, b) for a, b in zip(box[2], rec[2]))):
+                box = rec
+            recs.append(box)
         out.append((names.get(k, "default"), recs))
     return out
 
@@ -5614,17 +5634,9 @@ def cloth_volume_radius(obj, scale, donor=True, file_radius=None):
     return r
 
 
-def cloth_volume_centre(obj, arm_obj, scale):
-    """The empty's origin in its bone's space, in model units.
-
-    Through `matrix_parent_inverse` so an empty parented with Ctrl+P reads back where it
-    stands; on a bone Blender deleted, `matrix_basis` alone, which is the attachments' rule.
-    """
-    bone = arm_obj.data.bones.get(obj.parent_bone) if obj.parent_type == "BONE" else None
-    local = obj.matrix_basis
-    if bone is not None:
-        local = (mathutils.Matrix.Translation((0.0, bone.length, 0.0))
-                 @ obj.matrix_parent_inverse @ local)
+def cloth_volume_centre(obj, scale):
+    """The empty's origin in its bone's space (`bone_space`), in model units."""
+    local = bone_space(obj)
     return tuple(local[r][3] / (scale or 1.0) for r in range(3))
 
 
@@ -5758,7 +5770,7 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                 continue
             if b[0] != b[1]:
                 two.append((gi, key[1], ends[0].parent_bone, ends[1].parent_bone))
-            p = [cloth_volume_centre(o, arm_obj, scale) for o in ends]
+            p = [cloth_volume_centre(o, scale) for o in ends]
             recs.append((b[0], b[1], radius) + p[0] + p[1])
         blob, n = _volume_blob(recs, was, "<2i7f", 2)
         if blob != old:
@@ -5781,7 +5793,7 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                 recs.append(file_rec)
             if bi in ("keep", "leave"):
                 continue
-            recs.append((bi, radius) + cloth_volume_centre(obj, arm_obj, scale))
+            recs.append((bi, radius) + cloth_volume_centre(obj, scale))
         blob, n = _volume_blob(recs, was, "<if3f", 1)
         if blob != old:
             mr.extra["clothsphere"] = blob
