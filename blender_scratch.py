@@ -1839,6 +1839,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
                                       embedded_name(path), **kw)
     stem = path[:-4] if path.lower().endswith(".mdl") else path
     export_mod._hulls_left_out.clear()
+    export_mod._hull_pieces.clear()
     phy = export_mod.hulls_phy(arm_obj, d, kw.get("scale", 1.0), os.path.basename(stem))
     if phy is not None:
         build_mod.set_physicsbones(d, phy["solids"])
@@ -1851,6 +1852,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
         phy = {k: phy[k] for k in ("solids", "joints", "totalmass", "parts", "breaks",
                                    "joined")}
         phy["hulls_left_out"] = sorted(export_mod._hulls_left_out)
+        phy["hull_pieces"] = sorted(export_mod._hull_pieces)
     else:
         phy = {"stale": stem + ".phy" if os.path.exists(stem + ".phy") else None,
                "left_out": len(export_mod.hull_objects(arm_obj))}

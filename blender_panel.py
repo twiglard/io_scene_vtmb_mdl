@@ -1547,9 +1547,11 @@ def draw_hull(lay, obj):
     if k is not None and obj.get("vtmb_phy_replaces"):
         lay.label(text="replaces the file's hull of %r, deleted; its values are kept"
                   % obj.get("vtmb_phy_name", ""), icon="INFO")
-    if obj.get("vtmb_phy_left_out") is not None:
-        # Unticked, the next export asks again.
-        lay.prop(obj, '["vtmb_phy_left_out"]', text="Left out of the .phy, as answered")
+    # Unticked, the next export asks again.
+    for key, text in (("vtmb_phy_left_out", "Left out of the .phy, as answered"),
+                      ("vtmb_phy_piece", "A piece of the body's solid, as answered")):
+        if obj.get(key) is not None:
+            lay.prop(obj, '["%s"]' % key, text=text)
     n = len(blender_export.loose_parts(obj.data))
     lay.label(text="%d loose part%s, each written as its convex hull"
               % (n, "" if n == 1 else "s"), icon="MESH_ICOSPHERE")

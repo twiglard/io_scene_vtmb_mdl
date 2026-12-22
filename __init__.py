@@ -2340,7 +2340,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name in r["stale"]:
             self.report({"WARNING"}, "%s beside the model still describes the old "
                                      "geometry and was not rewritten" % name)
-        _report_hulls_left_out(self, r["hulls_left_out"])
+        _report_answered_hulls(self, r)
         phy = r.get("phy")
         if phy is not None and "left_out" in phy:
             _report_scratch_phy(self, phy)
@@ -3015,10 +3015,12 @@ def _report_joined(op, name, joined):
                  root))
 
 
-def _report_hulls_left_out(op, names):
-    if names:
-        op.report({"INFO"}, "%s %s left out of the .phy, as answered"
-                  % (", ".join(names), "is" if len(names) == 1 else "are"))
+def _report_answered_hulls(op, r):
+    for names, what in ((r["hulls_left_out"], "left out of the .phy"),
+                        (r["hull_pieces"], "written as part of the body's solid")):
+        if names:
+            op.report({"INFO"}, "%s %s %s, as answered"
+                      % (", ".join(names), "is" if len(names) == 1 else "are", what))
 
 
 def _report_scratch_phy(op, phy):
@@ -3043,7 +3045,7 @@ def _report_scratch_phy(op, phy):
                        phy["breaks"], "" if phy["breaks"] == 1 else "s"))
         if phy["joined"]:
             _report_joined(op, "the .phy", phy["joined"])
-        _report_hulls_left_out(op, phy["hulls_left_out"])
+        _report_answered_hulls(op, phy)
 
 
 def _scratch_meshes(context, arm_obj):

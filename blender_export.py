@@ -115,6 +115,9 @@ _faceless_objects_left_out = set()
 # Names of the hull objects the running export leaves out of the `.phy` by an answer, given
 # now or, on an object carrying `vtmb_phy_left_out`, in an earlier export in place.
 _hulls_left_out = set()
+# The same for the hulls it writes as further pieces of a prop's one solid, which an export in
+# place stamps `vtmb_phy_piece`.
+_hull_pieces = set()
 # Pointers of the objects the user picked, for the running export, to write a model that
 # several objects claim. The other claimants are left out.
 picked_model_objects = set()
@@ -8378,19 +8381,21 @@ def _keep_phy_choice():
             "The .phy is written as the file has it, and no hull edit is")
 
 
-def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choice=None,
-                 move=None):
-    """`obj`'s loose parts as one surface, each part's convex hull one ledge, the points
-    taken through `move`, a 3x4 in HL inches, and rounded to the floats the file holds
-    before they are hulled: (surface, [(part, vertices inside its hull)]). A part with a
-    vertex deeper inside its hull than `phy.DENT_TOL` of its size is one the ledge would
-    fill, and stays out of the surface unless `with_dents_filled`.
+def _no_file_phy_site_end(phy_choice):
+    return "" if phy_choice is None or phy_choice[0] == "keep" else "_without_file_phy"
 
-    A part that makes no convex piece, or parts that make no surface, raise `SceneRefused`
-    when `phy_choice` is None. Otherwise the export asks, offering to leave the part out
-    while another part makes a piece, and `phy_choice` (`_keep_phy_choice()` or
-    `_no_phy_choice()`), whose answer raises `_HullsNotWritten`."""
-    site_end = "" if phy_choice is None or phy_choice[0] == "keep" else "_without_file_phy"
+
+def hull_ledges(obj, scale, with_dents_filled=False, phy_choice=None, move=None):
+    """`obj`'s loose parts, each part's convex hull one ledge, the points taken through
+    `move`, a 3x4 in HL inches, and rounded to the floats the file holds before they are
+    hulled: ([ledge], [(part, vertices inside its hull)]). A part with a vertex deeper inside
+    its hull than `phy.DENT_TOL` of its size is one the ledge would fill, and stays out
+    unless `with_dents_filled`.
+
+    A part that makes no convex piece raises `SceneRefused` when `phy_choice` is None.
+    Otherwise the export asks, offering to leave the part out while another part makes a
+    piece, and `phy_choice` (`_keep_phy_choice()` or `_no_phy_choice()`), whose answer raises
+    `_HullsNotWritten`."""
     me = obj.data
     co = _mesh_co(me)
     m = [list(r) for r in hull_matrix(obj)]
@@ -8435,12 +8440,21 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choi
                             "%s is written without loose part%s %s, and the rest as the "
                             "scene has it" % (obj.name, "" if len(no_piece) == 1 else "s",
                                               nums)))
-        if ask("hull_part_makes_no_convex_piece" + site_end, obj.name,
+        if ask("hull_part_makes_no_convex_piece" + _no_file_phy_site_end(phy_choice), obj.name,
                "%s: %s. Nothing was written"
                % (obj.name, "; ".join("loose part %d makes no convex piece (%s)" % (n, e)
                                       for n, e in no_piece)),
                choices + [phy_choice]) != "leave":
             raise _HullsNotWritten(obj.name)
+    return ledges, dents
+
+
+def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choice=None,
+                 move=None, pieces=()):
+    """(`obj`'s `hull_ledges` and the ledges `pieces` as one surface, the dents). Ledges that
+    make no surface raise `SceneRefused` when `phy_choice` is None, else the export asks."""
+    ledges, dents = hull_ledges(obj, scale, with_dents_filled, phy_choice, move)
+    ledges = ledges + list(pieces)
     if (dents and not with_dents_filled) or not ledges:
         return None, dents
     try:
@@ -8449,7 +8463,8 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choi
         text = "%s: %s. Nothing was written" % (obj.name, e)
         if phy_choice is None:
             raise SceneRefused(text) from None
-    ask("hull_makes_no_surface" + site_end, obj.name, text, [phy_choice])
+    ask("hull_makes_no_surface" + _no_file_phy_site_end(phy_choice), obj.name, text,
+        [phy_choice])
     raise _HullsNotWritten(obj.name)
 
 
@@ -8535,14 +8550,25 @@ def _ask_about_hull(site, obj, text, choices=()):
     return got
 
 
-def stamp_left_out_hulls(arm_obj):
-    """`vtmb_phy_left_out` on each hull this export in place left out by an answer, so the
-    next one does not ask again, and off every other."""
+def _ask_hull_bone_missing(obj):
+    _ask_about_hull(
+        "hull_bone_not_in_armature", obj,
+        "%s is a collision hull on bone %r, which the armature has not got, and a solid is "
+        "named for its bone: parent it to one (Ctrl+P > Bone). Nothing was written"
+        % (obj.name, obj.parent_bone))
+
+
+def stamp_answered_hulls(arm_obj):
+    """`vtmb_phy_left_out` on each hull this export in place left out by an answer and
+    `vtmb_phy_piece` on each it wrote as a piece of the body, so the next one does not ask
+    again, and off every other."""
     for o in hull_objects(arm_obj):
-        if o.name in _hulls_left_out:
-            o["vtmb_phy_left_out"] = True
-        else:
-            o.pop("vtmb_phy_left_out", None)
+        for key, names in (("vtmb_phy_left_out", _hulls_left_out),
+                           ("vtmb_phy_piece", _hull_pieces)):
+            if o.name in names:
+                o[key] = True
+            else:
+                o.pop(key, None)
 
 
 def _box_error(a, b):
@@ -8551,9 +8577,11 @@ def _box_error(a, b):
 
 def first_frame_moves(source, solid=None):
     """{bone: the 3x4 that takes model space at rest to where the donor's first sequence has
-    the bone in its first frame}, HL inches, {} with no sequence. With `solid`, a prop's one
+    the bone in its first frame}, HL inches, {} with no file or sequence. With `solid`, a prop's one
     Surface, {} too where the mesh at rest fits its box within 5% and closer than the posed
     mesh does."""
+    if not source or not os.path.isfile(source):
+        return {}
     was = mdl_mod.Mdl(source)
     k = was.seqs[0].blends[0][0] if was.seqs else -1
     if not 0 <= k < len(was.anims):
@@ -8599,6 +8627,18 @@ def first_frame_pose(source, d, m):
     return out
 
 
+def _piece_ledges(pieces, scale, pose, phy_choice):
+    """(the ledges, [(object name, part, vertices inside its hull)]) of `pieces`, [(hull
+    object, its file bone or None)], in a prop's solid's space, `pose` being
+    `first_frame_pose`'s."""
+    out, dents = [], []
+    for o, fb in pieces:
+        got, bad = hull_ledges(o, scale, True, phy_choice, pose.get(fb))
+        out += got
+        dents += [(o.name, n, c) for n, c in bad]
+    return out, dents
+
+
 def _float_changed(value, text):
     try:
         return phy_mod._f32(float(value)) != phy_mod._f32(float(text))
@@ -8613,12 +8653,13 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     gone and `moves` (`phy_moves`) has no other for it.
 
     `names` is {armature bone name: file bone name} over the bones being written. A hull
-    on a bone the armature lost is left to `drop_solids`. A part that makes no convex piece
-    asks to leave it out or keep the donor's `.phy`. Objects claiming one solid ask which to
-    write, or to add those on other bones as solids of their own. A new hull on no bone or
-    on a bone that has a solid asks, and leaving it out writes the rest, as does a new hull
-    on a prop that has its one solid. A dent asks, and {} is the user keeping the donor's
-    `.phy`.
+    on a bone the armature lost is left to `drop_solids`, or asks where it is no solid of the
+    file yet. A part that makes no convex piece asks to leave it out or keep the donor's
+    `.phy`. Objects claiming one solid ask which to write, or to add those on other bones as
+    solids of their own. A new hull on no bone or on a bone that has a solid asks, and leaving
+    it out writes the rest. A new hull on a prop that has its one solid asks whether to write
+    it as another piece of that solid or leave it out. A dent asks, and {} is the user keeping
+    the donor's `.phy`.
 
     A new hull where the solid's own hull was deleted takes that solid over: its values and
     limits stay the file's where the hull sets none, and nine zero limits, what Hull from
@@ -8653,8 +8694,8 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
         if o.parent_type == "BONE" and fb is None:
             if k is not None:
                 gone_bone.add(k)
-            if o.get("vtmb_phy_left_out"):
-                _leave_out([o])
+            else:
+                _ask_hull_bone_missing(o)
             continue
         if k is None:
             new.append((o, fb))
@@ -8714,16 +8755,22 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
            "deleted": [], "limits": {}, "rebuilt": [], "edited": []}
+    pieces = []
     if prop and 0 in claims:
         # vampire.dll's PhysModelCreate (0x1002e3a0) takes `solids[0]` whatever the count.
         body = claims[0][0][0].name
-        for o, _fb in new:
-            _ask_about_hull(
-                "second_hull_on_prop", o,
-                "%s would be a second solid, and the game makes a prop's body from its .phy's "
-                "first solid alone, which is %s. To add it to that body, select it, then %s, "
-                "and press Ctrl+J: each loose part of the hull is a piece of the body. Nothing "
-                "was written" % (o.name, body, body))
+        for o, fb in new:
+            if o.get("vtmb_phy_piece") or _ask_about_hull(
+                    "second_hull_on_prop", o,
+                    "%s would be a second solid, and the game makes a prop's body from its "
+                    ".phy's first solid alone, which is %s. Nothing was written"
+                    % (o.name, body),
+                    [("piece", "Write it as another piece of the body's solid",
+                      "The .phy's one solid holds %s and, as another convex piece, %s, with the "
+                      "mass and values %s has, and the rest as the scene has it"
+                      % (body, o.name, body))]) == "piece":
+                pieces.append((o, fb))
+                _hull_pieces.add(o.name)
         new = []
     if prop and new and 0 not in claims:
         new = _without_left_out(new, lambda x: x[0])
@@ -8804,13 +8851,15 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             if jv:
                 out["joints"][k] = jv
                 out["edited"] += [(label, key, joints[k][key], t) for key, t in jv.items()]
-        if moved or not hull_unchanged(o, s, scale):
+        if moved or pieces or not hull_unchanged(o, s, scale):
+            pose = first_frame_pose(source, d, m) if prop else {}
             # The donor's tag; `rewrite_phy` tags every solid of a file with more than one.
             try:
+                more, bad = _piece_ledges(pieces, scale, pose, _keep_phy_choice())
+                dents += [(name, label, n, c) for name, n, c in bad]
                 surf, bad = hull_surface(o, scale, s.dummy[8:], with_dents_filled=True,
                                          phy_choice=_keep_phy_choice(),
-                                         move=first_frame_pose(source, d, m)[fb]
-                                         if moved else None)
+                                         move=pose[fb] if moved else None, pieces=more)
             except _HullsNotWritten:
                 return {}
             dents += [(o.name, label, n, c) for n, c in bad]
@@ -9118,6 +9167,13 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
                 else rootname)
 
     at = {r.name: k for k, r in enumerate(d.bones)}
+    pieces = [o for o in objs if o.get("vtmb_phy_piece")]
+    body = [o for o in objs if o not in pieces]
+    if pieces and len(body) == 1 and body[0].parent_type != "BONE":
+        _hull_pieces.update(o.name for o in pieces)
+        objs = body
+    else:
+        pieces = []
     whole = [o for o in objs if o.parent_type != "BONE"]
     if len(whole) > 1 and len(whole) == len(objs):
         names = [o.name for o in whole]
@@ -9160,12 +9216,16 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
     if whole:
         o = whole[0]
         try:
+            more, dents = _piece_ledges(
+                [(p, p.parent_bone if p.parent_type == "BONE" else None) for p in pieces], scale,
+                first_frame_pose(source or arm_obj.get("vtmb_source"), d,
+                                 build_mod._skeleton(d)) if pieces else {}, _no_phy_choice())
             surf, bad = hull_surface(o, scale, with_dents_filled=True,
-                                     phy_choice=_no_phy_choice())
+                                     phy_choice=_no_phy_choice(), pieces=more)
         except _HullsNotWritten:
             return None
-        if bad and ask("hull_part_concave_without_file_phy", None,
-                       _dents_text([(o.name, n, c) for n, c in bad]),
+        dents += [(o.name, n, c) for n, c in bad]
+        if dents and ask("hull_part_concave_without_file_phy", None, _dents_text(dents),
                        [_convex_hull_choice(), _no_phy_choice()]) == "no_phy":
             return None
         vol = phy_mod.surface_volume(surf)
@@ -9192,11 +9252,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
     for o in objs:
         k = at.get(o.parent_bone)
         if k is None:
-            _ask_about_hull(
-                "hull_bone_not_in_armature", o,
-                "%s is a collision hull on bone %r, which the armature has not got, and a "
-                "solid is named for its bone: parent it to one (Ctrl+P > Bone). Nothing was "
-                "written" % (o.name, o.parent_bone))
+            _ask_hull_bone_missing(o)
             continue
         on_bone.setdefault(k, []).append(o)
     owner, dents = {}, []
@@ -10508,7 +10564,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if built is not None:
                 arm_obj["vtmb_phy_solids"] = 1
         if hulls or built is not None:
-            stamp_left_out_hulls(arm_obj)
+            stamp_answered_hulls(arm_obj)
         follow_deleted_bones(m, arm_obj, scale)
         follow_written_bones(d, arm_obj)
         for name, model in eye_models.items():
@@ -10565,6 +10621,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                             for x in cloth_added], "cloth_not_added": cloth_not_added,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],
+            "hull_pieces": sorted(_hull_pieces) if hulls or built is not None else [],
             "phy": phy_left_out(arm_obj, source, dest, content) if hulls_alone and built is None
             else phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,
                               content)}
@@ -10573,6 +10630,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 @functools.wraps(_export_actions)
 def export_actions(*args, **kwargs):
     _hulls_left_out.clear()
+    _hull_pieces.clear()
     try:
         return _export_actions(*args, **kwargs)
     finally:
