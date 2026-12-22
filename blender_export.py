@@ -5767,8 +5767,9 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
     entry marked `new` is one the scene authored, which `add_sequence` appends. All three
     are positive marks rather than absences, the spring-chain rule: a stash shorter than
     the file with nothing tombstoned leaves the trailing records alone. A stash with no
-    `src` is one an import before it made, which `old_imports` refuses, so a `src` past
-    the file's list is what matches by position.
+    `src` is one an import before it made, which `old_imports` refuses. An entry whose `src`
+    names no record the file still has, or one an earlier entry names, asks to keep the
+    file's order.
 
     Returns (what moved, those cells, what the list edits did).
     """
@@ -5838,16 +5839,32 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
         n += 1
 
     live = {id(r): k for k, r in enumerate(d.seqs)}
-    want, keyed = [], bool(head)
-    for x in head:
+    want, unresolved, repeated = [], [], []
+    for k, x in enumerate(head):
         src = x.get("src")
         at = (live.get(id(byord[int(src)]))
               if src is not None and 0 <= int(src) < len(byord) else None)
+        label = repr(str(x["label"])) if x.get("label") else "entry %d" % k
         if at is None:
-            keyed = False
-            break
+            unresolved.append(label)
+        elif at in want:
+            repeated.append(label)
         want.append(at)
-    if keyed and len(set(want)) == len(want):
+    if unresolved or repeated:
+        why = []
+        if unresolved:
+            why.append("%s name%s no sequence the file still has"
+                       % (", ".join(unresolved), "" if len(unresolved) > 1 else "s"))
+        if repeated:
+            why.append("%s name%s a sequence an earlier entry names"
+                       % (", ".join(repeated), "" if len(repeated) > 1 else "s"))
+        ask("sequence_order_unresolved", None,
+            "the armature's sequence order cannot be matched to the file: %s"
+            % " and ".join(why),
+            [("keep", "Keep the file's sequence order",
+              "The sequences are written in the file's order, and the scene's other "
+              "sequence edits as the scene has them")])
+    elif head:
         order = want + [k for k in range(len(d.seqs)) if k not in set(want)]
         if order != list(range(len(d.seqs))):
             moves["reordered"] = build_mod.reorder_sequences(d, order)
