@@ -1024,10 +1024,13 @@ def drop_missing_bones(d, m, arm_obj):
     for k in reversed(gone):
         stop = build_mod.bone_removal_stop(d, k)
         if stop is not None:
-            ask(stop[0], m.bones[k].name, stop[1],
+            ask(stop[0], m.bones[k].name,
+                "bone %r was deleted in the scene, but %s. Nothing was written"
+                % (m.bones[k].name, stop[1]),
                 [("keep", "Keep the bone in the file",
-                  "The file still holds bone %r with its records as the donor had them, and "
-                  "the rest is written as the scene has it" % m.bones[k].name)])
+                  "The file still holds bone %r with its records as the donor had them, so "
+                  "its deletion is not written, and the rest is written as the scene has it"
+                  % m.bones[k].name)])
             kept.append(m.bones[k].name)
             continue
         name, kids, slots, rigid, rebound = build_mod.remove_bone(d, k)

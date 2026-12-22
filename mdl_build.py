@@ -1993,7 +1993,8 @@ def bone_removal_stop(d, i):
         for j in range(len(links) // 28):
             if struct.unpack_from("<i", links, j * 28)[0] == i:
                 return ("deleted_bone_in_ik_chain",
-                        "IK chain %r link %d is bone %r" % (r.name, j, name))
+                        "IK chain %r has bone %r as its link %d, and a chain is not written "
+                        "with a link missing" % (r.name, name, j))
     for k, r in enumerate(d.springbones):
         # +0x00 is -1-bone when the sign is set (client.dll:0x100ac115); +0x04's -1 is the
         # walk-to-the-leaf sentinel, not an encoded index, so it is compared raw.
