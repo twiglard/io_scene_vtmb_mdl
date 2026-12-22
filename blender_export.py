@@ -3108,22 +3108,29 @@ def scratch_skin_rows(d, arm_obj, mesh_objs):
 
 
 def skin_family(m, arm_obj):
-    """Which row of the skin table the scene's material slots are showing.
+    """Which row of the skin table the scene's material slots are showing, or None where the
+    user kept the file's material names and skin table.
 
-    Out of range is refused, not clamped: the engine clamps to row 0 silently, and a
+    Out of range is asked about, not clamped: the engine clamps to row 0 silently, and a
     rename read back through the wrong row renames every mstudiotexture_t in the file.
     """
     fam = int(arm_obj.get("vtmb_skin_family") or 0)
     if skin_edited(arm_obj):
         n = len(skin_table(arm_obj)[0])
-        if not 0 <= fam < n:
-            raise SceneRefused("the armature's skin family is %d, but its skin table holds %d"
-                               % (fam, n))
+        text = "the armature's skin family is %d, but its skin table holds %d" % (fam, n)
+    elif m.skins:
+        n = len(m.skins)
+        text = ("the armature's skin family is %d, but %s carries %d"
+                % (fam, os.path.basename(m.path), n))
+    else:
         return fam
-    if m.skins and not 0 <= fam < len(m.skins):
-        raise SceneRefused("the armature's skin family is %d, but %s carries %d"
-                           % (fam, os.path.basename(m.path), len(m.skins)))
-    return fam
+    if 0 <= fam < n:
+        return fam
+    ask("skin_family_outside_skin_table", None, text,
+        [("keep", "Keep the file's material names and skin table",
+          "No material slot renames a texture record and the file's skin families are "
+          "written as it has them, and the rest is written as the scene has it")])
+    return None
 
 
 def slot_faces(me):
@@ -6303,10 +6310,15 @@ def unmeshed_models(m, source):
             if mo.numvertices and (bi, mi) not in found]
 
 
-def unmeshed_text(source):
+def unmeshed_text(source, missing=False):
+    if missing:
+        return ("%s: no .dx80.vtx of it was found beside it, on a content root or in a pack, "
+                "and the scene holds no mesh of any of its models, so a new .vtx would draw "
+                "nothing. Export without a .vtx, or put the model's own .vtx beside it and "
+                "import it again" % os.path.basename(source))
     return ("%s: the .vtx beside it is another model's, and the scene holds no mesh of any "
-            "of its models, so a new .vtx would draw nothing, and nothing was written. Export "
-            "the animations only, or put the model's own .vtx beside it and import it again"
+            "of its models, so a new .vtx would draw nothing. Export the animations only, or "
+            "put the model's own .vtx beside it and import it again"
             % os.path.basename(source))
 
 
@@ -7573,15 +7585,23 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             ([REWRITE_VTX_CHOICE] if meshed_models(m, source) else []) + [NO_VTX_CHOICE])
     rewrite = ((bool(foreign) and mismatched_vtx == "rewrite")
                or (missing and missing_vtx == "rewrite"))
+    if rewrite and not meshed_models(m, source):
+        if missing:
+            missing_vtx = ask("new_vtx_without_scene_mesh", None,
+                              unmeshed_text(source, missing=True), [NO_VTX_CHOICE])
+        else:
+            mismatched_vtx = ask("new_vtx_without_scene_mesh", None, unmeshed_text(source),
+                                 [ANIMATIONS_ONLY_CHOICE])
+        rewrite = False
     anim_only = bool(foreign) and mismatched_vtx == "animations_only"
     if anim_only:
         mesh_fields, write_flexes, write_cloth = (), False, False
         model_name, hull, cdtexture = "", None, None
-    if rewrite and not meshed_models(m, source):
-        raise SceneRefused(unmeshed_text(source))
     if dx7 and mismatched_dx7 == "remake" and missing:
-        raise SceneRefused("%s: no .dx80.vtx beside it to remake the .dx7_2bone.vtx from, "
-                           "and nothing was written" % os.path.basename(source))
+        mismatched_dx7 = ask(
+            "dx7_remake_without_dx80", None,
+            "%s: no .dx80.vtx was found beside it to remake the .dx7_2bone.vtx from"
+            % os.path.basename(source), [KEEP_DX7_CHOICE])
     if verify:
         bad = verify_writer(bytes(m.d))
         if bad:
@@ -7591,16 +7611,26 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if old:
         raise build_mod.Refused(_old_import_text(old))
     stale = stale_stamps(m, source)
+    stale_emptied = set()
     if stale and not rewrite:
         ask("stale_stamps", None, _stale_stamps_text(stale, source),
             [("keep", "Keep the file's mesh",
               "The model of each object named is written as the file has it, and the rest "
               "as the scene has it")])
+    elif stale:
+        ask("stale_stamps_with_new_vtx", None,
+            _stale_stamps_text(stale, source) + ". A new .vtx is being written, which can hold "
+            "no triangle of the file's mesh for these objects' models",
+            [("empty", "Write each named object's model with no vertex",
+              "The model of each object named is written with no mesh, vertex, shape key or "
+              "eyeball, so the game draws nothing of it, and the rest is written as the scene "
+              "has it")])
+    if stale:
         names = {n for n, _why in stale}
         _ignored_stale_objects.update(o.as_pointer() for o in mesh_objects(m, source).values()
                                       if o.name in names)
-    elif stale:
-        raise build_mod.Refused(_stale_stamps_text(stale, source))
+    if stale and rewrite:
+        stale_emptied = ignored_stale_models(m, source)
     stray = stray_accessories(arm_obj)
     kept_stray_empties = []
     keepable = {k for k, _n in stray} <= {"attachment", "hitbox", "hitbox set"}
@@ -7829,6 +7859,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # The table before the renames, so a slot showing a record a cell added reads through
     # the row that names it, and before new_materials, whose records append a column to
     # every row this replaces.
+    family = None
     if anim_only:
         face = {"eye_gone": (), "materials": []}
         eye_names = []
@@ -7840,21 +7871,23 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     else:
         if len(skin_table(arm_obj)[0]) > 1:
             sync_skin_table(arm_obj, armature_meshes(context.scene, arm_obj), bpy.data.materials)
-        resolved_skin = resolve_skin_table(d, arm_obj) if skin_edited(arm_obj) else None
+        family = skin_family(m, arm_obj)
+        resolved_skin = (resolve_skin_table(d, arm_obj)
+                         if skin_edited(arm_obj) and family is not None else None)
         if resolved_skin is not None:
             d.skin, added = resolved_skin
             scene["skin_families"] = len(d.skin)
             scene["added_materials"] += added
             named, scene["slots_moved"], scene["slots_gone"] = read_materials(
-                m, source, skin_family(m, arm_obj), rows=d.skin)
+                m, source, family, rows=d.skin)
             named.update(skin_renames(d, arm_obj, set(named)))
-        elif skin_edited(arm_obj):
+        elif skin_edited(arm_obj) or family is None:
             # The slots show a row of the armature's table. Read through the file's table,
             # their names would rename other records.
             named, scene["slots_moved"], scene["slots_gone"] = {}, 0, []
         else:
             named, scene["slots_moved"], scene["slots_gone"] = read_materials(
-                m, source, skin_family(m, arm_obj))
+                m, source, family)
             named.update(skin_renames(d, arm_obj, set(named)))
         for ref, name in sorted(named.items()):
             if 0 <= ref < len(d.textures) and d.textures[ref].name != name:
@@ -8094,8 +8127,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["cloth_rebuilt"].append((obj.name, ce))
 
     # After the donor's own models, so every stamped `vtmb_index` keeps its model.
+    # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.
+    if family is None:
+        family = int(arm_obj.get("vtmb_skin_family") or 0)
     appended, add_faces, mesh["not_appended"] = append_models(
-        d, new_objs, bone_index, skin_family(m, arm_obj), scene["added_materials"], scale)
+        d, new_objs, bone_index, family, scene["added_materials"], scale)
     revised.update(add_faces)
     eyes = apply_appended_eyes(d, m, arm_obj, scale, appended, eye_models)
     if eyes["used"]:
@@ -8118,7 +8154,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["stray_groups"].append((x["name"], odd))
 
     # Before the flexes, since add_flex stops first on a mesh past 32767 vertices.
-    emptied = models_past_vertex_limit(d)
+    emptied = models_past_vertex_limit(d) | stale_emptied
     emptied_names = set()
     for bi, mi in emptied:
         mr = d.bodyparts[bi].kids[mi]
