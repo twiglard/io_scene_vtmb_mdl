@@ -397,26 +397,26 @@ def _event_markers(m, made):
     """One pose marker per mstudioevent_t, on the action of its sequence's first blend.
 
     A marker is the only per-frame datum an Action already carries and it survives the
-    NLA, so it is what makes an event visible on the timeline. It is not the record --
-    a marker holds a name and a frame and nothing else, and Blender's own retiming
-    renumbers it -- so `vtmb_sequences` stays the truth and the export reads that.
+    NLA, so it is what makes an event visible on the timeline. It holds a name and a frame
+    and nothing else, so `vtmb_sequences` has the event, which `blender_panel._sync_events`
+    keeps on the marker's frame.
     """
-    by_index = {}
+    from . import blender_panel
+    by_index, events = {}, {}
     for act in made:
         if act.get("vtmb_source") == m.path:
             by_index.setdefault(act.get("vtmb_anim_index"), act)
-    stamped = 0
     for s in m.seqs:
         if not s.events or not s.blends or not s.blends[0]:
             continue
         act = by_index.get(s.blends[0][0])
         if act is None:
             continue
-        for e in s.events:
-            mk = act.pose_markers.new("event %d" % e.event)
-            mk.frame = export_mod.event_frame(act, e.cycle)
-            stamped += 1
-    return stamped
+        events.setdefault(act, []).extend({"event": e.event, "cycle": e.cycle}
+                                          for e in s.events)
+    for act, evs in events.items():
+        blender_panel._sync_markers(act, evs)
+    return sum(map(len, events.values()))
 
 
 def missing_paths(content, includes=(), cdtextures=(), material_names=()):

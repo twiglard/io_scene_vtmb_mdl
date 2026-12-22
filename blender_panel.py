@@ -3354,6 +3354,45 @@ def _action_armature(context, act):
     return None
 
 
+def _event_sequences(arm_obj, act):
+    """[(stash index, sequence)] whose first blend is this action, so whose events it shows.
+
+    An action Blender had to call "run_0.001", another character having "run_0", answers to
+    its animation's name on the armature of its own file.
+    """
+    stash = arm_obj.get("vtmb_sequences") if arm_obj is not None else None
+    own = (act.get("vtmb_source") and arm_obj is not None
+           and blender_export.same_file(arm_obj.get("vtmb_source"), act["vtmb_source"]))
+    name, was = act.name, str(act.get("vtmb_anim_name") or "")
+    if own and re.fullmatch(re.escape(was) + r"\.\d{3}", name):
+        other = bpy.data.actions.get(was)
+        if other is None or not blender_export.same_file(other.get("vtmb_source"),
+                                                         act["vtmb_source"]):
+            name = was
+    out, exact = [], []
+    for k, seq in enumerate(stash or ()):
+        blends = seq.get("blends") or []
+        if blends and blends[0] and blends[0][0] == name:
+            out.append((k, seq))
+            # Three shipped models have two animations of one name.
+            cells = seq.get("blend_index") or []
+            if own and cells and cells[0] and cells[0][0] == act.get("vtmb_anim_index"):
+                exact.append((k, seq))
+    return exact or out
+
+
+def _event_armature(context, act):
+    """The armature whose sequences hold this action's events: the active one where it plays
+    the action or is of its file, else one of its file, else any."""
+    arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and _event_sequences(o, act)]
+    own = [o for o in arms if blender_export.same_file(o.get("vtmb_source"),
+                                                       act.get("vtmb_source"))]
+    obj = context.object
+    if obj in arms and (not own or obj in own or act in blender_export.armature_actions(obj)):
+        return obj
+    return (own or arms or [None])[0]
+
+
 def _write_events(arm_obj, index, events):
     """Replace one sequence's event list in the stash.
 
@@ -3365,17 +3404,101 @@ def _write_events(arm_obj, index, events):
     arm_obj["vtmb_sequences"] = stash
 
 
-def _sync_markers(act, events):
-    """Redraw the action's event markers from the stash, which is the record.
+# On an action: its first and last frame, then the frame of each event marker, as last written.
+EVENT_FRAMES = "vtmb_event_frames"
 
-    Markers Blender's retiming moved are discarded rather than read back: a marker holds
-    a name and a frame and cannot say which record it came from.
-    """
-    for mk in [m for m in act.pose_markers if m.name.startswith("event ")]:
-        act.pose_markers.remove(mk)
-    for e in events:
-        mk = act.pose_markers.new("event %d" % int(e.get("event") or 0))
-        mk.frame = blender_export.event_frame(act, float(e.get("cycle") or 0.0))
+
+def _markers(act):
+    return [mk for mk in act.pose_markers if mk.name.startswith("event ")]
+
+
+def _marker_names(events):
+    return ["event %d" % int(e.get("event") or 0) for e in events]
+
+
+def _event_cycles(act, events):
+    """Each event's cycle. A marker the user moved moves its event. Every other event keeps
+    its share of the action's length when the keys are retimed."""
+    cycles = [float(e.get("cycle") or 0.0) for e in events]
+    marks, stamp = _markers(act), list(act.get(EVENT_FRAMES) or ())
+    if len(stamp) != len(marks) + 2 or [mk.name for mk in marks] != _marker_names(events):
+        return cycles
+    first, last = blender_export.action_frames(act)
+    # Blender's Sync Markers retimes the markers too, up to a frame of rounding away.
+    slack = 1 if stamp[:2] != [first, last] else 0
+    for k, mk in enumerate(marks):
+        if (mk.frame != stamp[2 + k]
+                and abs(mk.frame - blender_export.event_frame(act, cycles[k])) > slack):
+            cycles[k] = min(1.0, max(0.0, (mk.frame - first) / float(max(1, last - first))))
+    return cycles
+
+
+def _sync_markers(act, events):
+    """Put a marker on the frame of each event, in the order of `events`."""
+    if act.library is not None:
+        return
+    names = _marker_names(events)
+    frames = [blender_export.event_frame(act, float(e.get("cycle") or 0.0)) for e in events]
+    marks = _markers(act)
+    if [mk.name for mk in marks] != names:
+        for mk in marks:
+            act.pose_markers.remove(mk)
+        marks = [act.pose_markers.new(name) for name in names]
+    for mk, frame in zip(marks, frames):
+        if mk.frame != frame:
+            mk.frame = frame
+    stamp = list(blender_export.action_frames(act)) + frames if events else []
+    if list(act.get(EVENT_FRAMES) or ()) != stamp:
+        if stamp:
+            act[EVENT_FRAMES] = stamp
+        else:
+            del act[EVENT_FRAMES]
+
+
+def _sync_events(arm_obj, act):
+    """Move the events whose marker the user moved, then every marker to its event's frame."""
+    events = [e for _k, seq in _event_sequences(arm_obj, act) for e in seq.get("events") or ()]
+    if not events and not _markers(act):
+        return
+    for e, cycle in zip(events, _event_cycles(act, events)):
+        if float(e.get("cycle") or 0.0) != cycle:
+            e["cycle"] = cycle
+    _sync_markers(act, events)
+
+
+def sync_armature_events(arm_obj):
+    """`_sync_events` over every action whose events `arm_obj` holds, for an export."""
+    for act in bpy.data.actions:
+        if _event_sequences(arm_obj, act) and _event_armature(bpy.context, act) == arm_obj:
+            _sync_events(arm_obj, act)
+
+
+@bpy.app.handlers.persistent
+def sync_edited_events(_scene, depsgraph):
+    """Move the event markers of an action whose keys were edited."""
+    if not depsgraph.id_type_updated("ACTION"):
+        return
+    # A transform moves the markers itself as it ends where Sync Markers is on.
+    if any(op.bl_idname.startswith("TRANSFORM_OT_")
+           for win in bpy.context.window_manager.windows for op in win.modal_operators):
+        return
+    for u in depsgraph.updates:
+        if not isinstance(u.id, bpy.types.Action):
+            continue
+        act = u.id.original
+        marks = _markers(act)
+        if not marks or list(act.get(EVENT_FRAMES) or ()) == (
+                list(blender_export.action_frames(act)) + [mk.frame for mk in marks]):
+            continue
+        arm_obj = _event_armature(bpy.context, act)
+        if arm_obj is not None:
+            _sync_events(arm_obj, act)
+
+
+def _remove_event_handler():
+    handlers = bpy.app.handlers.depsgraph_update_post
+    for h in [h for h in handlers if getattr(h, "__name__", "") == "sync_edited_events"]:
+        handlers.remove(h)
 
 
 class VTMB_OT_add_event(bpy.types.Operator):
@@ -3402,7 +3525,7 @@ class VTMB_OT_add_event(bpy.types.Operator):
 
     def execute(self, context):
         act = panel_action(context)
-        arm_obj = _action_armature(context, act) if act else None
+        arm_obj = _event_armature(context, act) if act else None
         if act is None or arm_obj is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
@@ -3410,7 +3533,8 @@ class VTMB_OT_add_event(bpy.types.Operator):
             self.report({"ERROR"}, "options is over 63 bytes and the field holds 63 "
                                    "plus a terminator")
             return {"CANCELLED"}
-        k, seq = _action_seq(arm_obj, act)
+        _sync_events(arm_obj, act)
+        k, seq = _event_sequences(arm_obj, act)[0]
         first, last = blender_export.action_frames(act)
         cycle = min(1.0, max(0.0, (context.scene.frame_current - first)
                              / float(max(1, last - first))))
@@ -3418,7 +3542,7 @@ class VTMB_OT_add_event(bpy.types.Operator):
         events.append({"cycle": cycle, "event": self.event_id, "type": 0,
                        "options": self.options})
         _write_events(arm_obj, k, events)
-        _sync_markers(act, events)
+        _sync_events(arm_obj, act)
         self.report({"INFO"}, "event %d at cycle %.4f, %d on this sequence"
                               % (self.event_id, cycle, len(events)))
         return {"FINISHED"}
@@ -3439,18 +3563,21 @@ class VTMB_OT_remove_event(bpy.types.Operator):
 
     def execute(self, context):
         act = panel_action(context)
-        arm_obj = _action_armature(context, act) if act else None
+        arm_obj = _event_armature(context, act) if act else None
         if act is None or arm_obj is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
-        k, seq = _action_seq(arm_obj, act)
-        events = [dict(x) for x in seq.get("events") or ()]
-        if not 0 <= self.index < len(events):
+        _sync_events(arm_obj, act)
+        rows = [(k, i) for k, seq in _event_sequences(arm_obj, act)
+                for i in range(len(seq.get("events") or ()))]
+        if not 0 <= self.index < len(rows):
             self.report({"ERROR"}, "no event %d on this sequence" % self.index)
             return {"CANCELLED"}
-        gone = events.pop(self.index)
+        k, i = rows[self.index]
+        events = [dict(x) for x in arm_obj["vtmb_sequences"][k]["events"]]
+        gone = events.pop(i)
         _write_events(arm_obj, k, events)
-        _sync_markers(act, events)
+        _sync_events(arm_obj, act)
         self.report({"INFO"}, "dropped event %d, %d left"
                               % (int(gone.get("event") or 0), len(events)))
         return {"FINISHED"}
@@ -3459,15 +3586,16 @@ class VTMB_OT_remove_event(bpy.types.Operator):
 def draw_action_events(lay, context, act):
     """The sequence's mstudioevent_t array, one row each.
 
-    Drawn from `vtmb_sequences` and never from the markers: a marker carries a name and a
-    frame, so the stash is the only thing that can say what an event's options string was.
+    Drawn from `vtmb_sequences`: a marker carries a name and a frame, so the stash is the
+    only thing that can say what an event's options string was. The frame is the marker's.
     """
-    arm_obj = _action_armature(context, act)
+    arm_obj = _event_armature(context, act)
     if arm_obj is None:
         lay.label(text="no imported sequence names this action", icon="INFO")
         return
-    _k, seq = _action_seq(arm_obj, act)
-    events = list(seq.get("events") or ())
+    seqs = [seq for _k, seq in _event_sequences(arm_obj, act)]
+    events = [e for seq in seqs for e in seq.get("events") or ()]
+    labels = [str(seq.get("label") or "") for seq in seqs for _e in seq.get("events") or ()]
     first, last = blender_export.action_frames(act)
     was, now = act.get("vtmb_numframes"), last - first + 1
     if not events:
@@ -3476,15 +3604,16 @@ def draw_action_events(lay, context, act):
         lay.label(text="%d frames at import, %d now: each event keeps its share of the length"
                        % (int(was), now), icon="INFO")
     box = lay.box() if events else None
-    for i, e in enumerate(events):
+    for i, (e, cycle) in enumerate(zip(events, _event_cycles(act, events))):
         eid = int(e.get("event") or 0)
-        cycle = float(e.get("cycle") or 0.0)
         row = box.row(align=True)
         named = EVENT_HANDLERS.get(eid)
         row.label(text="%d%s" % (eid, "  " + named if named else ""))
         row.label(text="frame %d" % blender_export.event_frame(act, cycle))
         opt = str(e.get("options") or "")
         row.label(text=opt if opt else "-")
+        if len(set(labels)) > 1:
+            row.label(text=labels[i])
         row.operator("vtmb.remove_event", text="", icon="X").index = i
     lay.operator("vtmb.add_event", icon="ADD")
 
@@ -4517,6 +4646,8 @@ HDR_PROPS = (
 
 
 def register_props():
+    _remove_event_handler()
+    bpy.app.handlers.depsgraph_update_post.append(sync_edited_events)
     for attr, key, name, desc in _PROPS:
         setattr(bpy.types.Object, attr, bpy.props.StringProperty(
             name=name, description=desc,
@@ -4652,6 +4783,7 @@ def register_props():
 
 
 def unregister_props():
+    _remove_event_handler()
     for attr, _key, _name, _desc in _PROPS:
         if hasattr(bpy.types.Object, attr):
             delattr(bpy.types.Object, attr)
