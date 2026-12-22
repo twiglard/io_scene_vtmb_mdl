@@ -8355,6 +8355,7 @@ def _apply_seq_action(rec, acts):
 _SEQ_SCALARS = (("flags", "<i", mdl_mod.SEQ_FLAGS),
                 ("statrequired", "<i", mdl_mod.SEQ_STATREQUIRED),
                 ("seqselectmask", "<i", mdl_mod.SEQ_SEQSELECTMASK),
+                ("fadeouttime", "<3f", mdl_mod.SEQ_FADEOUTTIME),
                 ("node", "<3i", mdl_mod.SEQ_ENTRYNODE),
                 ("phase", "<2f", mdl_mod.SEQ_ENTRYPHASE),
                 ("meleerange", "<2f", mdl_mod.SEQ_MELEERANGE),

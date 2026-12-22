@@ -388,6 +388,7 @@ def sequence_stash(m):
                              "activities": [[x or "" for x in row] for row in k.activities],
                              "raw": k.raw.hex()}
                             for k in s.knockbacks],
+             "fadeouttime": s.fadeouttime,
              "node": [s.entrynode, s.exitnode, s.nodeflags],
              "phase": [s.entryphase, s.exitphase],
              "dodge": s.dodge or "", "block": s.block or "",

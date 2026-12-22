@@ -225,6 +225,7 @@ POSEPARAM_STRIDE = 20
 SEQ_PARAMINDEX = 0x244
 SEQ_PARAMSTART = 0x24c
 SEQ_PARAMEND = 0x254
+SEQ_FADEOUTTIME = 0x264
 SEQ_ENTRYNODE = 0x270
 SEQ_ENTRYPHASE = 0x27c
 SEQ_NUMAUTOLAYERS = 0x294
@@ -503,7 +504,8 @@ class Seq:
                  "bbmin", "bbmax", "events", "paramindex", "paramstart", "paramend",
                  "autolayers", "hitvolumes", "knockbacks", "entrynode", "exitnode",
                  "nodeflags", "entryphase", "exitphase", "dodge", "block", "name2e8",
-                 "name2ec", "statrequired", "seqselectmask", "meleerange", "cyclewindow")
+                 "name2ec", "statrequired", "seqselectmask", "meleerange", "cyclewindow",
+                 "fadeouttime")
 
 
 class HitVolume:
@@ -778,6 +780,7 @@ class Mdl:
         s.paramindex = list(struct.unpack_from("<2i", d, off + SEQ_PARAMINDEX))
         s.paramstart = list(struct.unpack_from("<2f", d, off + SEQ_PARAMSTART))
         s.paramend = list(struct.unpack_from("<2f", d, off + SEQ_PARAMEND))
+        s.fadeouttime = list(struct.unpack_from("<3f", d, off + SEQ_FADEOUTTIME))
         s.entrynode, s.exitnode, s.nodeflags = struct.unpack_from("<3i", d, off + SEQ_ENTRYNODE)
         s.entryphase, s.exitphase = struct.unpack_from("<2f", d, off + SEQ_ENTRYPHASE)
         s.statrequired = struct.unpack_from("<i", d, off + SEQ_STATREQUIRED)[0]

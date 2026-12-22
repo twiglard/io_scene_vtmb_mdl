@@ -4379,6 +4379,22 @@ def _fallback_line(act):
     return mode
 
 
+def _blend_out_get(action):
+    arm_obj = _action_armature(bpy.context, action)
+    seq = _action_seq(arm_obj, action)[1] if arm_obj is not None else {}
+    return [float(x) for x in seq.get("fadeouttime") or build_mod.FADEOUTTIME]
+
+
+def _blend_out_set(action, value):
+    arm_obj = _action_armature(bpy.context, action)
+    if arm_obj is None:
+        return
+    for o in _sharing_armatures(action, arm_obj):
+        stash = [dict(x) for x in o["vtmb_sequences"]]
+        stash[_action_seq(o, action)[0]]["fadeouttime"] = [max(0.0, x) for x in value]
+        _write_stash(o, stash)
+
+
 def _write_stash(arm_obj, stash):
     """Replace the whole sequence stash. An ID-property list is not mutable in place."""
     arm_obj["vtmb_sequences"] = [dict(x) for x in stash]
@@ -4750,6 +4766,16 @@ def draw_action_sequence(lay, context, act):
                           "it" if len(also) == 1 else "them"),
                   icon="ERROR")
 
+    col = lay.column(align=True)
+    col.label(text="blend-out seconds, by when the next sequence starts")
+    if seq.get("fadeouttime") or seq.get("new"):
+        row = col.row(align=True)
+        for i, text in enumerate(("Start", "Middle", "End")):
+            row.prop(act, "vtmb_blend_out", index=i, text=text)
+    else:
+        col.label(text="    → the file's, %g with no donor. Import again to edit them"
+                       % build_mod.FADEOUTTIME[0])
+
     cells = [[str(v) for v in col] for col in seq.get("blends") or ()]
     gy = max((len(c) for c in cells), default=0)
     box = lay.box()
@@ -4960,6 +4986,16 @@ def register_props():
         name="Frame rate", get=_frame_rate_get, set=_frame_rate_set, min=0.01, soft_max=60.0,
         description="Frames per second the game plays this animation at. An import sets it "
                     "from the file, and the scene's frame rate does not change it")
+    bpy.types.Action.vtmb_blend_out = bpy.props.FloatVectorProperty(
+        name="Blend out", size=3, get=_blend_out_get, set=_blend_out_set,
+        min=0.0, soft_max=2.0, precision=3,
+        description="Seconds the game takes to blend from this sequence into the next one, "
+                    "by how far into this one the next one starts: at its start, its middle "
+                    "and its end, and in between by the two around it. On a looping sequence "
+                    "End counts at both ends. The next sequence's own Start is the "
+                    "least the blend takes, and Snap on it cuts with no blend. All three "
+                    "are equal on 14010 of 14012 shipped sequences, 0.2 on most; with Start "
+                    "and End apart the game's time jumps at the middle")
     bpy.types.Action.vtmb_loops = bpy.props.BoolProperty(
         name="Loops", get=_loops_get, set=_loops_set,
         description="Bit 0 of the sequence flags, which is what the engine reads to play "
@@ -5008,7 +5044,7 @@ def unregister_props():
         if hasattr(bpy.types.Object, attr):
             delattr(bpy.types.Object, attr)
     for attr in ("vtmb_root_motion_choice", "vtmb_loops", "vtmb_activity_text",
-                 "vtmb_seq_flags_other", "vtmb_frame_rate",
+                 "vtmb_seq_flags_other", "vtmb_frame_rate", "vtmb_blend_out",
                  *(a for a, _b, _n, _d in SEQ_FLAG_BITS)):
         if hasattr(bpy.types.Action, attr):
             delattr(bpy.types.Action, attr)

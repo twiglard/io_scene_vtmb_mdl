@@ -3817,6 +3817,10 @@ def stamp_sequence_boxes(d, force=False):
     return n
 
 
+# What 13594 of the 14012 shipped sequences hold.
+FADEOUTTIME = (0.2, 0.2, 0.2)
+
+
 def add_sequence(d, label, anim, activity=None, flags=0):
     raw = bytearray(764)
     struct.pack_into("<i", raw, 0x008, int(flags))
@@ -3826,7 +3830,7 @@ def add_sequence(d, label, anim, activity=None, flags=0):
     struct.pack_into("<h", raw, 0x038, anim)
     struct.pack_into("<2i", raw, 0x23c, 1, 1)
     struct.pack_into("<2i", raw, 0x244, -1, -1)
-    struct.pack_into("<3f", raw, 0x264, 0.2, 0.2, 0.2)
+    struct.pack_into("<3f", raw, 0x264, *FADEOUTTIME)
     struct.pack_into("<i", raw, 0x2b8, -1)
     struct.pack_into("<f", raw, 0x2cc, FLT_MIN)
     struct.pack_into("<f", raw, 0x2d0, FLT_MAX)
