@@ -421,7 +421,7 @@ def _event_markers(m, made):
         events.setdefault(act, []).extend({"event": e.event, "cycle": e.cycle}
                                           for e in s.events)
     for act, evs in events.items():
-        blender_panel._sync_markers(act, evs)
+        blender_panel._sync_markers(act, [evs])
     return sum(map(len, events.values()))
 
 

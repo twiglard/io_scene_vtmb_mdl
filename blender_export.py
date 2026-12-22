@@ -512,10 +512,14 @@ def action_frames(action):
     return int(round(lo)), int(round(hi))
 
 
+def frame_at(span, cycle):
+    """The frame at `cycle` of `span`, (first, last), or None for an empty one."""
+    return span[0] + int(round(cycle * max(1, span[1] - span[0]))) if span else None
+
+
 def event_frame(action, cycle):
     """The frame of the action at `cycle` of its written length."""
-    first, last = action_frames(action)
-    return first + int(round(cycle * max(1, last - first)))
+    return frame_at(action_frames(action), cycle)
 
 
 def events_over(action, events, first, last):

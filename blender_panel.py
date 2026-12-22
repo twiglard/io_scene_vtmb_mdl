@@ -9,6 +9,7 @@ material: the `.mdl` binds them to the model, not to anything the scene has one 
 material.
 """
 
+import collections
 import os
 import re
 import struct
@@ -3422,15 +3423,18 @@ def _action_armature(context, act):
     return (own or arms or [None])[0]
 
 
+def can_have_new_sequence(arm_obj, act):
+    """Whether an action with no sequence yet can be given one on `arm_obj`: all but an
+    include's action, whose sequences the include has."""
+    return (is_vtmb_armature(arm_obj) and _stash_name(arm_obj, act) is not None
+            and not (blender_export.is_imported_for(act, arm_obj)
+                     and blender_export.from_another_file(act, arm_obj.get("vtmb_source"))))
+
+
 def _new_sequence_armature(context, act):
-    """The armature that an action with no sequence yet can be given one on, or None: the
-    active one, but for an include's action, whose sequences the include has."""
+    """The active armature where an action with no sequence yet can be given one, or None."""
     arm_obj = owning_armature(context.object)
-    if (not is_vtmb_armature(arm_obj) or _stash_name(arm_obj, act) is None
-            or (blender_export.is_imported_for(act, arm_obj)
-                and blender_export.from_another_file(act, arm_obj.get("vtmb_source")))):
-        return None
-    return arm_obj
+    return arm_obj if can_have_new_sequence(arm_obj, act) else None
 
 
 def _free_label(arm_obj, name):
@@ -3480,77 +3484,147 @@ def _write_events(arm_obj, index, events):
     arm_obj["vtmb_sequences"] = stash
 
 
-# On an action: its first and last frame, then the frame of each event marker, as last written.
-EVENT_FRAMES = "vtmb_event_frames"
+# On an action: its first and last frame, then (event id, frame, 1 where the addon put it
+# there) of each event marker, as they stood after the last sync.
+EVENT_MARKERS = "vtmb_event_markers"
 
 
 def _markers(act):
-    return [mk for mk in act.pose_markers if mk.name.startswith("event ")]
+    return [mk for mk in act.pose_markers if re.fullmatch(r"event -?\d+", mk.name)]
 
 
-def _marker_names(events):
-    return ["event %d" % int(e.get("event") or 0) for e in events]
+def _marker_state(act):
+    return list(blender_export.action_frames(act)), [(int(mk.name[6:]), mk.frame)
+                                                     for mk in _markers(act)]
+
+
+def _stamped_markers(act):
+    """([first, last], [(event id, frame, is the addon's, marker now or None)]) as last synced."""
+    stamp = list(act.get(EVENT_MARKERS) or ())
+    rows = [tuple(stamp[i:i + 3]) for i in range(2, len(stamp), 3)]
+    marks, now = _markers(act), {}
+    for eid in {row[0] for row in rows}:
+        was = [n for n, row in enumerate(rows) if row[0] == eid]
+        left = [mk for mk in marks if int(mk.name[6:]) == eid]
+        if len(was) == len(left):
+            now.update(zip(was, left))
+            continue
+        # One was added, deleted or duplicated: the nearest are the same.
+        for _d, n, k in sorted((abs(mk.frame - rows[n][1]), n, k)
+                               for n in was for k, mk in enumerate(left)):
+            if n not in now and left[k] not in now.values():
+                now[n] = left[k]
+    return stamp[:2], [row + (now.get(n),) for n, row in enumerate(rows)]
 
 
 def _event_cycles(act, events):
     """Each event's cycle. A marker the user moved moves its event. Every other event keeps
     its share of the action's length when the keys are retimed."""
     cycles = [float(e.get("cycle") or 0.0) for e in events]
-    marks, stamp = _markers(act), list(act.get(EVENT_FRAMES) or ())
-    if len(stamp) != len(marks) + 2 or [mk.name for mk in marks] != _marker_names(events):
-        return cycles
+    span, rows = _stamped_markers(act)
+    rows = [row for row in rows if row[2]]
     first, last = blender_export.action_frames(act)
     # Blender's Sync Markers retimes the markers too, up to a frame of rounding away.
-    slack = 1 if stamp[:2] != [first, last] else 0
-    for k, mk in enumerate(marks):
-        if (mk.frame != stamp[2 + k]
+    slack = 1 if span != [first, last] else 0
+    for k, e in enumerate(events):
+        at = (int(e.get("event") or 0), blender_export.frame_at(span, cycles[k]))
+        n = next((n for n, row in enumerate(rows) if row[:2] == at), None)
+        mk = rows.pop(n)[3] if n is not None else None
+        if (mk is not None and mk.frame != at[1]
                 and abs(mk.frame - blender_export.event_frame(act, cycles[k])) > slack):
             cycles[k] = min(1.0, max(0.0, (mk.frame - first) / float(max(1, last - first))))
     return cycles
 
 
-def _sync_markers(act, events):
-    """Put a marker on the frame of each event, in the order of `events`."""
+def _sync_markers(act, event_lists):
+    """Put a marker on the frame of each event. An event in several of the lists, which are
+    those of the armatures sharing the action, gets one marker. The user's own stay."""
     if act.library is not None:
         return
-    names = _marker_names(events)
-    frames = [blender_export.event_frame(act, float(e.get("cycle") or 0.0)) for e in events]
-    marks = _markers(act)
-    if [mk.name for mk in marks] != names:
-        for mk in marks:
-            act.pose_markers.remove(mk)
-        marks = [act.pose_markers.new(name) for name in names]
-    for mk, frame in zip(marks, frames):
-        if mk.frame != frame:
-            mk.frame = frame
-    stamp = list(blender_export.action_frames(act)) + frames if events else []
-    if list(act.get(EVENT_FRAMES) or ()) != stamp:
-        if stamp:
-            act[EVENT_FRAMES] = stamp
+    want = collections.Counter()
+    for events in event_lists:
+        want |= collections.Counter(
+            ("event %d" % int(e.get("event") or 0),
+             blender_export.event_frame(act, float(e.get("cycle") or 0.0))) for e in events)
+    span, rows = _stamped_markers(act)
+    ours = ([row[3] for row in rows if row[2] and row[3] is not None] if span
+            else _markers(act))
+    placed, moved = set(), []
+    for name, frame in want.elements():
+        mk = next((mk for mk in ours if (mk.name, mk.frame) == (name, frame)), None)
+        if mk is None:
+            moved.append((name, frame))
         else:
-            del act[EVENT_FRAMES]
+            ours.remove(mk)
+            placed.add(mk.as_pointer())
+    for name, frame in moved:
+        mk = next((mk for mk in ours if mk.name == name), None)
+        if mk is None:
+            mk = act.pose_markers.new(name)
+        else:
+            ours.remove(mk)
+        mk.frame = frame
+        placed.add(mk.as_pointer())
+    for mk in ours if span else ():
+        act.pose_markers.remove(mk)
+    stamp = list(blender_export.action_frames(act)) if placed else []
+    for mk in _markers(act) if placed else ():
+        stamp += [int(mk.name[6:]), mk.frame, int(mk.as_pointer() in placed)]
+    if list(act.get(EVENT_MARKERS) or ()) != stamp:
+        if stamp:
+            act[EVENT_MARKERS] = stamp
+        else:
+            del act[EVENT_MARKERS]
+
+
+def _sharing_armatures(act, arm_obj=None):
+    """`arm_obj`, and each armature that `act` was imported with or made for, or that plays
+    it, where a sequence of its own names the action. An edit of an event reaches them all."""
+    def is_sharing(o):
+        return (o == arm_obj or act in blender_export.armature_actions(o)
+                or (o.get(blender_import.IMPORT) == act.get(blender_import.IMPORT)
+                    and blender_export.same_file(o.get("vtmb_source"), act.get("vtmb_source")))
+                or any(seq.get("action") == act for seq in o.get("vtmb_sequences") or ()))
+    return [o for o in bpy.data.objects
+            if o.type == "ARMATURE" and is_sharing(o) and _action_seqs(o, act)]
 
 
 def _sync_events(arm_obj, act):
     """Move the events whose marker the user moved, then every marker to its event's frame."""
-    events = [e for _k, seq in _action_seqs(arm_obj, act) for e in seq.get("events") or ()]
-    if not events and not _markers(act):
+    lists = [[e for _k, seq in _action_seqs(o, act) for e in seq.get("events") or ()]
+             for o in _sharing_armatures(act, arm_obj)]
+    if not any(lists) and not _markers(act):
         return
-    for e, cycle in zip(events, _event_cycles(act, events)):
-        if float(e.get("cycle") or 0.0) != cycle:
-            e["cycle"] = cycle
-    _sync_markers(act, events)
+    for events in lists:
+        for e, cycle in zip(events, _event_cycles(act, events)):
+            if float(e.get("cycle") or 0.0) != cycle:
+                e["cycle"] = cycle
+    _sync_markers(act, lists)
+
+
+def _share_new_sequences(arm_obj):
+    """Give `arm_obj` the events that an action made here, which it plays, got on another
+    armature."""
+    for act in blender_export.armature_actions(arm_obj):
+        if _action_seqs(arm_obj, act) or not can_have_new_sequence(arm_obj, act):
+            continue
+        events = next((list(seq.get("events") or ()) for o in _sharing_armatures(act)
+                       for _k, seq in _action_seqs(o, act) if seq.get("action") == act), ())
+        if events:
+            _add_first_sequence(arm_obj, act)
+            _write_events(arm_obj, _action_seqs(arm_obj, act)[0][0], [dict(e) for e in events])
 
 
 def sync_armature_events(arm_obj):
     """`_sync_events` over every action whose events `arm_obj` holds, for an export."""
     _follow_renamed_actions(arm_obj)
+    _share_new_sequences(arm_obj)
     names = {str(seq["blends"][0][0]) for seq in arm_obj.get("vtmb_sequences") or ()
              if seq.get("events") and seq.get("blends") and seq["blends"][0]}
     for act in bpy.data.actions:
         if ((_markers(act) or names & {act.name, act.get("vtmb_anim_name")})
                 and _action_seqs(arm_obj, act)
-                and _action_armature(bpy.context, act) == arm_obj):
+                and arm_obj in _sharing_armatures(act, _action_armature(bpy.context, act))):
             _sync_events(arm_obj, act)
 
 
@@ -3571,9 +3645,9 @@ def sync_edited_events(_scene, depsgraph):
         elif isinstance(u.id, bpy.types.Object) and u.id.type == "ARMATURE":
             acts += blender_export.armature_actions(u.id.original)[:1]
     for act in dict.fromkeys(acts):
-        marks = _markers(act)
-        if not marks or list(act.get(EVENT_FRAMES) or ()) == (
-                list(blender_export.action_frames(act)) + [mk.frame for mk in marks]):
+        span, marks = _marker_state(act)
+        stamp = list(act.get(EVENT_MARKERS) or ())
+        if not marks or (stamp[:2], list(zip(stamp[2::3], stamp[3::3]))) == (span, marks):
             continue
         arm_obj = _action_armature(bpy.context, act)
         if arm_obj is not None:
@@ -3623,23 +3697,33 @@ class VTMB_OT_add_event(bpy.types.Operator):
             arm_obj = added_to
             _add_first_sequence(arm_obj, act)
         _sync_events(arm_obj, act)
-        k, seq = _action_seqs(arm_obj, act)[0]
         first, last = blender_export.action_frames(act)
         cycle = min(1.0, max(0.0, (context.scene.frame_current - first)
                              / float(max(1, last - first))))
-        events = [dict(x) for x in seq.get("events") or ()]
-        events.append({"cycle": cycle, "event": self.event_id, "type": 0,
-                       "options": self.options})
-        _write_events(arm_obj, k, events)
+        for o in _sharing_armatures(act, arm_obj):
+            k, seq = _action_seqs(o, act)[0]
+            _write_events(o, k, [dict(x) for x in seq.get("events") or ()] + [
+                {"cycle": cycle, "event": self.event_id, "type": 0, "options": self.options}])
         _sync_events(arm_obj, act)
         self.report({"INFO"}, "event %d at cycle %.4f, %d on this sequence"
-                              % (self.event_id, cycle, len(events)))
+                              % (self.event_id, cycle,
+                                 len(_action_seqs(arm_obj, act)[0][1]["events"])))
         return {"FINISHED"}
 
     def invoke(self, context, event):
         if blender_dialogs.skip_dialogs:
             return blender_dialogs.answer(self, context)
         return context.window_manager.invoke_props_dialog(self)
+
+
+def _event_key(e):
+    return int(e.get("event") or 0), float(e.get("cycle") or 0.0), str(e.get("options") or "")
+
+
+def _drop_event(arm_obj, index, at):
+    events = [dict(x) for x in arm_obj["vtmb_sequences"][index]["events"]]
+    del events[at]
+    _write_events(arm_obj, index, events)
 
 
 class VTMB_OT_remove_event(bpy.types.Operator):
@@ -3663,12 +3747,16 @@ class VTMB_OT_remove_event(bpy.types.Operator):
             self.report({"ERROR"}, "no event %d on this sequence" % self.index)
             return {"CANCELLED"}
         k, i = rows[self.index]
-        events = [dict(x) for x in arm_obj["vtmb_sequences"][k]["events"]]
-        gone = events.pop(i)
-        _write_events(arm_obj, k, events)
+        gone = _event_key(arm_obj["vtmb_sequences"][k]["events"][i])
+        _drop_event(arm_obj, k, i)
+        for o in _sharing_armatures(act, arm_obj):
+            at = [(k2, i2) for k2, seq in _action_seqs(o, act)
+                  for i2, e in enumerate(seq.get("events") or ()) if _event_key(e) == gone]
+            if o != arm_obj and at:
+                _drop_event(o, *at[0])
         _sync_events(arm_obj, act)
         self.report({"INFO"}, "dropped event %d, %d left"
-                              % (int(gone.get("event") or 0), len(events)))
+                              % (gone[0], len(arm_obj["vtmb_sequences"][k]["events"])))
         return {"FINISHED"}
 
 
