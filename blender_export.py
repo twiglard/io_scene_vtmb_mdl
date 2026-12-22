@@ -8390,7 +8390,8 @@ def hull_ledges(obj, scale, with_dents_filled=False, phy_choice=None, move=None)
     `move`, a 3x4 in HL inches, and rounded to the floats the file holds before they are
     hulled: ([ledge], [(part, vertices inside its hull)]). A part with a vertex deeper inside
     its hull than `phy.DENT_TOL` of its size is one the ledge would fill, and stays out
-    unless `with_dents_filled`.
+    unless `with_dents_filled`. A dent has to be in the points before they are rounded too:
+    rounding tilts a thin triangle, so a convex hull shows one that the scene has not got.
 
     A part that makes no convex piece raises `SceneRefused` when `phy_choice` is None.
     Otherwise the export asks, offering to leave the part out while another part makes a
@@ -8411,15 +8412,18 @@ def hull_ledges(obj, scale, with_dents_filled=False, phy_choice=None, move=None)
         faces[n].append(tuple(at[i][1] for i in t.vertices))
     ledges, dents, no_piece = [], [], []
     for n, part in enumerate(parts):
-        pts = []
+        exact = []
         for i in part:
             x, y, z = co[3 * i:3 * i + 3]
             hl = [(r[0] * x + r[1] * y + r[2] * z + r[3]) / scale for r in m[:3]]
             if move is not None:
                 hl = [r[0] * hl[0] + r[1] * hl[1] + r[2] * hl[2] + r[3] for r in move]
-            pts.append(tuple(phy_mod._f32(c) for c in phy_mod.hl_to_ivp(hl)))
+            exact.append(phy_mod.hl_to_ivp(hl))
+        pts = [tuple(phy_mod._f32(c) for c in p) for p in exact]
         try:
             tris, deep = phy_mod.part_hull(pts, faces[n])
+            if deep:
+                deep = sorted(set(deep) & set(phy_mod.part_hull(exact, faces[n])[1]))
         except phy_mod.PhyError as e:
             if phy_choice is None:
                 raise SceneRefused("%s: loose part %d makes no convex piece (%s). Nothing "
