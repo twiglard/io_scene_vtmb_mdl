@@ -3038,6 +3038,40 @@ def from_another_file(act, source):
     return bool(got) and not same_file(got, source)
 
 
+def is_imported_for(act, arm_obj):
+    """Whether the action's stamp names a file `arm_obj` was imported from, its includes'
+    files among them."""
+    from . import blender_panel
+    got = act.get("vtmb_source")
+    return bool(got) and os.path.normcase(os.path.normpath(got)) in (
+        blender_panel.chain_paths(arm_obj) or ())
+
+
+def other_characters_actions(arm_obj):
+    """The actions only another armature was imported with, less those this one plays."""
+    from . import blender_panel
+    others = set().union(*(blender_panel.chain_paths(o) or () for o in bpy.data.objects))
+    others -= blender_panel.chain_paths(arm_obj) or set()
+    played = armature_actions(arm_obj)
+    return [a for a in bpy.data.actions if others and a.get("vtmb_source") and a not in played
+            and os.path.normcase(os.path.normpath(a["vtmb_source"])) in others]
+
+
+def named_for_another_file(anim_names, source, arm_obj):
+    """The actions named after an animation of `source` that do not replace it: those of
+    another file, but for one the armature plays that came with another character, and for
+    the armature's own where `source` is not its own file."""
+    if arm_obj is None:
+        return []
+    played, names = armature_actions(arm_obj), set(anim_names)
+    found = [a for a in bpy.data.actions if a.name in names and from_another_file(a, source)
+             and (a not in played or is_imported_for(a, arm_obj))]
+    if same_file(arm_obj.get("vtmb_source"), source):
+        return found
+    others = other_characters_actions(arm_obj)
+    return [a for a in found if a in others]
+
+
 def armature_actions(arm_obj):
     """Every action the armature currently plays -- its own, and its NLA strips'."""
     ad = getattr(arm_obj, "animation_data", None)
@@ -3162,7 +3196,8 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
 def match_indices(anim_names, source, arm_obj=None):
     """Which action replaces which animation, as ({index: action}, unwritten, addable).
 
-    The name decides; `vtmb_anim_index` answers only for an action nobody else contests.
+    The name decides, but for `named_for_another_file`; `vtmb_anim_index` answers only for
+    an action nobody else contests.
     `action.copy()` carries custom properties over, so `run_0.001`, `run_0.002` and
     `run_0.003` all read index 0 and all claim animation 0 -- picking one is picking by
     `bpy.data.actions` order, which the author cannot see, so none is written and the tie
@@ -3178,8 +3213,9 @@ def match_indices(anim_names, source, arm_obj=None):
     list.
     """
     named, stamped, loose = {}, {}, []
+    elsewhere = named_for_another_file(anim_names, source, arm_obj)
     for act in bpy.data.actions:
-        i = named_index(anim_names, act)
+        i = None if act in elsewhere else named_index(anim_names, act)
         if i is not None:
             named[i] = act
             continue
@@ -3240,7 +3276,10 @@ def renamed_anims(anim_names, source, arm_obj=None):
     out = {}
     for i, act in sorted(found.items()):
         was = act.get("vtmb_anim_name")
-        if act.name != anim_names[i] and was is not None and str(was) == anim_names[i]:
+        if was is None or str(was) != anim_names[i]:
+            continue
+        # Blender's suffix, where another character's action already has the name.
+        if not re.fullmatch(re.escape(anim_names[i]) + r"(\.\d{3})?", act.name):
             out[i] = act.name
     return out
 
