@@ -1263,27 +1263,21 @@ def add_springbones(d, arm_obj, bone_index):
     return n
 
 
-def sample_action(context, arm_obj, action, d, scale=1.0, use_range=False):
+def sample_action(context, arm_obj, action, d, sampler, scale=1.0, use_range=False):
     """`poses[frame][bone]` of local (pos, quat), in the bone order already authored.
 
     Goes through `blender_export.read_poses` rather than composing parent-relative
     matrices here: a BONE_ROTATION_FROM_ROOT bone's local rotation is its *world* one, so
     the naive chain is wrong for it, and that inverse is already written and checked.
     """
-    ad = arm_obj.animation_data or arm_obj.animation_data_create()
-    was, at = ad.action, context.scene.frame_current
-    ad.action = action
+    sampler.assign(action)
     if use_range:
         first, last = context.scene.frame_start, context.scene.frame_end
     else:
         lo, hi = action.frame_range
         first, last = int(round(lo)), int(round(hi))
-    try:
-        return export_mod.read_poses(context, arm_obj, build_mod._skeleton(d),
-                                     range(first, last + 1), scale)
-    finally:
-        ad.action = was
-        context.scene.frame_set(at)
+    return export_mod.read_poses(context, arm_obj, build_mod._skeleton(d),
+                                 range(first, last + 1), scale)
 
 
 def _ordered(actions):
@@ -1312,31 +1306,32 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     Every action becomes an animation; the sequences come after, out of
     `scene_sequences`, and an action no imported sequence cites gets one of its own."""
     moved, unfitted, unkeepable, written = 0, [], [], []
-    for act in _ordered(actions):
-        mode = export_mod.root_motion_mode(act, root_motion, donor=False,
-                                           default="extract")
-        if mode is None:
-            continue
-        poses = sample_action(context, arm_obj, act, d, scale, use_range)
-        if poses is None:
-            continue
-        if not poses:
-            raise Refused("action %r has no frames" % act.name)
-        movements = ()
-        if mode in ("extract", "in_place"):
-            mvs, poses = write_mod.extract_root_motion(build_mod._skeleton(d), poses)
-            if mode == "extract":
-                movements = mvs
-                moved += bool(mvs)
-                if export_mod.lost_travel(act, mvs):
-                    unfitted.append(act.name)
-        elif mode == "keep" and export_mod.lost_travel(act, movements):
-            # Only a forced "keep" reaches this: a stamped one became "extract" above.
-            unkeepable.append(act.name)
-        fps = float(act.get("vtmb_fps", context.scene.render.fps))
-        flags = int(act.get("vtmb_flags", 0))
-        written.append((act, build_mod.add_animation(d, act.name, poses, fps, flags,
-                                                     movements)))
+    with export_mod.ActionSampler(context, arm_obj) as sampler:
+        for act in _ordered(actions):
+            mode = export_mod.root_motion_mode(act, root_motion, donor=False,
+                                               default="extract")
+            if mode is None:
+                continue
+            poses = sample_action(context, arm_obj, act, d, sampler, scale, use_range)
+            if poses is None:
+                continue
+            if not poses:
+                raise Refused("action %r has no frames" % act.name)
+            movements = ()
+            if mode in ("extract", "in_place"):
+                mvs, poses = write_mod.extract_root_motion(build_mod._skeleton(d), poses)
+                if mode == "extract":
+                    movements = mvs
+                    moved += bool(mvs)
+                    if export_mod.lost_travel(act, mvs):
+                        unfitted.append(act.name)
+            elif mode == "keep" and export_mod.lost_travel(act, movements):
+                # Only a forced "keep" reaches this: a stamped one became "extract" above.
+                unkeepable.append(act.name)
+            fps = float(act.get("vtmb_fps", context.scene.render.fps))
+            flags = int(act.get("vtmb_flags", 0))
+            written.append((act, build_mod.add_animation(d, act.name, poses, fps, flags,
+                                                         movements)))
     seqs = scene_sequences(d, arm_obj, written, bone_index or {})
     cited = set()
     for rec in d.seqs:

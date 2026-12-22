@@ -1775,7 +1775,6 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 if i < len(was) and getattr(self, prop) != was[i]:
                     context.scene[_ASKED[prop]] = getattr(self, prop)
         target = self.target
-        frame = context.scene.frame_current
         try:
             _set_answers(self, context)
             m = mdl.Mdl(src)
@@ -1900,7 +1899,6 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     content=blender_import.Content(paths.roots(src, *_prefs(context))),
                     root_motion=self.root_motion,
                     root_motion_in_keys=self.root_motion_in_keys)
-                context.scene.frame_set(frame)
             one = target not in (ALL, NONE)
             with blender_export.placed(objs, obj) as moved:
                 r = blender_export.export_actions(
@@ -1942,7 +1940,6 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (type(exc).__name__, exc))
             return {"CANCELLED"}
         finally:
-            context.scene.frame_set(frame)
             blender_export.answers = {}
             blender_export.picked_model_objects.clear()
         _report_unfitted(self, r.get("unfitted"))

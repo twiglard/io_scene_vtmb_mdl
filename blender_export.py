@@ -469,6 +469,45 @@ def _without_scale(mat):
     return mathutils.Matrix.LocRotScale(loc, rot, None)
 
 
+class ActionSampler:
+    """Assigns actions to an armature for `read_poses`, and on exit puts back what the
+    sampling changed. A `with` block that assigns no action changes nothing."""
+
+    def __init__(self, context, arm_obj):
+        self.scene, self.arm_obj = context.scene, arm_obj
+        self.saved = None
+
+    def __enter__(self):
+        return self
+
+    def _save(self):
+        ad, arm = self.arm_obj.animation_data, self.arm_obj.data
+        self.saved = (ad is not None, ad.action if ad is not None else None,
+                      arm.pose_position, self.scene.frame_current, self.scene.frame_subframe)
+        if ad is None:
+            self.arm_obj.animation_data_create()
+        # Rest Position evaluates every bone at its bind, whatever the action keys.
+        if arm.pose_position != "POSE":
+            arm.pose_position = "POSE"
+
+    def assign(self, action):
+        if self.saved is None:
+            self._save()
+        self.arm_obj.animation_data.action = action
+
+    def __exit__(self, *exc):
+        if self.saved is None:
+            return
+        had_animation_data, action, position, frame, subframe = self.saved
+        if had_animation_data:
+            self.arm_obj.animation_data.action = action
+        else:
+            self.arm_obj.animation_data_clear()
+        if self.arm_obj.data.pose_position != position:
+            self.arm_obj.data.pose_position = position
+        self.scene.frame_set(frame, subframe=subframe)
+
+
 def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_keys=False,
                keep_missing=False):
     """Local (pos, quat) per bone per frame, inverting everything the importer applied.
@@ -2908,10 +2947,8 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
     groups = {}
     for act in skipped_actions(arm_obj, source):
         groups.setdefault(act["vtmb_source"], []).append(act)
-    ad = arm_obj.animation_data
-    restore = ad.action if ad else None
     out, files = [], []
-    try:
+    with ActionSampler(context, arm_obj) as sampler:
         for inc, acts in sorted(groups.items()):
             dest = _include_dest(inc, source, content)
             try:
@@ -2942,7 +2979,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                             for a in claim]
                     continue
                 act = claim[0]
-                ad.action = act
+                sampler.assign(act)
                 lo, hi = act.frame_range
                 frames = list(range(int(round(lo)), int(round(hi)) + 1))
                 mode = root_motion_mode(act, root_motion)
@@ -2973,9 +3010,6 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 drop = leave_out_parts_not_carried(d)
                 files.append((dest, build_mod.emit(d, checksum=d.checksum, drop=drop)))
             out.append((dest, wrote, "; ".join(why) or None))
-    finally:
-        if ad is not None and ad.action is not restore:
-            ad.action = restore
     return out, files
 
 
@@ -8614,18 +8648,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if paths_mod.engine_paths(want) != paths_mod.engine_paths(d.cdtextures):
             cdtex = (list(d.cdtextures), build_mod.set_cdtextures(d, want))
 
-    ad = arm_obj.animation_data
-    # Each action is sampled by assigning it to the armature, which needs animation data.
-    made_animation_data = bool(actions or add) and ad is None
-    if made_animation_data:
-        ad = arm_obj.animation_data_create()
-    restore = ad.action if ad else None
-
     edits, wrote, pending, unfitted, unkeepable = {}, [], [], [], []
-    try:
+    with ActionSampler(context, arm_obj) as sampler:
         for index, action in sorted(actions.items()):
-            if ad.action is not action:
-                ad.action = action
+            sampler.assign(action)
             anim = m.anims[index]
             lo, hi = action.frame_range
             a = int(round(lo)) if frame_start is None else frame_start
@@ -8669,8 +8695,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                           len(anim.movements if movements is None else movements)))
 
         for action in add:
-            if ad.action is not action:
-                ad.action = action
+            sampler.assign(action)
             lo, hi = action.frame_range
             a = int(round(lo)) if frame_start is None else frame_start
             b = int(round(hi)) if frame_end is None else frame_end
@@ -8697,11 +8722,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 # Only a forced "keep" reaches this: a stamped one became "extract" above.
                 unkeepable.append(action.name)
             pending.append((action, poses, tuple(movements), len(frames)))
-    finally:
-        if made_animation_data:
-            arm_obj.animation_data_clear()
-        elif ad is not None and ad.action is not restore:
-            ad.action = restore
 
     d = build_mod.apply_anims(d, edits, source)
 
