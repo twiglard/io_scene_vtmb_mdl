@@ -4580,7 +4580,8 @@ def spring_end_bone(arm_obj, end):
 
 def spring_endbone(k, start, end, m, have):
     """The `mstudiospringbone_t.endbone` a named end bone resolves to, or None where the user
-    kept `have`, the file's.
+    kept `have`, the file's. A deleted end bone offers the nearest bone left above it too,
+    where that lies below the start.
 
     -1 is the sentinel and the only value 600 of 600 shipped records carry: the chain
     descends first-child from its start bone, `client.dll 0x100ac243`. A name takes the
@@ -4596,16 +4597,21 @@ def spring_endbone(k, start, end, m, have):
             j = b.index
             break
     else:
-        ask("spring_end_bone_not_in_file", str(k),
-            "spring bone chain %d ends at %r, %s. Empty means the chain runs to the leaf"
-            % (k, end, "which was deleted in the scene" if end in getattr(m, "gone", ())
-               else "which the file has no bone called"), _keep_spring_end_choices(m, have))
-        return None
-    up, steps = j, 0
-    while up >= 0 and up != start and steps <= len(m.bones):
-        up = m.bones[up].parent
-        steps += 1
-    if up != start:
+        gone = getattr(m, "gone", {})
+        choices, near = _keep_spring_end_choices(m, have), end
+        while near in gone:
+            near = gone[near]
+        j = next((b.index for b in m.bones if b.name == near), start)
+        if j != start and _is_at_or_below(m, j, start):
+            choices.append(("nearest", "End the chain at %r" % near,
+                            "The chain is written ending at %r, the nearest bone left above "
+                            "the deleted %r" % (near, end)))
+        got = ask("spring_end_bone_not_in_file", str(k),
+                  "spring bone chain %d ends at %r, %s. Empty means the chain runs to the leaf"
+                  % (k, end, "which was deleted in the scene" if end in gone
+                     else "which the file has no bone called"), choices)
+        return j if got == "nearest" else None
+    if not _is_at_or_below(m, j, start):
         ask("spring_end_bone_not_below_start", str(k),
             "spring bone chain %d starts at %r and ends at %r, which is not below it. The "
             "engine walks up from the end bone and stops at the start bone's index, so "
@@ -4614,6 +4620,14 @@ def spring_endbone(k, start, end, m, have):
             _keep_spring_end_choices(m, have))
         return None
     return j
+
+
+def _is_at_or_below(m, bone, start):
+    steps = 0
+    while bone >= 0 and bone != start and steps <= len(m.bones):
+        bone = m.bones[bone].parent
+        steps += 1
+    return bone == start
 
 
 def _keep_spring_end_choices(m, have):
