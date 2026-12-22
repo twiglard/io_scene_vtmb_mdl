@@ -886,7 +886,7 @@ class ActionSampler:
 
 
 def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_keys=False,
-               keep_missing=False, object_motion=False, movements=None):
+               keep_missing=False, object_motion=False, movements=None, bmap=None):
     """Local (pos, quat) per bone per frame, inverting everything the importer applied.
 
     `pose.bones[].matrix` is object space, and the importer's rest_local_inv and
@@ -898,8 +898,9 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
     where there is no `anim`. None where the user answered to leave the action out.
     `object_motion` adds the armature object's own motion since the first frame.
     `root_motion_in_keys` takes `movements`, else `anim`'s, back out of the poses.
+    `bmap` is {bone of `m`: pose bone}, by default `bone_map`.
     """
-    bmap = bone_map(m, arm_obj)
+    bmap = bone_map(m, arm_obj) if bmap is None else bmap
     missing = [b.name for b in m.bones if b.name not in bmap]
     kept = getattr(m, "deleted_bones_kept", ())
     refused = [n for n in missing if n not in kept]

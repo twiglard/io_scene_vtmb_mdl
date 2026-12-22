@@ -1720,9 +1720,11 @@ def sample_action(context, arm_obj, action, d, sampler, scale=1.0, use_range=Fal
         first, last = context.scene.frame_start, context.scene.frame_end
     else:
         first, last = export_mod.action_frames(action)
-    return export_mod.read_poses(context, arm_obj, build_mod._skeleton(d),
-                                 range(first, last + 1), scale,
-                                 object_motion=sampler.object_motion)
+    m = build_mod._skeleton(d)
+    # After two bones swap names, `bone_map` would take each name for the other bone's.
+    return export_mod.read_poses(context, arm_obj, m, range(first, last + 1), scale,
+                                 object_motion=sampler.object_motion,
+                                 bmap={b.name: b.name for b in m.bones})
 
 
 def _ordered(actions):
