@@ -5327,7 +5327,7 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
              "springs": 0, "flattens": False, "sigma_edges": 0,
              "flips": [], "flips_other": [], "pins": None, "pins_why": None,
              "repin": False, "scene": None, "rebuilt": (bi, mi) in (rebuilt or {}),
-             "kept": (bi, mi) in kept, "unmatched": False}
+             "kept": (bi, mi) in kept, "unmatched": False, "unpinned": 0}
         out.append(e)
         if obj is None:
             e["why"] = "no mesh object in the scene belongs to this model"
@@ -5468,7 +5468,8 @@ def apply_cloth(d, m, source, edits=None):
         edits = cloth_edits(m, source, d)
     found = mesh_objects(m, source)
     out = {"models": 0, "springs": 0, "scale": 0, "sigma": 0, "slack": 0, "refitted": 0,
-           "sigma_edges": 0, "flattened": [], "flips": 0, "repinned": 0, "pinned": 0}
+           "sigma_edges": 0, "flattened": [], "flips": 0, "repinned": 0, "pinned": 0,
+           "redeal": set()}
     for e in edits:
         if e["why"] is not None:
             continue
@@ -5526,9 +5527,14 @@ def apply_cloth(d, m, source, edits=None):
         if e["repin"]:
             # After the edits above, so the regeneration carries the sigma and the scale
             # this export just wrote rather than the ones the file came with.
-            npin = cloth_repin(d, m, found[(bi, mi)], e)
-            out["repinned"] += 1
-            out["pinned"] += npin
+            got = cloth_repin(d, m, found[(bi, mi)], e)
+            if got is None:
+                e["repin"], e["pins_why"] = False, "none of them is on a cloth face"
+            else:
+                out["repinned"] += 1
+                out["pinned"] += got[0]
+                e["unpinned"] = sum(got[1].values())
+                out["redeal"].update(got[1])
         out["models"] += 1
         out["sigma"] += 1 if sigma is not None else 0
         out["slack"] += 1 if slack is not None else 0
@@ -5547,7 +5553,8 @@ def cloth_repin(d, m, obj, e):
     regeneration for a geometry edit; here nothing was deleted, so every particle survives
     and its model-local vertex is the one the file gave it.
 
-    Returns how many particles the written object pins.
+    Returns (how many particles the written object pins, {(bodypart, model, mesh): bound
+    vertices left out because no pin holds their part}), or None where no pin holds a face.
     """
     bi, mi = e["key"]
     cl = d.bodyparts[bi].kids[mi].extra["cloth"]
@@ -5579,16 +5586,25 @@ def cloth_repin(d, m, obj, e):
                 flip = bool(flips[off + j])
             bound.append((k, j, raw & 0x7fff, flip,
                           struct.unpack_from("<H", data, p38_at + j * 2)[0]))
-    c, bind, _counts = cloth_mod.rebuild(co, keep, pv_new, pos, bound, npin=len(pinned))
-    full = {}
+    try:
+        c, bind, _counts = cloth_mod.rebuild(co, keep, pv_new, pos, bound, npin=len(pinned))
+    except cloth_mod.Refused:
+        # Its one raise is a face list with no pin.
+        return None
+    full, unpinned = {}, {}
     for k in sorted(cl["meshes"]):
+        n = sum(1 for b in bound if b[0] == k) - len(bind.get(k, {}))
+        if n:
+            unpinned[(bi, mi, k)] = n
+            if k not in bind:
+                continue
         ent = [None] * cl["meshes"][k][1]
         for v, rec in bind.get(k, {}).items():
             ent[v] = rec
         full[k] = ent
     d.bodyparts[bi].kids[mi].extra["cloth"] = cloth_mod.region(
         cloth_mod.pack(c), c.numparticles, full)
-    return len(pinned)
+    return len(pinned), unpinned
 
 
 def apply_flex(d, m, arm_obj):
@@ -9567,6 +9583,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         remade_cloth |= again
         meshes_to_redeal |= bound
     cloth = apply_cloth(d, m, source, cloth_was) if write_cloth else None
+    if cloth is not None:
+        meshes_to_redeal |= cloth["redeal"]
 
     for (bi, mi), ks in sorted(drops.items()):
         build_mod.drop_meshes(d, bi, mi, ks)

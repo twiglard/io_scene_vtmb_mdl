@@ -787,6 +787,8 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None):
         raise _ClothStop("every_cloth_face_lost_a_corner", str(e))
     full = {}
     for k in sorted(cl["meshes"]):
+        if counts["unpinned"] and k not in bind:
+            continue
         ent = [None] * len(meshes[k][1])
         for v, e in bind.get(k, {}).items():
             ent[v] = e

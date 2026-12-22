@@ -603,7 +603,9 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
     pinned prefix a prefix: particles [0, numfixed) are pinned and nothing else marks a pin,
     so dropping from inside that range leaves the survivors pinned-first. The free ones are
     written by distance from the pins, which the edit may have changed, and in the order of
-    `keep` where two are as far. With `added` they stay in the order of `keep`.
+    `keep` where two are as far. With `added` they stay in the order of `keep`. A part of the
+    face list with no pin left is not written, its bound vertices are left out of the binding
+    and `counts["unpinned"]` says how many.
     `pv_new` and `pos` are the new model-local vertex and the rest position of each, and
     `bound` is (mesh, new vertex, donor particle, flip, donor normal index) for every bound
     vertex the edit left, in mesh-then-vertex order.
@@ -644,14 +646,6 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
     faces = [tuple(pmap[p] for p in f[2:5]) for f in obj["faces"]
              if all(p in pmap for p in f[2:5])]
     kept = len(faces)
-    if not added:
-        # By distance from the pins, as every shipped particle array is ordered.
-        ring = bfs(adjacency(tri_edges(faces), len(keep)), range(npin))
-        order = sorted(range(len(keep)), key=lambda i: ring.get(i, len(keep)))
-        at = dict((o, i) for i, o in enumerate(order))
-        pmap = dict((p, at[i]) for p, i in pmap.items())
-        faces = [tuple(at[i] for i in f) for f in faces]
-        pv_new, pos = [pv_new[o] for o in order], [pos[o] for o in order]
     if added:
         want = set(frozenset(f) for f in added["faces"])
         faces = [f for f in faces if frozenset(f) in want]
@@ -663,10 +657,21 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
                 faces.append(tuple(f))
         pv_new = list(pv_new) + list(added["pv"])
         pos = list(pos) + list(added["pos"])
+    ring = bfs(adjacency(tri_edges(faces), len(pos)), range(npin))
+    loose = set(i for f in faces for i in f if i not in ring)
+    order = [i for i in range(len(pos)) if i not in loose]
+    if not added:
+        # By distance from the pins, as every shipped particle array is ordered.
+        order.sort(key=lambda i: ring.get(i, len(pos)))
+    at = dict((o, i) for i, o in enumerate(order))
+    pmap = dict((p, at[i]) for p, i in pmap.items() if i in at)
+    kept = sum(1 for f in faces[:kept] if f[0] in at)
+    faces = [tuple(at[i] for i in f) for f in faces if f[0] in at]
+    pv_new, pos = [pv_new[o] for o in order], [pos[o] for o in order]
     if not faces:
-        raise Refused("every cloth face lost a corner: %d of the object's %d particles "
-                      "survived the edit and no triangle of the face list is whole"
-                      % (len(keep), npart))
+        raise Refused("every cloth face lost a corner or its pins: %d of the object's %d "
+                      "particles survived the edit and no triangle of the face list is whole "
+                      "and connected to a pinned one" % (len(keep), npart))
     ns0 = obj[0x18]
     # `generate`'s scalar covers both groups, so it is group 1's; every group-0 edge gets an
     # explicit entry, since a new edge falling back to that scalar would read 1.0.
@@ -696,8 +701,11 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
             q = eidx.get(pair(pmap[p0], pmap[p1]))
             if q is not None:
                 enew[j] = q
-    bind, kept_blends = {}, 0
+    bind, kept_blends, unpinned = {}, 0, 0
     for k, v, p, flip, n38 in bound:
+        if p not in pmap:
+            unpinned += 1
+            continue
         rec = None
         if n38 >= npart and n38 - npart < len(obj["blends"]):
             e0, e1, w0, w1 = obj["blends"][n38 - npart]
@@ -714,12 +722,15 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
     counts = {"particles": npart - len(keep),
               "springs": len(obj["springs"]) - len(c.springs),
               "faces": len(obj["faces"]) - len(faces),
-              "blends": len(obj["blends"]) - kept_blends,
+              "blends": len(obj["blends"]) - kept_blends, "unpinned": unpinned,
               "seams": 1 if (obj[0x54] or obj[0x58]) else 0}
     if added:
         for k, v, i, flip in added["bound"]:
+            if i not in at:
+                counts["unpinned"] += 1
+                continue
             # own normal as well, see `one_to_one`
-            bind.setdefault(k, {})[v] = (i, flip, i)
+            bind.setdefault(k, {})[v] = (at[i], flip, at[i])
         now = set(pair(a, b) for a, b, _w0, _w1, _r in c.springs)
         was = [pair(pmap[a], pmap[b]) for a, b, _w0, _w1, _r in obj["springs"]
                if a in pmap and b in pmap]

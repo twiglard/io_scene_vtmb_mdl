@@ -2208,6 +2208,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "%s: %d added vert%s became cloth particles and the cloth was "
                         "regenerated around them, which dropped %s. Spawn it before "
                         "believing it" % (name, n, "ex" if n == 1 else "ices", _cloth_lost(c)))
+        for name, n in ([(name, c.get("unpinned"))
+                         for name, c in mesh["cloth_rebuilt"] + mesh["cloth_promoted"]]
+                        + [(e["object"], e["unpinned"]) for e in r.get("cloth_edits") or ()]):
+            if n:
+                self.report({"WARNING"},
+                            "%s: %d cloth vert%s no pin, so %s drawn rigidly, not simulated"
+                            % (name, n, "ex hangs from" if n == 1 else "ices hang from",
+                               "it is" if n == 1 else "they are"))
         for name, n, why in mesh["cloth_rigid"]:
             self.report({"WARNING"},
                         "%s: %d added vert%s touching cloth %s drawn rigidly, not simulated: "
