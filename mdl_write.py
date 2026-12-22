@@ -9,6 +9,7 @@ stay because attributing the donor's animation bytes is how `mdl_rebuild` and
 todo-vtmb-mdl-animation.md section 2.22.
 """
 
+import copy
 import math
 import os
 import struct
@@ -495,6 +496,54 @@ def fit_movements(path, eps=1e-4):
     mv.vector = vec
     mv.position = tuple(ramp[n])
     return [mv], ramp
+
+
+def movements_over(anim, last, stretch):
+    """`anim`'s movement blocks as copies ending on frame `last`: with `stretch` played over
+    the new length, else each at its own frames, cut at `last` or standing still up to it.
+
+    The last block ends on the last frame in all 1448 shipped animations that carry one.
+    """
+    if last < 1 or not anim.movements:
+        return []
+    out, start = [], 0
+    if not stretch:
+        for old in anim.movements:
+            mv = copy.copy(old)
+            if old.endframe > last:
+                part = (last - start) / (old.endframe - start)
+                mv.v0, mv.v1 = old.v0 * part, old.v0 * part + (old.v1 - old.v0) * part * part
+                mv.position, mv.angle = M.anim_position(anim, last)
+                mv.endframe = last
+            out.append(mv)
+            start = mv.endframe
+            if start == last:
+                return out
+        mv = copy.copy(out[-1])
+        mv.endframe, mv.v0, mv.v1 = last, 0.0, 0.0
+        return out + [mv]
+    ends = [round(mv.endframe * last / anim.movements[-1].endframe) for mv in anim.movements]
+    at, merged = (0.0, 0.0, 0.0), False
+    for old, end, following in zip(anim.movements, ends, ends[1:] + [None]):
+        # A block left with no frame of its own is walked by the next one.
+        if end in (start, following):
+            merged = True
+            continue
+        mv = copy.copy(old)
+        mv.endframe = end
+        if merged:
+            _straight(mv, at)
+        out.append(mv)
+        start, at, merged = end, mv.position, False
+    return out
+
+
+def _straight(mv, start):
+    """Make `mv` run straight and evenly from `start` to its own end position."""
+    way = [mv.position[i] - start[i] for i in range(3)]
+    mv.v0 = mv.v1 = math.sqrt(sum(c * c for c in way))
+    if mv.v0:
+        mv.vector = tuple(c / mv.v0 for c in way)
 
 
 def extract_root_motion(m, poses):

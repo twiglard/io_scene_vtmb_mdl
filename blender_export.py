@@ -690,7 +690,7 @@ class ActionSampler:
 
 
 def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_keys=False,
-               keep_missing=False, object_motion=False):
+               keep_missing=False, object_motion=False, movements=None):
     """Local (pos, quat) per bone per frame, inverting everything the importer applied.
 
     `pose.bones[].matrix` is object space, and the importer's rest_local_inv and
@@ -701,6 +701,7 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
     A bone the user kept in the file after deleting it keeps `anim`'s pose, or its rest
     where there is no `anim`. None where the user answered to leave the action out.
     `object_motion` adds the armature object's own motion since the first frame.
+    `root_motion_in_keys` takes `movements`, else `anim`'s, back out of the poses.
     """
     bmap = bone_map(m, arm_obj)
     missing = [b.name for b in m.bones if b.name not in bmap]
@@ -715,6 +716,8 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
     name = ad.action.name if ad is not None and ad.action is not None else None
     frames, out, k, without_scale = list(frames), [], 0, False
     moved, to_start = mathutils.Matrix(), None
+    carried = types.SimpleNamespace(movements=movements if movements is not None
+                                    else anim.movements if anim is not None else [])
     while k < len(frames):
         f = frames[k]
         scene.frame_set(f)
@@ -749,8 +752,8 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
         if without_scale:
             world = [_rows(moved @ _without_scale(pb.matrix), scale) if pb is not None else w
                      for pb, w in zip(pbs, world)]
-        if root_motion_in_keys and anim is not None and anim.movements:
-            off = mdl_mod.mat_inverse(mdl_mod.root_motion_matrix(anim, f))
+        if root_motion_in_keys and carried.movements:
+            off = mdl_mod.mat_inverse(mdl_mod.root_motion_matrix(carried, f - frames[0]))
             world = [mdl_mod.mat_mul(off, w) for w in world]
         local = write_mod.local_from_world(m, world)
         for i, pb in enumerate(pbs if own is not None else ()):
@@ -3791,12 +3794,12 @@ def replacing_poses(context, arm_obj, m, frames, scale, anim, action, mode, samp
     """(poses, movements) of the assigned action written over `anim`. `movements` is None
     where the file's blocks stand as they are, and `poses` None where the user answered to
     leave the action out."""
-    in_keys = action.get("vtmb_root_motion")
+    last, in_keys = len(frames) - 1, action.get("vtmb_root_motion")
 
-    def read(taken_out=False):
+    def read(blocks=None, taken_out=False):
         return read_poses(context, arm_obj, m, frames, scale, anim,
                           root_motion_in_keys=taken_out, keep_missing=keep_missing,
-                          object_motion=sampler.object_motion)
+                          object_motion=sampler.object_motion, movements=blocks)
 
     if mode != "keep":
         poses = read()
@@ -3806,16 +3809,35 @@ def replacing_poses(context, arm_obj, m, frames, scale, anim, action, mode, samp
         # the rise and sway of a run cycle stay in the keys.
         movements, poses = write_mod.extract_root_motion(m, poses)
         return poses, movements if mode == "extract" else []
-    if anim.movements and in_keys is None:
+    blocks = None
+    if anim.movements and (in_keys is None or anim.movements[-1].endframe != last):
         poses = read()
         if poses is None:
             return None, None
-        # No import made this action, so nothing but its path says whether the travel of the
-        # file's blocks, which an earlier export may have taken from it, is in it.
-        start, stop, end = poses[0][0][0], poses[-1][0][0], anim.movements[-1].position
-        in_keys = (math.dist([stop[i] - start[i] for i in (0, 1)], end[:2])
-                   < math.dist(stop[:2], start[:2]))
-    return read(bool(in_keys and root_motion_in_keys)), None
+        path = [p[0][0] for p in poses]
+        if in_keys is None:
+            # No import made this action, so nothing but its path says whether the travel of
+            # the file's blocks, which an earlier export may have taken from it, is in it.
+            end = anim.movements[-1].position
+            in_keys = (math.dist([path[-1][i] - path[0][i] for i in (0, 1)], end[:2])
+                       < math.dist(path[-1][:2], path[0][:2]))
+        if anim.movements[-1].endframe != last:
+            blocks = _fitting_movements(anim, path, in_keys and root_motion_in_keys)
+    return read(blocks, bool(in_keys and root_motion_in_keys)), blocks
+
+
+def _fitting_movements(anim, path, in_keys):
+    """`anim`'s blocks over the length of `path`, the root bone's position per frame: played
+    over the new length, or cut or held where that is closer to a path that has the travel."""
+    last = len(path) - 1
+
+    def off(blocks):
+        a = types.SimpleNamespace(movements=blocks)
+        return sum(math.dist([p[i] - path[0][i] for i in (0, 1)],
+                             mdl_mod.anim_position(a, f)[0][:2]) for f, p in enumerate(path))
+
+    ways = [write_mod.movements_over(anim, last, stretch) for stretch in (True, False)]
+    return min(ways, key=off) if in_keys else ways[0]
 
 
 def emit_include_actions(context, arm_obj, source, scale, content=None, root_motion="keep",
