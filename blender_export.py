@@ -1913,11 +1913,11 @@ def mdl_digest(data):
 
 
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0,
-                  placed=()):
+                  placed=(), emptied=()):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
     `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, an origin None for a
-    vertex the scene has not got, with (slot, skinref) for each new mesh.
-    [(object, why not)]."""
+    vertex the scene has not got, with (slot, skinref) for each new mesh. `emptied` holds the
+    models written with no mesh for an object with no faces. [(object, why not)]."""
     w = mdl_mod.Mdl(source, data)
     written = {(bi, mi): mo for bi, mi, _bp, mo in mesh_mod.models_of(w)}
     jobs = []
@@ -1928,6 +1928,14 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
             wrote = tuple(f for f in fields if key in cells)
         jobs.append((obj, written.get(key), 1.0, numbering.get(key), drops.get(key, ()),
                      wrote))
+    for key, claimants in sorted(_model_claims(m, source).items()):
+        for obj in claimants:
+            # `faceless_emptied`'s objects are in `mesh_objects`, and their models are as empty.
+            if obj.as_pointer() in _faceless_objects_left_out or key in emptied:
+                jobs = [job for job in jobs if job[0] != obj]
+                n = len(obj.get("vtmb_meshes") or ())
+                jobs.append((obj, written.get(key), 1.0, ([[]] * n, [None] * n, ()), range(n),
+                             ()))
     for row in appended:
         if row["stamped"]:
             jobs.append((row["object"], written.get((row["bodypart"], 0)), scale,
@@ -11050,7 +11058,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if mesh["new_meshes"]:
             widen_skin_table(d, arm_obj)
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
-                                          mesh_fields, appended, scale, placed)
+                                          mesh_fields, appended, scale, placed,
+                                          faceless_emptied)
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
                                                        eyes["at"])

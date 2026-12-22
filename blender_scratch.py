@@ -215,7 +215,8 @@ def original_runs(obj, me, why=None, carry=None, empty=(), place_by_slot=True):
         why = []
     spec = obj.get("vtmb_meshes")
     if not spec:
-        why.append("the object carries no vtmb_meshes, so it came from no .mdl import")
+        why.append("the object carries no vtmb_meshes, so it came from no .mdl import"
+                   if spec is None else "the file's model has no mesh")
         return None
     ident = identity_map(obj, me)
     if ident is None:

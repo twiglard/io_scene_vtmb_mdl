@@ -127,7 +127,8 @@ def _format_bits(v, mesh, lod):
     """The vertex-format bit a new group of this mesh takes, and the file's `+0x07` byte.
 
     The format bit is one value per mesh in every shipped file, and `+0x07` is padding
-    constant within a file, so any group supplies it.
+    constant within a file, so any group supplies it. A file with no group, which an emptied
+    model leaves, takes `seed`'s.
     """
     fmt = W.SG_VERTS_ARE_BONED | W.SG_VERTS_ARE_PLAIN
     near = list(mesh.groups) + [g for e in lod.meshes for g in e.groups]
@@ -136,7 +137,7 @@ def _format_bits(v, mesh, lod):
     for g in near + every:
         if g.flags & fmt:
             return g.flags & fmt, every[0].unk07
-    return None, 0
+    return W.SG_VERTS_ARE_BONED, 0
 
 
 def _cloth_row(src_mesh, li):
@@ -250,10 +251,6 @@ def _repartition(mesh, src_mesh, new, verts, v, lod, fixed_function, force_no_fl
             spare.remove(g)
         else:
             fmt, pad = _format_bits(v, mesh, lod)
-            if fmt is None:
-                raise ValueError("bodypart %d model %d mesh %d needs a new strip group "
-                                 "and no group in the file says which vertex format it "
-                                 "takes" % (i, j, k))
             g = W.Group(fmt | (W.SG_IS_HW_SKINNED if hw else 0)
                         | (W.SG_IS_FLEXED if fx else 0)
                         | (W.SG_IS_CLOTH if cloth else 0), pad)
