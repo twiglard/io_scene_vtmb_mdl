@@ -587,6 +587,12 @@ def pin_first(obj, verts, faces, group, scale=1.0):
             [tuple(at[c] for c in f) for f in faces], npin, order)
 
 
+def is_flip_normals_on(obj):
+    """Whether the Flip normals box is on. With no key nobody has set it, and it is on:
+    4558 of the 4681 vertices of the 20 shipped one-sided sheets carry the bit."""
+    return bool(obj.get("vtmb_cloth_flip", True))
+
+
 def flip_flags(obj, origins):
     """One flip bit per output vertex, from the mesh attribute or from the object key.
 
@@ -597,7 +603,7 @@ def flip_flags(obj, origins):
     """
     per_vertex = _point_ints(obj.data, "vtmb_cloth_flip")
     if per_vertex is None:
-        return bool(obj.get("vtmb_cloth_flip"))
+        return is_flip_normals_on(obj)
     return [bool(per_vertex[vi]) for vi in origins]
 
 

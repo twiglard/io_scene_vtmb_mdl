@@ -696,13 +696,6 @@ def _cloth_get(obj, key):
     return bool(obj.get(key))
 
 
-def _cloth_set(obj, key, value):
-    if value:
-        obj[key] = True
-    elif key in obj:
-        del obj[key]
-
-
 def _cloth_on_set(obj, value):
     """Stores 0 rather than deleting the key: absent is a scene imported before the import
     stamped it, which the export refuses, and 0 is the box unticked, which removes it."""
@@ -4347,9 +4340,12 @@ def register_props():
         set=_cloth_on_set)
     bpy.types.Object.vtmb_cloth_flip_on = bpy.props.BoolProperty(
         name="Flip normals", description="Bit 15 of every particle index, which flips the "
-                                         "cloth normal the solver hands the draw path",
-        get=lambda self: _cloth_get(self, "vtmb_cloth_flip"),
-        set=lambda self, v: _cloth_set(self, "vtmb_cloth_flip", v))
+                                         "cloth normal the solver hands the draw path. On "
+                                         "until changed, as on the game's own one-sided "
+                                         "sheets. A two-sided sheet has it on one side "
+                                         "whatever this says",
+        get=blender_scratch.is_flip_normals_on,
+        set=lambda self, v: self.__setitem__("vtmb_cloth_flip", int(v)))
     bpy.types.Object.vtmb_cloth_preset_name = bpy.props.EnumProperty(
         name="Preset", items=_cloth_preset_items,
         description="One of the 17 (scale, s) pairs the shipped objects use. It supplies "

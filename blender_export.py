@@ -4358,8 +4358,8 @@ def cloth_flip_bits(obj, origins):
     Bit 15 of `mstudiomesh_t +0x34` negates that vertex's normal, and 63 of the 84 shipped
     meshes set it on some vertices and not others, so the import stamps it per vertex. A scene
     carrying neither the attribute nor the object key has said nothing and the file's own bit
-    stands: `blender_scratch.flip_flags` answers False there, which is right for a sheet
-    authored from nothing and would clear every flip in the file on a donor.
+    stands: `blender_scratch.flip_flags` answers True there, which is right for a sheet
+    authored from nothing and would set every flip in the file on a donor.
     """
     from . import blender_scratch as scratch_mod
     if (obj.data.attributes.get("vtmb_cloth_flip") is None
