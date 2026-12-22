@@ -411,6 +411,20 @@ def _report_restored_normals(op, objs):
                       % (num_kept, name))
 
 
+def _report_modifiers(op, objs):
+    """Name the modifiers of each written object that the file leaves out: all but Armature,
+    whose job the vertex weights do in the game."""
+    for obj in objs:
+        names = [m.name for m in obj.modifiers
+                 if m.type != "ARMATURE" and (m.show_viewport or m.show_render)]
+        if names:
+            one = len(names) == 1
+            op.report({"WARNING"}, "%s is written without its modifier%s %s: apply %s first "
+                                   "to export what %s"
+                      % (obj.name, "" if one else "s", ", ".join(names),
+                         "it" if one else "them", "it does" if one else "they do"))
+
+
 def _report_placed(op, moved, mesh=None):
     """Say of each object `placed` baked what the file holds of its move. `mesh` is the donor
     path's report, and None on the no-donor path, which writes every field of every object.
@@ -2141,6 +2155,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         mesh = r["mesh"]
         _report_restored_normals(self, objs)
         _report_placed(self, moved, mesh)
+        _report_modifiers(self, objs)
         if mesh.get("blanked"):
             self.report({"INFO"}, "%d model%s of %s written with no vertex, the object "
                                   "deleted from the scene: %s"
@@ -3706,6 +3721,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unwritable(self, r.get("unwritable"))
         _report_restored_normals(self, meshes)
         _report_placed(self, moved)
+        _report_modifiers(self, meshes)
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:
             self.report({"INFO"}, "wrote %d skin families" % r["skin_families"])
