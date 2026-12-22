@@ -106,6 +106,8 @@ class Question(SceneRefused):
 
 answers = {}
 _ignored_stale_objects = set()
+# Pointers of the mesh objects with no faces that the running export writes as if deleted.
+_faceless_objects_left_out = set()
 # Pointers of the objects the user picked, for the running export, to write a model that
 # several objects claim. The other claimants are left out.
 picked_model_objects = set()
@@ -894,12 +896,14 @@ def mesh_objects(m, source):
     A model more than one object claims is left out rather than settled by `bpy.data`
     order: `duplicate_models` is what names it and `export_actions` asks about it. This
     does not raise, the export dialog drawing through it (`__init__._mesh_status`). An
-    object the running export ignores for its stale stamps is left out too.
+    object the running export ignores for its stale stamps, or leaves out for having no
+    faces, is left out too.
     """
     out = {}
     for key, objs in _model_claims(m, source).items():
         obj = _one_model(objs)
-        if obj is not None and obj.as_pointer() not in _ignored_stale_objects:
+        if (obj is not None and obj.as_pointer() not in _ignored_stale_objects
+                and obj.as_pointer() not in _faceless_objects_left_out):
             out[key] = obj
     return out
 
@@ -1992,6 +1996,38 @@ def _offer_rebuild_within_vertex_limit(asked, choices, rebuild, meshes):
     return asked
 
 
+def _keep_file_mesh_choice(name):
+    return ("keep", "Keep the file's mesh",
+            "%s's model is written as the file has it, and the rest as the scene has it" % name)
+
+
+def ask_about_faceless_meshes(m, source, deletion_blanks):
+    """{(bodypart, model)} to write with no vertex, after asking about each scene mesh with
+    no faces. `deletion_blanks` is whether the export writes a model whose object is gone
+    with no vertex, and there Leave adds the object to `_faceless_objects_left_out` instead."""
+    out = set()
+    for key, obj in sorted(mesh_objects(m, source).items()):
+        if obj.data.polygons:
+            continue
+        if deletion_blanks:
+            what = "as deleting the object would"
+        else:
+            what = ("where deleting the object would keep the file's mesh, since this scene's "
+                    "import did not make an object for every model")
+        got = ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name,
+                  [_keep_file_mesh_choice(obj.name),
+                   ("leave", "Leave the mesh out",
+                    "%s's model is written with no vertex, shape key or eyeball, %s, and the "
+                    "rest as the scene has it" % (obj.name, what))])
+        if got != "leave":
+            continue
+        if deletion_blanks:
+            _faceless_objects_left_out.add(obj.as_pointer())
+        else:
+            out.add(key)
+    return out
+
+
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                  donor_tris=None, place=None, empty=()):
     """One model's geometry replaced from the scene, its per-mesh triangles and its edits.
@@ -2028,9 +2064,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
-    keep = [("keep", "Keep the file's mesh",
-             "%s's model is written as the file has it, and the rest as the scene has it"
-             % obj.name)]
+    keep = [_keep_file_mesh_choice(obj.name)]
     if not obj.data.polygons:
         ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name, keep)
         return None
@@ -7692,6 +7726,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "per model, so unparent all but one from the armature, or clear vtmb_index and "
             "the bodypart stamps on the copies"
             % (", ".join(repr(n) for n in names), label))
+    faceless_emptied = (set() if anim_only else
+                        ask_about_faceless_meshes(m, source,
+                                                  rewrite or blanks_here(arm_obj, source)))
     # Before `bone_map` raises on an unresolvable one, and before the appends make each copy
     # a bone of the file in its own right.
     dup_bones = duplicate_bones(m, arm_obj)
@@ -8070,6 +8107,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if key in eye_drops:
             cells.pop(key, None)
             rebuild[key] = obj
+    for key in faceless_emptied:
+        cells.pop(key, None)
+        rebuild.pop(key, None)
     for bi, mi, name in blank or ():
         drops[(bi, mi)] = set(range(len(d.bodyparts[bi].kids[mi].kids)))
         mesh["blanked" if blanks else "unmeshed"].append(name)
@@ -8187,7 +8227,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["stray_groups"].append((x["name"], odd))
 
     # Before the flexes, since add_flex stops first on a mesh past 32767 vertices.
-    emptied = models_past_vertex_limit(d) | stale_emptied
+    emptied = models_past_vertex_limit(d) | stale_emptied | faceless_emptied
     emptied_names = set()
     for bi, mi in emptied:
         mr = d.bodyparts[bi].kids[mi]
@@ -8341,6 +8381,7 @@ def export_actions(*args, **kwargs):
         return _export_actions(*args, **kwargs)
     finally:
         _ignored_stale_objects.clear()
+        _faceless_objects_left_out.clear()
         picked_model_objects.clear()
 
 
