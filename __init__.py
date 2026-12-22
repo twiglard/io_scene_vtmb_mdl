@@ -2209,14 +2209,15 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                       "filetype 0, 44 bytes of floats per vertex" % (name, ft))
         for x in mesh.get("appended") or ():
             self.report({"INFO"}, "%s appended as bodypart %d, one model of %d vertices "
-                                  "and %d triangles%s%s"
+                                  "and %d triangles%s"
                         % (x["name"], x["bodypart"], x["verts"], x["tris"],
-                           "; %s not written" % " and ".join(x["unwritten"])
-                           if x["unwritten"] else "",
                            "" if x["stamped"] else "; not stamped, since the armature "
                            "still describes %s" % os.path.basename(src)))
             for material, drawn in x["skins"]:
                 self.report({"INFO"}, "%s: its mesh of %r %s" % (x["name"], material, drawn))
+        for name, n in mesh.get("appended_without_flexes") or ():
+            self.report({"WARNING"}, "%s: %d shape key%s not written, since Shape keys as "
+                                     "flexes is not ticked" % (name, n, "" if n == 1 else "s"))
         for name, why in mesh.get("not_appended") or ():
             self.report({"WARNING"}, "%s claims no model of %s and was not appended: %s"
                         % (name, os.path.basename(src), why))

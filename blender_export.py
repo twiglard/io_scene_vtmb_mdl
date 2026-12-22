@@ -1874,6 +1874,7 @@ def _skin_ref_text(d, ref):
 
 def append_models(d, objs, bone_index, family, added, scale=1.0, shown=None):
     """Each object appended as a bodypart of one model, read as the no-donor path reads it.
+    The caller writes the shape keys, once it knows which models are past the vertex limit.
 
     ([row], {(bodypart, 0, mesh): triangles}, [(object name, why not appended)])."""
     from . import blender_scratch as scratch_mod
@@ -1898,15 +1899,10 @@ def append_models(d, objs, bone_index, family, added, scale=1.0, shown=None):
         d.faces.pop()
         for k, (_r, _v, tris) in enumerate(meshes):
             faces[(bi, 0, k)] = list(tris)
-        unwritten = []
-        keys = obj.data.shape_keys
-        if keys is not None and len(keys.key_blocks) > 1:
-            n = len(keys.key_blocks) - 1
-            unwritten.append("%d shape key%s" % (n, "" if n == 1 else "s"))
         rows.append({"object": obj, "name": obj.name, "bodypart": bi, "slots": slots,
                      "partition": why is None, "verts": sum(len(v) for _r, v, _t in meshes),
                      "tris": sum(len(t) for _r, _v, t in meshes),
-                     "unskinned": unskinned, "unwritten": unwritten, "stamped": False,
+                     "unskinned": unskinned, "stamped": False,
                      "origins": origins, "carry": carry,
                      "skins": [(mats[s].name, _skin_ref_text(d, ref))
                                for s, ref, _n in slots
@@ -3103,7 +3099,7 @@ def _file_mesh_run(d, bi, mi, k, donor_tris, place):
 
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                  donor_tris=None, place=None, empty=(), remake_cloth=False,
-                 meshes_from_file=()):
+                 meshes_from_file=(), are_flexes_rewritten=False):
     """One model's geometry replaced from the scene, its per-mesh triangles and its edits.
 
     Refuses a renumbering the file cannot absorb rather than dropping what it would break:
@@ -3146,6 +3142,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
 
     `edits["without"]` holds the file meshes that no face is on and the user answered to
     leave out, written with no vertex as those in `empty` are.
+
+    `are_flexes_rewritten` says that the caller writes every flex of the model from the
+    shape keys, so a lost numbering loses none.
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -3197,6 +3196,11 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     if not kept:
         carries = []
         has_flexes = any(x.kids for x in mr.kids)
+        if are_flexes_rewritten:
+            build_mod.clear_flexes(d, bi, mi)
+            has_flexes = False
+        elif has_flexes and _is_split_as_in_file(mr, runs, donor_tris, place):
+            has_flexes = False
         if has_flexes:
             carries.append("morph targets, which are keyed by vertex")
         if cloth:
@@ -3335,6 +3339,28 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             "carry": carry if kept else None,
             "regenerated": isinstance(outcome, dict) and "renumbered" not in outcome}
     return faces, unskinned, kept, edits
+
+
+def _is_split_as_in_file(mr, runs, donor_tris, place):
+    """Whether `runs`, split with no tag to number them by, number the vertices as model `mr`
+    of the file does: the same triangles, and most vertices where the file has them."""
+    if struct.unpack_from("<i", mr.raw, 0x9c)[0] or donor_tris is None:
+        return False
+    counts = [struct.unpack_from("<i", x.raw, 0x08)[0] for x in mr.kids]
+    if [len(v) for _s, v, _f in runs] != counts:
+        return False
+    tris, at = [], 0
+    for _s, verts, faces in runs:
+        tris += [tuple(at + i for i in t) for t in faces]
+        at += len(verts)
+    if _canon_faces(tris) != _canon_faces(donor_tris):
+        return False
+    move = mathutils.Matrix(place) if place is not None else mathutils.Matrix()
+    num_in_place = sum(
+        1 for i, v in enumerate(v for _s, verts, _f in runs for v in verts)
+        if (move @ mathutils.Vector(struct.unpack_from("<3f", mr.extra["verts"], i * 44 + 12))
+            - mathutils.Vector(v[0])).length <= build_mod.PLACED_POSITION_TOL)
+    return num_in_place * 2 > at
 
 
 def moved_by_shape_keys(obj, members):
@@ -3577,6 +3603,24 @@ def key_flex(name, names, descs, targets):
     return fd, t
 
 
+def key_coordinates(obj, kb, base):
+    """Where Blender draws each vertex with `kb` alone at value 1, `base` being the first
+    key's coordinates: `kb` adds its difference from the key it is relative to, times each
+    vertex's weight in its vertex group."""
+    co = [tuple(v.co) for v in kb.data]
+    first = obj.data.shape_keys.key_blocks[0]
+    group = obj.vertex_groups.get(kb.vertex_group) if kb.vertex_group else None
+    if kb.relative_key == first and group is None:
+        return co
+    rel = base if kb.relative_key == first else [tuple(v.co) for v in kb.relative_key.data]
+    weights = [1.0] * len(co)
+    if group is not None:
+        weights = [sum(g.weight for g in v.groups if g.group == group.index)
+                   for v in obj.data.vertices]
+    return [tuple(b[c] + w * (p[c] - r[c]) for c in range(3))
+            for b, w, p, r in zip(base, weights, co, rel)]
+
+
 def moved_vertices(co, base):
     return [i for i in range(len(co))
             if max(abs(co[i][c] - base[i][c]) for c in range(3)) > 1e-6]
@@ -3684,7 +3728,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
     build_mod.clear_flexes(d, bi, mi)
     nkeys = nrec = skipped = nnew = 0
     for kb in blocks[1:]:
-        co = [tuple(v.co) for v in kb.data]
+        co = key_coordinates(obj, kb, base)
         moved = moved_vertices(co, base)
         fd, t = key_flex(kb.name, names, descs, targets)
         # A key with no stamp claims no file record: it is one the user made.
@@ -3751,6 +3795,8 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
                 per_mesh.setdefault(k, []).append((j, delta, ndelta))
         if not per_mesh:
             continue
+        # What an earlier export wrote of a key with no stamp is replaced here, not lost.
+        claimed.add((fd, build_mod.flex_target_key(build_mod.FLEX_TARGET if t is None else t)))
         nkeys += 1
         nnew += not slot
         for k in sorted(per_mesh):
@@ -3761,6 +3807,13 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
     _file_order(meshes, rank)
     two["gone"] = _unclaimed(held, claimed, names, descs, targets)
     return nkeys, nrec, skipped, None, two
+
+
+
+def has_shape_keys(obj):
+    """Whether `obj` has a shape key past the first, which only gives the rest positions."""
+    keys = obj.data.shape_keys
+    return keys is not None and len(keys.key_blocks) > 1
 
 
 def prestamp_flexes(obj):
@@ -11234,6 +11287,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     flex_sources = {}
     # The eyeball records whose lid morphs went with a rebuild the user answered.
     lids_dropped = []
+    flexes_by_origin = []
     # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.
     if family is None:
         family = int(arm_obj.get("vtmb_skin_family") or 0)
@@ -11247,11 +11301,13 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                         off_bone0(obj, mo, bone_index)
                                         if "weights" in mesh_fields else 0))
         tri = donor_faces.get((bi, mi))
+        rewritten = write_flexes and bool(obj.get("vtmb_appended")) and has_shape_keys(obj)
         rebuilt = rebuild_cell(
             d, obj, bi, mi, bone_index, mesh_fields,
             list(tri.elements()) if tri else None, place=place_of.get((bi, mi)),
             empty=eye_drops.get((bi, mi), set()) | eyes_from_file.get((bi, mi), set()),
-            remake_cloth=write_cloth, meshes_from_file=eyes_from_file.get((bi, mi), ()))
+            remake_cloth=write_cloth, meshes_from_file=eyes_from_file.get((bi, mi), ()),
+            are_flexes_rewritten=rewritten)
         if rebuilt is None:
             kept_models.add((bi, mi))
             continue
@@ -11289,6 +11345,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             cloth_maps[(bi, mi)] = edits["cloth_map"]
         numbering[(bi, mi)] = (edits["origins"], edits["carry"], [x[1:3] for x in new])
         flex_sources[(bi, mi)] = (edits["carry"], edits["copied"], edits["emptied_flexes"])
+        if rewritten and all(x is None for x in edits["carry"]):
+            flexes_by_origin.append((obj, bi, mi, edits["origins"]))
         if not write_flexes:
             copied, unmatched = build_mod.copy_flexes(d, bi, mi, edits["origins"],
                                                       edits["carry"], edits["copied"],
@@ -11382,12 +11440,15 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scene[key] = [x for x in scene.get(key) or () if x[0] not in emptied_names]
     appended = [x for x in appended if (x["bodypart"], 0) not in emptied]
     if write_flexes:
+        from . import blender_scratch as scratch_mod
         # After the geometry, because add_flex bounds every key against the mesh's
         # numvertices as written and a rebuild has just changed it.
         found = mesh_objects(m, source)
         for (bi, mi, _bp, _mo) in mesh_mod.models_of(m):
             obj = found.get((bi, mi))
             if obj is None or (bi, mi) in flexes_left_out | emptied | kept_models:
+                continue
+            if any(row[1:3] == (bi, mi) for row in flexes_by_origin):
                 continue
             with (_mesh_at_file_placement(obj, held_of[bi, mi])
                   if (bi, mi) in held_of and (bi, mi) in cells else contextlib.nullcontext()):
@@ -11404,6 +11465,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["flex_skipped"] += skipped
             if why:
                 mesh["flex_refused"].append((obj.name, why))
+        for obj, bi, mi, origins in flexes_by_origin + [
+                (x["object"], x["bodypart"], 0, x["origins"]) for x in appended]:
+            if (bi, mi) not in emptied:
+                k, r = scratch_mod.add_mesh_flexes(d, obj, bi, origins, scale, mi)
+                mesh["flexes"] += k
+                mesh["flex_records"] += r
     # A dropped mesh's morphs leave with it, so nothing below may count on them.
     lidded = _take_dropped_flexes(d, drops)
     # Whether or not the keys were written: a rule deleted in the panel leaves its flex
@@ -11552,6 +11619,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
                                                        eyes["at"])
             scene["lids_unstamped"] = unstamp_lid_flexes(d, m, arm_obj, lids_dropped)
+    if not write_flexes:
+        mesh["appended_without_flexes"] = [
+            (x["name"], len(x["object"].data.shape_keys.key_blocks) - 1)
+            for x in appended if has_shape_keys(x["object"])]
     mesh["appended"] = [dict((k, v) for k, v in x.items()
                              if k not in ("object", "origins", "carry"))
                         for x in appended]

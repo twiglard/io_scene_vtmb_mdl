@@ -834,8 +834,8 @@ def meshless_model(d, allowed):
     return True
 
 
-def add_mesh_flexes(d, obj, bi, origins, scale=1.0):
-    """One mstudioflex_t per shape key per written mesh it moves. (keys, records).
+def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0):
+    """One mstudioflex_t per shape key per mesh of model `mi` it moves. (keys, records).
 
     Every key is encoded, none carried: the written numbering is Blender's and not the
     file's. A vertex a seam split takes the key's delta on every copy. An object imported
@@ -867,7 +867,7 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0):
     targets = obj.get("vtmb_flex_targets") or []
     nkeys = nrec = 0
     for kb in blocks[1:]:
-        co = [tuple(v.co) for v in kb.data]
+        co = export_mod.key_coordinates(obj, kb, base)
         moved = export_mod.moved_vertices(co, base)
         per_mesh = {}
         for vi, delta, ndelta in export_mod.key_deltas(me, co, base, base_n, moved, scale,
@@ -880,7 +880,7 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0):
         nkeys += 1
         for k in sorted(per_mesh):
             recs = sorted(per_mesh[k])
-            build_mod.add_flex(d, bi, 0, k, fd, recs, t)
+            build_mod.add_flex(d, bi, mi, k, fd, recs, t)
             nrec += len(recs)
     return nkeys, nrec
 
