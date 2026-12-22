@@ -1308,7 +1308,8 @@ def _stamp_cloth(obj, model, verts, nth=0):
     out = []
     if nth == 1:
         out.append("%s has %d cloth objects. The Cloth panel shows and changes the first "
-                   "alone, and an export with a donor reads no edit of the others"
+                   "alone, and an export with a donor writes the others' settings, normal "
+                   "flips and pins as the file has them"
                    % (obj.name, len(row0)))
     c = row0[nth]
     obj["vtmb_cloth"] = 1

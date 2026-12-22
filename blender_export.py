@@ -5939,16 +5939,17 @@ def _d2(p, q):
     return sum((a - b) ** 2 for a, b in zip(p, q))
 
 
-def cloth_sigma_edges(obj, pv, springs, ns0, pos):
+def cloth_sigma_edges(obj, pv, springs, ns0, pos, nth=0):
     """{group-0 spring: the sigma the mesh edge carrying it holds}, empty where none does.
 
     `cloth.edge_keys` is the resolution and the import stamps the attribute through the same
     call, so a spring reaches the edge it was written to. 289 of the corpus's 30 623 group-0
     springs reach none and are absent here, which leaves them the value the file holds.
-    `pv` names Blender vertices and `pos` is the file's position per Blender vertex.
+    `pv` names Blender vertices and `pos` is the file's position per Blender vertex. `nth` is
+    `cloth.nth_cloth_name`'s here and in the two functions below.
     """
     me = obj.data
-    att = me.attributes.get("vtmb_cloth_sigma")
+    att = me.attributes.get(cloth_mod.nth_cloth_name("vtmb_cloth_sigma", nth))
     if att is None or att.domain != "EDGE" or len(att.data) != len(me.edges):
         return {}
     buf = [0.0] * len(me.edges)
@@ -5964,7 +5965,7 @@ def cloth_sigma_edges(obj, pv, springs, ns0, pos):
 # pins, and the group existing before its meaning changed is what absence cannot separate.
 CLOTH_PIN_VERSION = (0, 2, 51)
 
-def cloth_flip_bits(obj, origins):
+def cloth_flip_bits(obj, origins, nth=0):
     """The scene's cloth normal flip per output vertex, or None where the scene never said.
 
     Bit 15 of `mstudiomesh_t +0x34` negates that vertex's normal, and 63 of the 84 shipped
@@ -5974,10 +5975,10 @@ def cloth_flip_bits(obj, origins):
     authored from nothing and would set every flip in the file on a donor.
     """
     from . import blender_scratch as scratch_mod
-    if (obj.data.attributes.get("vtmb_cloth_flip") is None
-            and obj.get("vtmb_cloth_flip") is None):
+    name = cloth_mod.nth_cloth_name("vtmb_cloth_flip", nth)
+    if obj.data.attributes.get(name) is None and obj.get(name) is None:
         return None
-    return scratch_mod.flip_flags(obj, origins)
+    return scratch_mod.flip_flags(obj, origins, nth)
 
 
 def cloth_flip_moves(cl, offsets, flips, col):
@@ -6019,7 +6020,7 @@ def cloth_flip_moves(cl, offsets, flips, col):
     return out, other
 
 
-def cloth_pin_set(obj, pv, npart):
+def cloth_pin_set(obj, pv, npart, nth=0):
     """(the particles the scene pins, the group members naming no particle), or None.
 
     The pin set is spelled by the particle ORDER -- [0, numfixed) is pinned and nothing else
@@ -6029,7 +6030,8 @@ def cloth_pin_set(obj, pv, npart):
     which is a scene that has never said and keeps the file's own pins.
     """
     from . import blender_scratch as scratch_mod
-    name = str(obj.get("vtmb_cloth_pin_group") or scratch_mod.PIN_GROUP)
+    name = str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
+               or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth))
     vg = obj.vertex_groups.get(name)
     if vg is None:
         return None
@@ -6518,6 +6520,57 @@ def cloth_bumpmaps(m, content):
     return hits, unread
 
 
+def _changes_to_later_cloths(obj, cl, scene, ident=None):
+    """[(offset into cl["data"], springs, particles moved, [what an export doesn't write])] of
+    each cloth object of row 0 after the first, where the scene changed it. `scene` is
+    `cloth_edits`' and `ident`, for a model written with the file's mesh, the file vertices
+    found in the object."""
+    vertex, rest, rest_b, offsets = scene
+    data, cols, me, out = cl["data"], cl["cols"], obj.data, []
+    row0 = [(k, at) for k, at in cl["slots"] if k // cols == 0]
+    on_first = cloth_flip_bits(obj, vertex) if ident is None else None
+    for nth, (k, at) in enumerate(row0[1:], 1):
+        scale, npart, nfix, ns0, _spoff, pv, springs = _cloth_header(data, at)
+        if not springs or any(v >= len(vertex) for v in pv):
+            continue
+        pv_b, was = [vertex[v] for v in pv], [rest[v] for v in pv]
+        moved = 0 if ident is not None else sum(
+            _d2(tuple(me.vertices[v].co), w) > CLOTH_MIN_D2 for v, w in zip(pv_b, was))
+        r = cloth_mod.recover(scale, springs, ns0, was)
+        named = {key: obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth))
+                 for key in ("preset", "scale", "slack", "sigma")}
+        p = cloth_mod.PRESETS.get(str(named["preset"] or ""))
+        lost = [word for word, want, has in (
+            ("gravity", p.scale if p and named["scale"] is None else named["scale"], scale),
+            ("slack", p.s if p and named["slack"] is None else named["slack"], r.slack),
+            ("sigma", named["sigma"], r.sigma))
+            if None not in (want, has) and abs(float(want) - has) > CLOTH_TOL]
+        n = sum(abs(v - (springs[q][2] - springs[q][3]) / 2.0) > CLOTH_TOL for q, v in
+                cloth_sigma_edges(obj, pv_b, springs, ns0, rest_b, nth).items())
+        if n and "sigma" not in lost:
+            lost.append("the sigma of %d spring%s" % (n, "" if n == 1 else "s"))
+        if ident is None or ident:
+            col = k % cols
+            flips = cloth_flip_bits(
+                obj, [v if ident is None else ident.get(j, 0) for j, v in enumerate(vertex)], nth)
+            n = sum(ident is None or offsets[km] + j in ident
+                    for km, j, _want in cloth_flip_moves(cl, offsets, flips, col)[0])
+            if isinstance(on_first, list):
+                # The import stamps no flip of this object into the first one's attribute.
+                n += sum(data[own_at + j] == col and on_first[offsets[km] + j]
+                         for km, ((own_at, _p34, _p38), nv) in cl["meshes"].items()
+                         for j in range(nv))
+            if n:
+                lost.append("%d vertex normal flip%s" % (n, "" if n == 1 else "s"))
+            pins = cloth_pin_set(obj, pv_b, npart, nth)
+            if pins is not None and (ident is None and pins[1] or pins[0] != {
+                    q for q in range(nfix) if ident is None or q < len(pv) and pv[q] in ident}):
+                lost.append("the pin set")
+        if moved or lost:
+            out.append((at, len(springs), moved, lost))
+    return out
+
+
 def cloth_edits(m, source, d, rebuilt=None, kept=()):
     """What each cloth-bound model's scene says that its donor bytes do not.
 
@@ -6548,7 +6601,7 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
              "springs": 0, "flattens": False, "sigma_edges": 0,
              "flips": [], "flips_other": [], "pins": None, "pins_why": None,
              "repin": False, "scene": None, "rebuilt": (bi, mi) in (rebuilt or {}),
-             "kept": (bi, mi) in kept, "unmatched": False, "unpinned": 0}
+             "kept": (bi, mi) in kept, "unmatched": False, "unpinned": 0, "later": []}
         out.append(e)
         if obj is None:
             e["why"] = "no mesh object in the scene belongs to this model"
@@ -6637,13 +6690,19 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
                 obj.vertex_groups.get(pin_group) is not None
                 or any(me.attributes.get(a) is not None
                        for a in ("vtmb_cloth_sigma", "vtmb_cloth_flip")))
+            e["later"] = _changes_to_later_cloths(obj, cl, scene, ident)
             if not (e["scale"] or e["slack"] or e["sigma"] or e["sigma_edges"] or e["flips"]
-                    or e["repin"] or e["unmatched"]):
+                    or e["repin"] or e["unmatched"] or e["later"]):
                 out.pop()
             continue
         e["moved"] = sum(1 for v, w in zip(pv_b, was)
                          if _d2(tuple(me.vertices[v].co), w) > CLOTH_MIN_D2)
         e["springs"] = len(springs)
+        e["later"] = _changes_to_later_cloths(obj, cl, scene)
+        for _at, n, moved, _lost in e["later"]:
+            if moved:
+                e["moved"] += moved
+                e["springs"] += n
         # The scene's flip and the scene's pin set, which are what the panel draws and what
         # the donor path read nowhere until now, both read through the written numbering.
         e["flips"], e["flips_other"] = cloth_flip_moves(
@@ -6738,6 +6797,18 @@ def apply_cloth(d, m, source, edits=None):
                     out["refitted"] += 1
             struct.pack_into("<2H3f", data, at + spoff + q * 16, a, b, w0, w1, rest2)
             out["springs"] += 1
+        for at in [x[0] for x in e["later"] if x[2]]:
+            _s, _n, _f, _ns0, spoff, pv, springs = _cloth_header(data, at)
+            now, was = [tuple(me.vertices[vertex[v]].co) for v in pv], [rest[v] for v in pv]
+            moved = {p for p, (nw, wz) in enumerate(zip(now, was))
+                     if _d2(nw, wz) > CLOTH_MIN_D2}
+            for q, (a, b, _w0, _w1, rest2) in enumerate(springs):
+                if max(a, b) < len(now):
+                    d2_was, d2_now = _d2(was[a], was[b]), _d2(now[a], now[b])
+                    if cloth_refit(moved, a, b, d2_was, d2_now):
+                        struct.pack_into("<f", data, at + spoff + q * 16 + 12, (
+                            rest2 / d2_was if CLOTH_KEEP_RATIO else 1.0) * d2_now)
+                        out["refitted"] += 1
         for k, j, want in e["flips"]:
             (_own_at, p34_at, _p38_at), _n = cl["meshes"][k]
             raw = struct.unpack_from("<H", data, p34_at + j * 2)[0]

@@ -2644,13 +2644,12 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "and are ignored -- %s"
                             % (e["object"] or e["model"], len(e["pins"][1]),
                                ", ".join(str(v) for v in e["pins"][1][:8])))
-            if e["flips_other"]:
+            for lost in [x[3] for x in e["later"] if x[3]]:
                 self.report({"WARNING"},
-                            "%s: %d vertex(es) of this model are driven by another cloth "
-                            "object of row 0, and an export with a donor reads the first "
-                            "alone, so their normal flip bits stay as the file has them"
-                            % (e["object"] or e["model"],
-                               sum(n for _k, n in e["flips_other"])))
+                            "%s: the scene changed %s of a cloth object of this model after "
+                            "its first, and an export with a donor writes only the first "
+                            "one's, so the file's own stay"
+                            % (e["object"], " and ".join(lost)))
             if e["unmatched"]:
                 self.report({"WARNING"},
                             "%s: the model is written as the file has it, and no scene vertex "
