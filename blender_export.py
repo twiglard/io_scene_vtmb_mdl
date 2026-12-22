@@ -8439,8 +8439,9 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     on a bone the armature lost is left to `drop_solids`. A part that makes no convex piece
     asks to leave it out or keep the donor's `.phy`. Objects claiming one solid ask which to
     write, or to add those on other bones as solids of their own. A new hull on no bone or
-    on a bone that has a solid asks, and leaving it out
-    writes the rest. A dent asks, and {} is the user keeping the donor's `.phy`.
+    on a bone that has a solid asks, and leaving it out writes the rest, as does a new hull
+    on a prop that has its one solid. A dent asks, and {} is the user keeping the donor's
+    `.phy`.
 
     A new hull where the solid's own hull was deleted takes that solid over: its values and
     limits stay the file's where the hull sets none, and nine zero limits, what Hull from
@@ -8527,12 +8528,24 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
            "deleted": [], "limits": {}, "rebuilt": [], "edited": []}
+    if prop and 0 in claims:
+        # vampire.dll's PhysModelCreate (0x1002e3a0) takes `solids[0]` whatever the count.
+        body = claims[0][0][0].name
+        for o, _fb in new:
+            ask("second_hull_on_prop", o.name,
+                "%s would be a second solid, and the game makes a prop's body from its .phy's "
+                "first solid alone, which is %s. To add it to that body, select it, then %s, "
+                "and press Ctrl+J: each loose part of the hull is a piece of the body. Nothing "
+                "was written" % (o.name, body, body),
+                [_leave_hull_out_choice(o)])
+        new = []
     if prop and new and 0 not in claims:
         names_k = [o.name for o, _ in new]
         got = names_k[0] if len(new) == 1 else ask(
             "several_hulls_for_one_solid", arm_obj.name,
             "%s are all new collision hulls, and the file's .phy is a single-body prop's, "
-            "with one solid: delete all but one. Nothing was written" % _quoted(names_k),
+            "with one solid: join them into one object (Ctrl+J), each loose part a piece of "
+            "the body, or delete all but one. Nothing was written" % _quoted(names_k),
             [(n, "Use %s" % n,
               "%s is written as the prop's one solid, the others left out of the .phy, and "
               "the rest as the scene has it" % n) for n in names_k[:3]])
@@ -8724,8 +8737,11 @@ def add_hull_solids(data, adds, m, rest, limits=None):
                     "scene has it" % (o.name, names[parent])))
             if ask("hull_with_no_ancestor_solid", o.name,
                    "%s on bone %r would be a solid with no parent solid, a ragdoll in pieces: "
-                   "give one of its ancestor bones a hull first. Nothing was written"
-                   % (o.name, fb), choices + [_leave_hull_out_choice(o)]) == "leave":
+                   "%s. Nothing was written"
+                   % (o.name, fb, "give one of the bones above it a hull first"
+                      if m.bones[at[fb]].parent >= 0 else
+                      "it is a root bone, so there is no bone above it to give a hull"),
+                   choices + [_leave_hull_out_choice(o)]) == "leave":
                 placed.pop(fb, None)
                 continue
         vol = phy_mod.surface_volume(surf)
