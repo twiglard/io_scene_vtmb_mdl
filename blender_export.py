@@ -3529,9 +3529,10 @@ def apply_springbones(d, m, arm_obj):
                  for k in range(had) if k not in drop)
     claimed = dict((renum[k], pb) for k, pb in claimed.items() if k in renum)
 
+    file_names = {v: k for k, v in bone_map(m, arm_obj).items()} if add else {}
     for pb in add:
         for b in m.bones:
-            if b.name == pb.name:
+            if b.name == file_names.get(pb.name, pb.name):
                 bi = b.index
                 break
         else:
