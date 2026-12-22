@@ -2029,7 +2029,8 @@ def ask_about_faceless_meshes(m, source, deletion_blanks):
     return out, kept
 
 
-def kept_models_missing_an_eye(d, m, source, fields, write_cloth, placed, settled):
+def kept_models_missing_an_eye(d, m, arm_obj, source, fields, write_cloth, placed, settled,
+                               renamed=None):
     """{(bodypart, model)} of the models outside `settled` whose scene mesh lost an eye's
     faces and whose rebuild is answered with the file's mesh. `rebuild_cell` asks on a copy of
     `d` here, because `apply_face` takes the eyeball out before the geometry pass."""
@@ -2046,11 +2047,20 @@ def kept_models_missing_an_eye(d, m, source, fields, write_cloth, placed, settle
         remove_cloth(trial, m, source)
     objs = mesh_objects(m, source)
     bone_index = {b.name: b.index for b in m.bones}
+    eyes = eyeball_objects(arm_obj, renamed)
     out = set()
     for (bi, mi), empty in sorted(drops.items()):
         extra = trial.bodyparts[bi].kids[mi].extra
-        extra["eyes"] = [e for i, e in enumerate(extra.get("eyes") or ())
-                         if i not in gone[bi, mi]]
+        empties = eyes.get(m.bodyparts[bi].models[mi].name) or eyes.get("") or []
+        left = []
+        for i, rec, eye in _eye_pairs(extra.get("eyes") or [], empties):
+            if i in gone[bi, mi]:
+                continue
+            if eye is not None:
+                # The scene's lid flexes decide whether Rebuild is offered.
+                _set_lid_flexes(rec.raw, _lid_flex_ids(trial, eye))
+            left.append(rec)
+        extra["eyes"] = left
         obj = objs[bi, mi]
         if rebuild_cell(trial, obj, bi, mi, bone_index, fields,
                         place=(placed or {}).get(obj.name), empty=empty) is None:
@@ -5333,6 +5343,20 @@ def lid_targets(obj, lids):
                  for k in ("vtmb_eyeball_uppertarget", "vtmb_eyeball_lowertarget"))
 
 
+def _lid_flex_ids(d, obj):
+    """The eight flexdesc indices an eyeball empty's lid flexes name. A shipped record says
+    "no lid flexes" by holding zero in all eight, never -1."""
+    lids = [str(x) for x in (obj.get("vtmb_eyeball_lidflexes") or ())]
+    if len(lids) != 8:
+        return [0] * 8
+    return [build_mod.flexdesc_index(d, x) if x else 0 for x in lids]
+
+
+def _set_lid_flexes(raw, ids):
+    struct.pack_into("<6i", raw, 0x44, *ids[:6])
+    struct.pack_into("<2i", raw, 0x74, *ids[6:])
+
+
 def _apply_eyeball(d, rec, obj, scale, out, bone=None):
     """Rewrite one mstudioeyeball_t off its empty; 1 if any field moved. `bone`, where
     given, is the file bone index the empty is on, written to +0x04."""
@@ -5355,10 +5379,7 @@ def _apply_eyeball(d, rec, obj, scale, out, bone=None):
         (obj.name, "%s[%d]" % (nm, k), t, radius, rec, at + 4 * k)
         for nm, at, v in (("uppertarget", 0x5c, upt), ("lowertarget", 0x68, lot))
         for k, t in enumerate(v) if abs(write_mod.f32(t)) >= write_mod.f32(radius)]
-    # A shipped record says "no lid flexes" by holding zero in all eight, never -1, so an
-    # empty scene list writes eight zeros and not a sentinel.
-    ids = ([build_mod.flexdesc_index(d, x) if x else 0 for x in lids]
-           if len(lids) == 8 else [0] * 8)
+    ids = _lid_flex_ids(d, obj)
     file_radius = struct.unpack_from("<f", raw, 0x18)[0]
     key = obj.get("vtmb_eyeball_radius")
     if key is not None:
@@ -5399,10 +5420,9 @@ def _apply_eyeball(d, rec, obj, scale, out, bone=None):
     struct.pack_into("<3f", raw, 0x1c, *up)
     struct.pack_into("<3f", raw, 0x28, *fw)
     struct.pack_into("<ifi", raw, 0x38, iris, iscale, glint)
-    struct.pack_into("<6i", raw, 0x44, *ids[:6])
+    _set_lid_flexes(raw, ids)
     struct.pack_into("<3f", raw, 0x5c, *upt)
     struct.pack_into("<3f", raw, 0x68, *lot)
-    struct.pack_into("<2i", raw, 0x74, *ids[6:])
     return 1
 
 
@@ -8048,8 +8068,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # Deleting every box empty writes numhitboxsets 0, which nothing else would say.
         scene["hitboxsets"] = len(d.hitboxsets)
         if arm_obj.get("vtmb_eyeballs"):
-            kept_models |= kept_models_missing_an_eye(d, m, source, mesh_fields, write_cloth,
-                                                      placed, kept_models | faceless_emptied)
+            kept_models |= kept_models_missing_an_eye(
+                d, m, arm_obj, source, mesh_fields, write_cloth, placed,
+                kept_models | faceless_emptied, eye_models)
         face = apply_face(d, m, arm_obj, scale, source, eye_models, kept_models)
         scene["face"] = face["changed"]
         scene["eyes_added"] = face["eyes_added"]
