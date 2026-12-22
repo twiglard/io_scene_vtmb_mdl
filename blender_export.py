@@ -2428,8 +2428,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     user kept the file's mesh. Where the user answered Rebuild, `edits["left_out"]` is
     (what the model was written without, the question's text, whether its flexes went).
 
-    `remake_cloth` lets a model that lost its numbering lose, unasked, the cloth an export
-    generated from this object, `edits["remake_cloth"]` telling the caller to make it again.
+    `remake_cloth` takes out the cloth an export generated from this object, asking nothing,
+    `edits["remake_cloth"]` telling the caller to make it again from the edited mesh.
 
     Faces on a slot naming no file mesh come back in `edits["new_runs"]`, a run per slot for
     `add_new_meshes`. Only where the numbering is lost does that ask first.
@@ -2447,7 +2447,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     count = len(mr.kids)
     drop_cloth = drop_flexes = False
     # A cloth object `author_cloth` made from this mesh can be made from it again.
-    remake = bool(remake_cloth and not kept and mr.extra.get("cloth")
+    remake = bool(remake_cloth and mr.extra.get("cloth")
                   and obj.get("vtmb_cloth_generated") and obj.get("vtmb_cloth"))
     cloth = None if remake else mr.extra.get("cloth")
     asked = None
@@ -4975,12 +4975,16 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     for seen in windings.values():
         seen.sort(key=turned.get, reverse=True)
     kept = _faces_wound_alike(windings)
-    two_sided = whole and any(len(seen) > 1 for seen in windings.values())
+    listed, sides = set(kept.values()), {True: set(), False: set()}
+    for t in corners:
+        f = vtxr_mod._canon(of[j] for j in t)
+        if len(set(f)) == 3:
+            sides[f in listed].update(vertex[j] for j in t)
+    # A sliver a subdivision leaves is drawn both ways too, but over one set of vertices.
+    back = sides[False] - sides[True]
+    two_sided = whole and bool(back)
     if two_sided:
-        listed = set(kept.values())
-        front = set(j for t in corners for j in t
-                    if vtxr_mod._canon(of[x] for x in t) in listed)
-        flips = [j in front for j in range(len(vertex))]
+        flips = [vi not in back for vi in vertex]
     elif whole:
         flips = [flips] * len(vertex)
 
