@@ -1689,8 +1689,9 @@ def _file_chains(d, bone_index, known):
 
 def add_springbones(d, arm_obj, bone_index):
     """Every spring bone chain the scene authors, on the bone it starts at. Returns the keys
-    `__init__._restamp_springbones` reads, "bones_gone" [(ordinal, deleted start bone)] and
-    "ends_gone" [(chain, deleted end bone, the bone it ends at now or "")].
+    `__init__._restamp_springbones` reads, "bones_gone" [(ordinal, deleted start bone)],
+    "ends_gone" [(chain, deleted end bone, the bone it ends at now or "")] and "not_in_scene",
+    where the imported file cannot be read the ordinals below the last that no bone carries.
 
     The donor path matches a chain to a record by the ordinal the import stamped; there is
     no file to match against here, so the chains an import stamped keep their order and the
@@ -1704,10 +1705,15 @@ def add_springbones(d, arm_obj, bone_index):
     deleted end bone passes to the bone above it, and to none where that is the start.
     """
     claimed, add, drop = export_mod.spring_chains(arm_obj)
-    unread, gone = _file_chains(d, bone_index, {**claimed, **drop})
+    known = {**claimed, **drop}
+    unread, gone = _file_chains(d, bone_index, known)
     claimed.update(unread)
+    file_bones = getattr(d, "file_bones", None)
+    lost = (sorted(set(range(max(known, default=0))) - set(known))
+            if file_bones is not None and file_bones.file is None else [])
     ends = stash_bones(arm_obj, bone_index)
     out = {"spring_added": [], "spring_stamps": {}, "bones_gone": gone, "ends_gone": [],
+           "not_in_scene": lost,
            "spring_removed": [(k, c.name) for k, c in drop.items()] + gone,
            "spring_gone": [(c.name, c.nth) for c in drop.values()]}
     for chain in [x for _k, x in sorted(claimed.items())] + list(add):

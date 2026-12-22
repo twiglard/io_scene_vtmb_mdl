@@ -3842,6 +3842,17 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"WARNING"}, "bone %r was deleted, and with it spring bone chain%s %s "
                                      "of the imported file, which started there"
                         % (name, "" if len(ks) == 1 else "s", " and ".join(ks)))
+        lost = springs["not_in_scene"]
+        if lost:
+            self.report({"WARNING"}, "spring bone chain%s %s of the imported file %s left out: "
+                                     "no bone of the scene carries %s, and the file cannot be "
+                                     "read. A deleted bone takes its chain with it, and a "
+                                     "scene imported by an earlier version of this addon lacks "
+                                     "the second chain of a bone. Put the file back or import "
+                                     "it again to keep %s"
+                        % ("" if len(lost) == 1 else "s", ", ".join(map(str, lost)),
+                           "is" if len(lost) == 1 else "are", *(
+                               ("it", "it") if len(lost) == 1 else ("them", "them"))))
         for chain, end, now in springs["ends_gone"]:
             self.report({"WARNING"}, "spring bone chain %s ended at bone %r, which was "
                                      "deleted. It now %s" % (chain, end, "ends at %r" % now
