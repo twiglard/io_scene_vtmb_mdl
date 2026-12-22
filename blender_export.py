@@ -650,8 +650,10 @@ def read_bones(m, arm_obj, scale, blind=None):
 
     A deletion or an edit anywhere above a bone has Blender derive its `matrix_local` again,
     which moves a short bone far from the origin past REST_EPS with nobody having edited it.
-    So a bone that `is_rest_unedited` keeps its record while every record above it is kept,
-    and an edited child of one is taken against the rest those records compose to.
+    So a bone that `is_rest_unedited` keeps its record while every record above it is kept.
+    An edited child of one is taken against the rest those records compose to where Blender
+    draws the parent turned from it by more than REST_EPS, 0.15 on a bone at the 1e-4 floor
+    288 units out. Under that the two agree, and the child is taken against Blender's.
     """
     dbs = arm_obj.data.bones
     bmap = bone_map(m, arm_obj)
@@ -663,50 +665,46 @@ def read_bones(m, arm_obj, scale, blind=None):
                            % (missing[0], len(missing) - 1))
     file_of = {bmap[b.name]: k for k, b in enumerate(m.bones) if b.name in bmap}
     rest_of_kept = {}
-    # The file bones the written file leaves at their import-time rest in armature space.
-    at_import_rest = {-1}
+    # {file bone the written file leaves at its import-time rest: that rest, file units}.
+    file_rest = {-1: None}
 
-    def differs(a, b):
-        return any(abs(a[i][j] - b[i][j]) > REST_EPS for i in range(4) for j in range(4))
-
-    def record_matrix(b):
-        q = mathutils.Quaternion((b.quat[3],) + tuple(b.quat[:3]))
-        return (mathutils.Matrix.Translation(mathutils.Vector(b.pos) * scale)
-                @ q.to_matrix().to_4x4())
-
-    def file_rest(k):
-        """Armature-space rest of file bone `k`, composed off the file's records alone."""
+    def keep_file_rest(k):
         b = m.bones[k]
-        own = record_matrix(b)
-        return own if b.parent < 0 else file_rest(b.parent) @ own
+        own = mdl_mod.mat_from_quat_pos(b.quat, b.pos)
+        above = file_rest[b.parent]
+        file_rest[k] = own if above is None else mdl_mod.mat_mul(above, own)
 
     def rest(k):
         """Armature-space rest of file bone `k`, composed off the file's record where the
-        armature no longer has the bone or Blender derived its matrix again."""
+        armature no longer has the bone."""
         b = m.bones[k]
         if b.name in bmap:
-            now = dbs[bmap[b.name]].matrix_local
-            if k in at_import_rest and differs(
-                    now, stashed_matrix(arm_obj, bmap[b.name], "vtmb_rest_matrix")):
-                return file_rest(k)
-            return now
+            return dbs[bmap[b.name]].matrix_local
         if k not in rest_of_kept:
-            own = record_matrix(b)
+            q = mathutils.Quaternion((b.quat[3],) + tuple(b.quat[:3]))
+            own = (mathutils.Matrix.Translation(mathutils.Vector(b.pos) * scale)
+                   @ q.to_matrix().to_4x4())
             rest_of_kept[k] = own if b.parent < 0 else rest(b.parent) @ own
         return rest_of_kept[k]
 
     out = {}
     for k, b in enumerate(m.bones):
         if b.name not in bmap:
-            if b.parent in at_import_rest:
-                at_import_rest.add(k)
+            if b.parent in file_rest:
+                keep_file_rest(k)
             continue
         parent = reparented(m, k, dbs[bmap[b.name]], file_of, kept)
         pk = b.parent if parent is None else parent
-        local = dbs[bmap[b.name]].matrix_local
+        now = local = dbs[bmap[b.name]].matrix_local
         if pk >= 0:
-            local = rest(pk).inverted() @ local
+            local = rest(pk).inverted() @ now
         pos, quat = to_file(local, scale)
+        kept_rest = file_rest.get(pk)
+        parent_turned = kept_rest is not None and any(
+            abs(kept_rest[i][j] - rest(pk)[i][j]) > REST_EPS for i in range(3) for j in range(3))
+        if parent_turned:
+            rows = mdl_mod.mat_mul(mdl_mod.mat_inverse(kept_rest), _rows(now, scale))
+            pos, quat = to_file(mathutils.Matrix(rows + [[0.0, 0.0, 0.0, 1.0]]), 1.0)
         flags = bone_flags(arm_obj, bmap[b.name])
         # A quaternion and its negation are one rotation, so the nearer sign wins or a bone
         # the importer flipped reads as moved.
@@ -718,10 +716,10 @@ def read_bones(m, arm_obj, scale, blind=None):
                 if pk < 0 or m.bones[pk].name in bmap else None)
         if b.name in added:
             # `add_surplus_bones` took the record against the parent Blender shows.
-            moved = pk >= 0 and rest(pk) != dbs[bmap[m.bones[pk].name]].matrix_local
-        elif (parent is None and pk in at_import_rest
+            moved = parent_turned
+        elif (parent is None and pk in file_rest
                 and is_rest_unedited(arm_obj, bmap[b.name])):
-            at_import_rest.add(k)
+            keep_file_rest(k)
             moved = False
         elif base is None:
             moved = moved_from_file(m, b, pos, quat)
@@ -729,7 +727,8 @@ def read_bones(m, arm_obj, scale, blind=None):
                     and (pos != tuple(b.pos) or quat != tuple(b.quat))):
                 blind.append(b.name)
         else:
-            moved = differs(local, base)
+            moved = any(abs(local[i][j] - base[i][j]) > REST_EPS
+                        for i in range(4) for j in range(4))
         if not moved and parent is None and (flags is None or flags == b.flags):
             continue
         if not moved:
