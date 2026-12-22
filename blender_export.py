@@ -5649,9 +5649,10 @@ def apply_flex(d, m, arm_obj):
 
     (controllers, rules, added flexdescs). A rule line that does not parse asks, naming the
     line, rather than being dropped: a rule that silently vanishes takes a facial
-    expression with it and nothing downstream can tell. Leave writes the other rules. A
-    controller line that does not parse, or two controllers with one name, asks to write
-    the donor's controllers and rules, or none with no donor (`m` None).
+    expression with it and nothing downstream can tell. Leave writes the other rules, and
+    Keep the donor's rules on the scene's controllers. A controller line that does not
+    parse, or two controllers with one name, asks to write the donor's controllers and
+    rules, or none with no donor (`m` None), or the other controllers and the rules.
 
     `link` is written -1 the way studiomdl/write.cpp:943 does. The engine patches it in
     place on first use (client.dll 100c4351) from a process-global name table, so the
@@ -5667,7 +5668,10 @@ def apply_flex(d, m, arm_obj):
         try:
             t, lo, hi, name = flex_controller_fields(line)
         except ValueError as e:
-            unwritable.append(("flex_controller_does_not_parse", line, str(e)))
+            unwritable.append(("flex_controller_does_not_parse", line, str(e), (
+                "leave", "Leave this controller out",
+                "The line %r is not written, and the other controllers and the rules are. A "
+                "rule naming its controller is asked about next" % line)))
             continue
         raw = bytearray(20)
         struct.pack_into("<iff", raw, 8, -1, lo, hi)
@@ -5679,22 +5683,34 @@ def apply_flex(d, m, arm_obj):
     for dup in dict.fromkeys(n for k, n in enumerate(names) if n in names[:k]):
         unwritable.append(("flex_controllers_share_name", dup,
                            "two flex controllers are named %r, and a rule names a "
-                           "controller by its name alone" % dup))
-    for site, instance, text in unwritable:
+                           "controller by its name alone" % dup, (
+                               "first", "Write the first %r alone" % dup,
+                               "The later lines named %r are not written, every rule naming "
+                               "%r reads the first one, and the rest as the scene has it"
+                               % (dup, dup))))
+    is_scene_set_left_out = False
+    for site, instance, text, leave_out_choice in unwritable:
         if m is None:
-            ask(site + "_without_donor", instance, text,
-                [("none", "Write no flex controllers or rules",
-                  "The file carries no flex controllers and no flex rules, so nothing drives "
-                  "the face flexes in game, and the rest as the scene has it")])
+            got = ask(site + "_without_donor", instance, text,
+                      [("none", "Write no flex controllers or rules",
+                        "The file carries no flex controllers and no flex rules, so nothing "
+                        "drives the face flexes in game, and the rest as the scene has it"),
+                       leave_out_choice])
         else:
-            ask(site, instance, text,
-                [("keep", "Keep the file's flex controllers and rules",
-                  "The flex controller and rule lines on the armature are ignored, the file's "
-                  "own controllers and rules are written, and the rest as the scene has it")])
-    if unwritable:
+            got = ask(site, instance, text,
+                      [("keep", "Keep the file's flex controllers and rules",
+                        "The flex controller and rule lines on the armature are ignored, the "
+                        "file's own controllers and rules are written, and the rest as the "
+                        "scene has it"),
+                       leave_out_choice])
+        is_scene_set_left_out = is_scene_set_left_out or got != leave_out_choice[0]
+    if is_scene_set_left_out:
         return 0, 0, 0
+    ctls = [c for k, c in enumerate(ctls) if c.name not in names[:k]]
+    names = [c.name for c in ctls]
     added = 0
     recs = []
+    had = len(d.flexdescs)
     # A rule the scene did not touch keeps the donor's own op bytes, so an unedited export
     # reproduces the uninitialised `d` the file carries instead of writing 0 over it.
     donor = {}
@@ -5703,9 +5719,10 @@ def apply_flex(d, m, arm_obj):
                           _op_key(r.extra["ops"])), []).append(r.extra["ops"])
     for line in rules:
         if "=" not in line:
-            ask("flex_rule_without_equals", line,
-                "flex rule %r is not `<flexdesc> = <expression>`" % line,
-                [_leave_rule_out_choice(line)])
+            if _ask_about_rule(d, m, "flex_rule_without_equals", line,
+                               "flex rule %r is not `<flexdesc> = <expression>`"
+                               % line) == "keep":
+                return _keep_file_rules(d, ctls, had)
             continue
         target, expr = line.split("=", 1)
         target = target.strip()
@@ -5720,8 +5737,9 @@ def apply_flex(d, m, arm_obj):
                 expr, [_Named(n) for n in names],
                 [r.name or "" for r in d.flexdescs])
         except ValueError as e:
-            ask("flex_rule_does_not_parse", line, "flex rule %r: %s" % (line, e),
-                [_leave_rule_out_choice(line)])
+            if _ask_about_rule(d, m, "flex_rule_does_not_parse", line,
+                               "flex rule %r: %s" % (line, e)) == "keep":
+                return _keep_file_rules(d, ctls, had)
             del d.flexdescs[before:]
             continue
         added += len(d.flexdescs) - before
@@ -5743,6 +5761,39 @@ def _leave_rule_out_choice(line):
     return ("leave", "Leave this rule out",
             "Rule %r is not written, and the other rules are. A flex no other rule drives "
             "is then driven by nothing" % line)
+
+
+def _ask_about_rule(d, m, site, line, text):
+    choices = [_leave_rule_out_choice(line)]
+    if m is None:
+        return ask(site + "_without_donor", line, text, choices)
+    if d.flexrules:
+        choices.append(("keep", "Keep the file's flex rules",
+                        "Every rule line on the armature is ignored and the file's own rules "
+                        "are written, with any controller they read that the armature has not "
+                        "got. The controllers and the rest are as the scene has them"))
+    return ask(site, line, text, choices)
+
+
+def _keep_file_rules(d, ctls, had):
+    """`apply_flex`'s answer with the donor's rules written on the controllers `ctls`. `had`
+    is the flexdesc count before the scene's rules added any."""
+    del d.flexdescs[had:]
+    at = {c.name.lower(): k for k, c in enumerate(ctls)}
+    for r in d.flexrules:
+        ops = bytearray(r.extra["ops"])
+        for o in range(0, len(ops), 8):
+            op, k = struct.unpack_from("<2i", ops, o)
+            if op != mdl_mod.STUDIO_FETCH1 or not 0 <= k < len(d.flexcontrollers):
+                continue
+            ctl = d.flexcontrollers[k]
+            if ctl.name.lower() not in at:
+                at[ctl.name.lower()] = len(ctls)
+                ctls.append(ctl)
+            struct.pack_into("<i", ops, o + 4, at[ctl.name.lower()])
+        r.extra["ops"] = bytes(ops)
+    d.flexcontrollers = ctls
+    return len(ctls), len(d.flexrules), 0
 
 
 def _op_key(blob):
