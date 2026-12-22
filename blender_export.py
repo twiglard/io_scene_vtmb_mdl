@@ -3370,7 +3370,6 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         carries = []
         has_flexes = any(x.kids for x in mr.kids)
         if are_flexes_rewritten:
-            build_mod.clear_flexes(d, bi, mi)
             has_flexes = False
         elif has_flexes and _is_split_as_in_file(mr, runs, donor_tris, place):
             has_flexes = False
@@ -3457,6 +3456,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         if ask(stop[0], obj.name, asked, choices) == "keep":
             return None
         drop_cloth = True
+    # After every question, since the file's mesh is kept with its flexes.
+    if are_flexes_rewritten and not kept:
+        build_mod.clear_flexes(d, bi, mi)
     lost = []
     if drop_cloth:
         cl = mr.extra["cloth"]
