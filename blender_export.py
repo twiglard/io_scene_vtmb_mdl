@@ -2105,25 +2105,43 @@ def kept_models_missing_an_eye(d, m, arm_obj, source, fields, write_cloth, place
         remove_cloth(trial, m, source)
     objs = mesh_objects(m, source)
     bone_index = {b.name: b.index for b in m.bones}
-    eyes = eyeball_objects(arm_obj, renamed)
+    _set_scene_lid_flexes(trial, m, arm_obj, eyeball_objects(arm_obj, renamed), gone)
     out = set()
     for (bi, mi), empty in sorted(drops.items()):
-        extra = trial.bodyparts[bi].kids[mi].extra
-        empties = eyes.get(m.bodyparts[bi].models[mi].name) or eyes.get("") or []
-        left = []
-        for i, rec, eye in _eye_pairs(extra.get("eyes") or [], empties):
-            if i in gone[bi, mi]:
-                continue
-            if eye is not None:
-                # The scene's lid flexes decide whether Rebuild is offered.
-                _set_lid_flexes(rec.raw, _lid_flex_ids(trial, eye))
-            left.append(rec)
-        extra["eyes"] = left
         obj = objs[bi, mi]
         if rebuild_cell(trial, obj, bi, mi, bone_index, fields,
                         place=(placed or {}).get(obj.name), empty=empty) is None:
             out.add((bi, mi))
     return out
+
+
+def _set_scene_lid_flexes(d, m, arm_obj, eyes, gone):
+    """The eyeball records `apply_face` will leave in `d`, with only their lid flexes from the
+    scene: the ones whose index `gone` holds taken out, and a new empty's record added.
+    `rebuild_cell` offers Rebuild by these."""
+    bmap = bone_map(m, arm_obj)
+    for bi, mi, _bp, mo in mesh_mod.models_of(m):
+        extra = d.bodyparts[bi].kids[mi].extra
+        recs, named = extra.get("eyes") or [], eyes.get(mo.name) or []
+        left = []
+        for i, rec, eye in _eye_pairs(recs, named or eyes.get("") or []):
+            if i in gone.get((bi, mi), ()):
+                continue
+            if eye is not None and _accessory_bone(eye, m, arm_obj, bmap, "eyeball",
+                                                   can_keep_file_record=True) != "keep":
+                _set_lid_flexes(rec.raw, _lid_flex_ids(d, eye))
+            left.append(rec)
+        seen = set(range(len(recs)))
+        for eye in named:
+            i = int(eye["vtmb_eyeball"])
+            if i in seen:
+                continue
+            seen.add(i)
+            if _accessory_bone(eye, m, arm_obj, bmap, "eyeball", can_leave_out=True) != "leave":
+                rec = build_mod.Rec(bytearray(140))
+                _set_lid_flexes(rec.raw, _lid_flex_ids(d, eye))
+                left.append(rec)
+        extra["eyes"] = left
 
 
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
