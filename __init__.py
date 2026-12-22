@@ -2809,7 +2809,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         # append it a second time. `vtmb_source` stays as it is where the action has one or
         # the export wrote to another path than it read: the next export reads the same
         # file, which does not hold this animation, so it has to append it again.
-        for i, name, _nf, _mv in r["added"]:
+        for i, name, _nf, nmv in r["added"]:
             act = bpy.data.actions.get(name)
             if act is None:
                 continue
@@ -2818,6 +2818,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             # is called, and `renamed_anims` cannot tell a later rename from Blender's
             # duplicate suffix.
             act["vtmb_anim_name"] = name
+            # Its blocks were fitted from its keys, and are again when it replaces them.
+            if nmv and act.get(blender_export.MODE_ATTR, "keep") == "keep":
+                act[blender_export.MODE_ATTR] = "extract"
             if not act.get("vtmb_source") and blender_export.same_file(self.filepath, src):
                 act["vtmb_source"] = self.filepath
         what = ", ".join("%s from %r (%d frames)" % (n, a, f)

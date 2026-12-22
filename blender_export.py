@@ -3786,6 +3786,38 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
     return rows
 
 
+def replacing_poses(context, arm_obj, m, frames, scale, anim, action, mode, sampler,
+                    root_motion_in_keys=True, keep_missing=False):
+    """(poses, movements) of the assigned action written over `anim`. `movements` is None
+    where the file's blocks stand as they are, and `poses` None where the user answered to
+    leave the action out."""
+    in_keys = action.get("vtmb_root_motion")
+
+    def read(taken_out=False):
+        return read_poses(context, arm_obj, m, frames, scale, anim,
+                          root_motion_in_keys=taken_out, keep_missing=keep_missing,
+                          object_motion=sampler.object_motion)
+
+    if mode != "keep":
+        poses = read()
+        if poses is None or mode == "none":
+            return poses, []
+        # "in_place" drops the block: the ramp it holds is the net ground displacement, and
+        # the rise and sway of a run cycle stay in the keys.
+        movements, poses = write_mod.extract_root_motion(m, poses)
+        return poses, movements if mode == "extract" else []
+    if anim.movements and in_keys is None:
+        poses = read()
+        if poses is None:
+            return None, None
+        # No import made this action, so nothing but its path says whether the travel of the
+        # file's blocks, which an earlier export may have taken from it, is in it.
+        start, stop, end = poses[0][0][0], poses[-1][0][0], anim.movements[-1].position
+        in_keys = (math.dist([stop[i] - start[i] for i in (0, 1)], end[:2])
+                   < math.dist(stop[:2], start[:2]))
+    return read(bool(in_keys and root_motion_in_keys)), None
+
+
 def emit_include_actions(context, arm_obj, source, scale, content=None, root_motion="keep",
                          root_motion_in_keys=True):
     """`write_include_actions`'s rows and [(include path, bytes)], writing nothing, so a
@@ -3832,22 +3864,14 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 if mode is None:
                     continue
                 try:
-                    poses = read_poses(context, arm_obj, m, frames, scale, m.anims[index],
-                                       root_motion_in_keys=(mode == "keep" and root_motion_in_keys
-                                                            and bool(act.get("vtmb_root_motion"))),
-                                       keep_missing=True, object_motion=sampler.object_motion)
+                    poses, movements = replacing_poses(
+                        context, arm_obj, m, frames, scale, m.anims[index], act, mode, sampler,
+                        root_motion_in_keys, keep_missing=True)
                 except SceneRefused as exc:
                     why.append("%s: %s" % (act.name, exc))
                     continue
                 if poses is None:
                     continue
-                movements = None
-                if mode == "extract":
-                    movements, poses = write_mod.extract_root_motion(m, poses)
-                elif mode in ("in_place", "none"):
-                    if mode == "in_place":
-                        _mv, poses = write_mod.extract_root_motion(m, poses)
-                    movements = []
                 edits[index] = {"poses": poses, "movements": movements,
                                 "fps": act.get("vtmb_fps"), "flags": act.get("vtmb_flags")}
                 wrote.append((names[index], act.name))
@@ -10235,32 +10259,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mode = root_motion_mode(action, root_motion)
             if mode is None:
                 continue
-            # "extract" wants the motion still in the poses, so it is only taken back out
-            # when the donor's own blocks are the ones being kept.
-            poses = read_poses(context, arm_obj, m, frames, scale, anim,
-                               root_motion_in_keys=(mode == "keep"
-                                                    and root_motion_in_keys
-                                                    and bool(action.get("vtmb_root_motion"))),
-                               object_motion=sampler.object_motion)
+            poses, movements = replacing_poses(context, arm_obj, m, frames, scale, anim, action,
+                                               mode, sampler, root_motion_in_keys)
             if poses is None:
                 continue
-            movements = None
-            if mode == "extract":
-                movements, poses = write_mod.extract_root_motion(m, poses)
-                if lost_travel(action, movements):
-                    unfitted.append(action.name)
-            elif mode == "in_place":
-                # No blocks and no net travel: the ramp `fit_movements` fits IS the net
-                # ground displacement, so subtracting it and throwing the block away is
-                # "extract" with nothing for the engine to carry. What the ramp does not
-                # account for stays in the keys -- the rise and sway of a run cycle, which
-                # an animation played in place should still have.
-                _mv, poses = write_mod.extract_root_motion(m, poses)
-                movements = []
-            elif mode == "none":
-                # The travel stays on the skeleton, which is what 1344 of 10205 shipped
-                # animations do and the largest of the two travel-carrying groups.
-                movements = []
+            if mode == "extract" and lost_travel(action, movements):
+                unfitted.append(action.name)
             edits[index] = {"poses": poses, "movements": movements,
                             "fps": fps if fps else action.get("vtmb_fps"),
                             "flags": action.get("vtmb_flags")}
