@@ -2713,7 +2713,7 @@ def moved_vertices(filetype, donor, new, n, carry=None):
 
 # How far a written vertex may stand off the donor's own carried through `place` and read
 # as unedited. A quantised normal snaps to a table 2.0 or 10.5 degrees apart.
-_PLACED_POS = 1e-3
+PLACED_POSITION_TOL = 1e-3
 _PLACED_NRM = {0: 1e-4, 1: 0.035, 2: 0.19}
 
 
@@ -2769,7 +2769,7 @@ def _placed_moved(filetype, donor, new, n, place, carry, quant_offset, quant_sca
         lq = sum(x * x for x in q) ** 0.5
         ln = sum(x * x for x in b.normal) ** 0.5
         q = [x * ln / lq for x in q] if lq else q
-        if (max(abs(a.pos[c] - p[c]) for c in range(3)) > _PLACED_POS
+        if (max(abs(a.pos[c] - p[c]) for c in range(3)) > PLACED_POSITION_TOL
                 or max(abs(a.normal[c] - q[c]) for c in range(3)) > tol
                 or max(abs(a.uv[c] - b.uv[c]) for c in range(2)) > 1e-6):
             out.add(i)

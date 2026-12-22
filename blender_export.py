@@ -85,6 +85,8 @@ SKIN_ATTR = "vtmb_skin"
 WEIGHT_ATTR = "vtmb_weight"
 COUNT_ATTR = "vtmb_numbones"
 DIGEST_KEY = "vtmb_mdl_sha256"
+# The 4x4, row by row, an in-place export wrote the object's model into the file through.
+PLACEMENT_KEY = "vtmb_placement"
 ROOT_MOTION_MODES = ("keep", "extract", "none", "in_place")
 PER_ACTION = "per_action"
 MODE_ATTR = "vtmb_root_motion_mode"
@@ -1329,6 +1331,30 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             me.update()
 
 
+def _move_since_file(obj, matrix, m, model):
+    """The 4x4 from where the file holds `obj`'s model to where the scene does, None for no
+    move. `matrix` is what `placed` baked, or None. The placement an in-place export stamped
+    is taken off it, unless more vertices then miss their place, as after a Ctrl+A."""
+    from . import blender_scratch as scratch_mod
+    held = obj.get(PLACEMENT_KEY)
+    if held is None:
+        return matrix
+    now = mathutils.Matrix(matrix) if matrix else mathutils.Matrix()
+    was = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
+    move = None if now == was else now @ was.inverted_safe()
+    tags = scratch_mod._point_ints(obj.data, "vtmb_orig") or ()
+    points = [mathutils.Vector(v.pos) for v in m.vertices(model)]
+
+    def num_vertices_in_place(by):
+        at = points if by is None else [by @ p for p in points]
+        return sum(1 for v, j in zip(obj.data.vertices, tags) if 0 <= j < len(at)
+                   and (v.co - at[j]).length <= build_mod.PLACED_POSITION_TOL)
+
+    if num_vertices_in_place(move) < num_vertices_in_place(now if matrix else None):
+        return matrix
+    return None if move is None else tuple(tuple(row) for row in move)
+
+
 def _moved_points(m, flat):
     """A flat list of 3 floats per point, each through the 4x4 `m`."""
     return [c for i in range(0, len(flat) - 2, 3)
@@ -1494,7 +1520,8 @@ def mdl_digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0):
+def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0,
+                  placed=()):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
     `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, an origin None for a
     vertex the scene has not got, with (slot, skinref) for each new mesh.
@@ -1518,6 +1545,10 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
         why = _restamp(obj, w, mo, unit, runs, dropped, wrote)
         if why is None:
             obj[DIGEST_KEY] = digest
+            if "positions" in wrote:
+                obj.pop(PLACEMENT_KEY, None)
+                if obj.name in placed:
+                    obj[PLACEMENT_KEY] = [c for row in placed[obj.name] for c in row]
         else:
             left.append((obj.name, why))
     return left
@@ -9556,7 +9587,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
     scene_objs = mesh_objects(m, source)
-    place_of = {k: placed[o.name] for k, o in scene_objs.items() if o.name in placed}
+    place_of = {(bi, mi): p for (bi, mi), o in scene_objs.items()
+                for p in [_move_since_file(o, placed.get(o.name), m,
+                                           m.bodyparts[bi].models[mi])]
+                if p is not None}
     # Only with Positions ticked: without it the file keeps its old placement, box and all.
     boxes = {k: b for k, p in place_of.items() if "positions" in mesh_fields
              for b in [rebased_box(m.bodyparts[k[0]].models[k[1]], p)] if b is not None}
@@ -9651,7 +9685,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         tri = donor_faces.get((bi, mi))
         rebuilt = rebuild_cell(
             d, obj, bi, mi, bone_index, mesh_fields,
-            list(tri.elements()) if tri else None, place=placed.get(obj.name),
+            list(tri.elements()) if tri else None, place=place_of.get((bi, mi)),
             empty=eye_drops.get((bi, mi), set()) | eyes_from_file.get((bi, mi), set()),
             remake_cloth=write_cloth, meshes_from_file=eyes_from_file.get((bi, mi), ()))
         if rebuilt is None:
@@ -9893,7 +9927,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if mesh["new_meshes"]:
             widen_skin_table(d, arm_obj)
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
-                                          mesh_fields, appended, scale)
+                                          mesh_fields, appended, scale, placed)
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
                                                        eyes["at"])
