@@ -539,6 +539,8 @@ def region(blob, npart, bind):
     # needs the ushort ones padded too, not only the documented byte one.
     def pad(x):
         return x + bytes(-len(x) % 4)
+    # The faces take 10 bytes each, so an odd count ends an object without blends at 2 mod 4.
+    blob = pad(blob)
     body, meshes, off = [], {}, 4 + len(blob)
     for k in sorted(bind):
         ent = bind[k]
