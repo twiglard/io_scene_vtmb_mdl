@@ -5242,7 +5242,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
     round, the empties no record took as (name, model, index), the records no empty
     claimed as (model, index), which keep the donor's bytes, the records appended as
     (name, model, index, position, some mesh draws it), and the meshes whose eye fields
-    were rewritten.
+    were rewritten. `eyes_added_to_kept` holds the names of those on a model in `kept`.
 
     An empty naming a donor model and claiming an index past that model's records is
     appended, in index order, and its position is what an eye mesh's `materialparam`
@@ -5375,6 +5375,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
                                                       gone if removal else None, kept)
     out["eyes_added"] = [(name, model, i, k, (bi, mi, k) in meshed)
                          for name, model, i, bi, mi, k in added]
+    out["eyes_added_to_kept"] = {x[0] for x in added if (x[3], x[4]) in kept}
     out["changed"] += _apply_mouth(d, m, arm_obj, out)
     return out
 
@@ -8434,6 +8435,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         face = apply_face(d, m, arm_obj, scale, source, eye_models, kept_models)
         scene["face"] = face["changed"]
         scene["eyes_added"] = face["eyes_added"]
+        scene["eyes_added_to_kept"] = face["eyes_added_to_kept"]
         scene["mouth_added"] = face["mouth_added"]
         scene["mouth_removed"] = face["mouth_removed"]
         scene["eye_meshes"] = face["eye_meshes"]

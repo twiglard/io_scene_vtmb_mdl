@@ -2747,6 +2747,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"INFO"} if meshed else {"WARNING"},
                         "%r appended as eyeball %d of model %r%s"
                         % (name, k, model, "" if meshed else
+                           ", whose meshes are written as the file has them and none names "
+                           "it, so the game draws no eye for it"
+                           if name in (scene.get("eyes_added_to_kept") or ()) else
                            ", and no mesh's vtmb_eye_slots names eyeball %d, so the game "
                            "draws no eye for it. Add Eyeball stamps the mesh it was "
                            "given" % i))
