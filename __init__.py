@@ -2446,6 +2446,15 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                "" if len(gone["rebound"]) == 1 else "s",
                                "s" if len(gone["rebound"]) == 1 else "",
                                ", ".join(gone["rebound"][:3])))))
+            if gone.get("grown"):
+                self.report({"WARNING"},
+                            "A hitbox has no rotation, so %s, on %r before, %s now the smallest "
+                            "along its new bone's axes that holds the old one: %s"
+                            % ("1 box" if len(gone["grown"]) == 1
+                               else "%d boxes" % len(gone["grown"]), gone["name"],
+                               "is" if len(gone["grown"]) == 1 else "are each",
+                               ", ".join("%s, %.2f times the volume" % x
+                                         for x in gone["grown"])))
         for got in r.get("added_bones") or []:
             self.report({"INFO"},
                         "%r is in the armature and was not in the file, and is now bone "

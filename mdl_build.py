@@ -30,6 +30,7 @@ count or UV seams moved.
 """
 
 import bisect
+import math
 import os
 import struct
 import sys
@@ -1825,8 +1826,88 @@ def _model_label(bi, mi, mr):
     return ("model %r" % mr.name) if mr.name else ("model %d.%d" % (bi, mi))
 
 
+def _slerp(p, q, t):
+    dot = sum(a * b for a, b in zip(p, q))
+    if dot < 0.0:
+        q, dot = [-x for x in q], -dot
+    if dot > 0.999999:
+        out = [a + (b - a) * t for a, b in zip(p, q)]
+    else:
+        w = math.acos(dot)
+        out = [(a * math.sin((1.0 - t) * w) + b * math.sin(t * w)) / math.sin(w)
+               for a, b in zip(p, q)]
+    n = math.sqrt(sum(x * x for x in out)) or 1.0
+    return [x / n for x in out]
+
+
+def _axis_interp(proc, c):
+    """The local 3x4 the engine gives a procedural bone whose control axis points along `c`
+    in the control's parent's space (`DoAxisInterpBone`, source-2003 `bone_setup.cpp:2126`,
+    client.dll 0x1008abc0)."""
+    at = [2 * k + (x < 0.0) for k, x in enumerate(c)]
+    pos = [struct.unpack_from("<3f", proc, 0x08 + 12 * k) for k in at]
+    quat = [struct.unpack_from("<4f", proc, 0x50 + 16 * k) for k in at]
+    a, b, z = (abs(x) for x in c)
+    if a + b <= 0.0:
+        return M.mat_from_quat_pos(quat[2], pos[2])
+    q = _slerp(_slerp(quat[1], quat[0], a / (a + b)), quat[2], z / (a + b + z))
+    return M.mat_from_quat_pos(q, [(a * p[0] + b * p[1] + z * p[2]) / (a + b + z)
+                                   for p in zip(*pos)])
+
+
+def _proc_without_bone(proc, rest, child, control, control_child):
+    """A procedural bone's 176 bytes for the skeleton without a bone at `rest` in its parent:
+    its six poses in that parent's space where the bone was the removed one's `child`. With
+    the `control` removed all six are the pose at the control's rest, and with the control a
+    child of the removed bone each is the old pose at the direction it now stands for, exact
+    at those six and blended between them."""
+    axis = struct.unpack_from("<i", proc, 0x04)[0]
+    back = M.mat_inverse(rest)
+    out = bytearray(proc)
+    for k in range(6):
+        if control:
+            c = [r[axis] for r in rest]
+        else:
+            c = [0.0, 0.0, 0.0]
+            c[k // 2] = -1.0 if k % 2 else 1.0
+            if control_child:
+                c = [sum(r[j] * c[j] for j in range(3)) for r in back]
+        m = _axis_interp(proc, [0.0 if abs(x) < 1e-6 else x for x in c])
+        if child:
+            m = M.mat_mul(rest, m)
+        struct.pack_into("<3f", out, 0x08 + 12 * k, *[r[3] for r in m])
+        struct.pack_into("<4f", out, 0x50 + 16 * k, *M.quat_from_mat(m))
+    return out
+
+
+def box_in_space(m, lo, hi):
+    """(lo, hi) of the smallest box along the axes of the space the 3x4 `m` goes to that
+    holds the box `lo`..`hi` of the space it comes from."""
+    mid = [(a + b) / 2.0 for a, b in zip(lo, hi)]
+    half = [(b - a) / 2.0 for a, b in zip(lo, hi)]
+    at = [sum(r[c] * mid[c] for c in range(3)) + r[3] for r in m]
+    ext = [sum(abs(r[c]) * half[c] for c in range(3)) for r in m]
+    return tuple(a - b for a, b in zip(at, ext)), tuple(a + b for a, b in zip(at, ext))
+
+
+def _into_parent(raw, rest, points=(), directions=()):
+    """The vectors at those offsets of `raw` taken from a bone's space to its parent's, by
+    the bone's `rest`, its 3x4 there."""
+    for o in tuple(points) + tuple(directions):
+        v = struct.unpack_from("<3f", raw, o)
+        struct.pack_into("<3f", raw, o, *[
+            sum(r[c] * v[c] for c in range(3)) + (r[3] if o in points else 0.0)
+            for r in rest])
+
+
 def remove_bone(d, i):
     """Drop bone `i` and renumber every index that named a bone above it.
+
+    A record that named it passes to its parent, with what it holds in the bone's space
+    converted by the bone's rest: exactly, but a hitbox, which has no rotation, becomes the
+    smallest box in the parent's space holding it. Its `extra["box"]` keeps (the 3x4 from
+    the file's bone, the file's corners, that bone's name), so that a second removal takes
+    the file's box and not the enclosing one, and the caller can say which boxes grew.
 
     Children reparent onto the removed bone's own parent and keep their world position,
     which is what Blender's `armature.delete` does -- measured on 5.2, deleting the middle
@@ -1897,24 +1978,39 @@ def remove_bone(d, i):
                               "parent to pass it to" % (what, name))
             struct.pack_into("<i", buf, at, -1 - parent if neg else parent)
             rebound.append(what)
+        return v == i
 
-    for r in d.bones:
+    for k, r in enumerate(d.bones):
         patch(r.raw, 0x04, "bone %r" % r.name)
         # mstudioaxisinterpbone_t.control @+0x00. Carried as one 176-byte blob, so it is
         # the one bone index in the file no other loop here reaches.
         if r.extra.get("proc"):
             buf = bytearray(r.extra["proc"])
+            control = struct.unpack_from("<i", buf, 0x00)[0]
+            if k != i and (k in kid_idx or control == i or control in kid_idx):
+                buf = _proc_without_bone(buf, gone, k in kid_idx, control == i,
+                                         control in kid_idx)
             patch(buf, 0x00, "procedural bone %r" % r.name)
             r.extra["proc"] = bytes(buf)
     for k, r in enumerate(d.bonecontrollers):
         patch(r.raw, 0x00, "bone controller %d" % k)
     for k, r in enumerate(d.hitboxsets):
         for j, x in enumerate(r.kids):
-            patch(x.raw, 0x00, "hitbox %d.%d" % (k, j))
+            if patch(x.raw, 0x00, "hitbox %d.%d" % (k, j)):
+                v = struct.unpack_from("<6f", x.raw, 0x08)
+                m, lo, hi, first = x.extra.get("box") or (M.mat_identity(), v[:3], v[3:], name)
+                m = M.mat_mul(gone, m)
+                x.extra["box"] = (m, lo, hi, first)
+                lo, hi = box_in_space(m, lo, hi)
+                struct.pack_into("<6f", x.raw, 0x08, *(lo + hi))
     for r in d.attachments:
-        patch(r.raw, 0x08, "attachment %r" % r.name)
+        if patch(r.raw, 0x08, "attachment %r" % r.name):
+            v = struct.unpack_from("<12f", r.raw, 12)
+            m = M.mat_mul(gone, (v[0:4], v[4:8], v[8:12]))
+            struct.pack_into("<12f", r.raw, 12, *(m[0] + m[1] + m[2]))
     for k, r in enumerate(d.mouths):
-        patch(r.raw, 0x00, "mouth %d" % k)
+        if patch(r.raw, 0x00, "mouth %d" % k):
+            _into_parent(r.raw, gone, directions=(0x04,))
     for k, r in enumerate(d.springbones):
         patch(r.raw, 0x00, "spring bone chain %d" % k, signed=True)
         patch(r.raw, 0x04, "spring bone chain %d end" % k)
@@ -1931,20 +2027,24 @@ def remove_bone(d, i):
     # removal instead.
     for k, r in enumerate(d.seqs):
         for j, x in enumerate(r.extra.get("knockbacks") or []):
-            patch(x.raw, 0x08, "knockback %d of sequence %r" % (j, r.name if r.name else k))
+            if patch(x.raw, 0x08,
+                     "knockback %d of sequence %r" % (j, r.name if r.name else k)):
+                _into_parent(x.raw, gone, points=(0x0c, 0x18))
 
     moved = rigid = 0
     for bi, bp in enumerate(d.bodyparts):
         for mi, mr in enumerate(bp.kids):
             where = _model_label(bi, mi, mr)
             for j, x in enumerate(mr.extra.get("eyes") or []):
-                patch(x.raw, 0x04, "eyeball %d of %s" % (j, where))
-            for key, stride, fields in (("clothcollide", 36, (0x00, 0x04)),
-                                        ("clothsphere", 20, (0x00,))):
+                if patch(x.raw, 0x04, "eyeball %d of %s" % (j, where)):
+                    _into_parent(x.raw, gone, points=(0x08,), directions=(0x1c, 0x28))
+            for key, stride, fields in (("clothcollide", 36, ((0x00, 0x0c), (0x04, 0x18))),
+                                        ("clothsphere", 20, ((0x00, 0x08),))):
                 buf = bytearray(mr.extra.get(key) or b"")
                 for j in range(len(buf) // stride):
-                    for f in fields:
-                        patch(buf, j * stride + f, "%s %d of %s" % (key, j, where))
+                    for f, p in fields:
+                        if patch(buf, j * stride + f, "%s %d of %s" % (key, j, where)):
+                            _into_parent(buf, gone, points=(j * stride + p,))
                 mr.extra[key] = bytes(buf)
             a, b = _renumber_verts(mr, i)
             moved += a

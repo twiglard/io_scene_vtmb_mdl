@@ -995,13 +995,16 @@ class _EditedBones(object):
         self.bones = build_mod._skeleton(d).bones
         self.deleted_bones_kept = (set(getattr(m, "deleted_bones_kept", ()))
                                    | set(deleted_bones_kept))
-        # {removed bone: its parent}, both file names, carried across a second wrap.
+        # {removed bone: its parent}, both file names, carried across a second wrap, and
+        # {removed bone: its rest in that parent, a 3x4}.
         have = {b.name for b in self.bones}
         self.added = set(getattr(m, "added", ())) | (have - {b.name for b in m.bones})
         self.gone = dict(getattr(m, "gone", {}))
+        self.gone_rests = dict(getattr(m, "gone_rests", {}))
         for b in m.bones:
             if b.name not in have:
                 self.gone[b.name] = m.bones[b.parent].name if b.parent >= 0 else None
+                self.gone_rests[b.name] = mdl_mod.mat_from_quat_pos(b.quat, b.pos)
 
     def __getattr__(self, name):
         return getattr(self._m, name)
@@ -1017,7 +1020,8 @@ def drop_missing_bones(d, m, arm_obj):
     Descending, because an index is stated against the file as it was and `remove_bone`
     renumbers everything above the bone it takes and nothing below. A record that stops the
     removal asks, and Keep leaves the bone in the file. Returns (the removals, the names
-    of the bones kept).
+    of the bones kept). A removal's `grown` names each hitbox of its bone that takes more
+    room in the bone it passed to, `(name, times the volume)`.
     """
     gone = [k for k, b in enumerate(m.bones) if b.name not in bone_map(m, arm_obj)]
     out, kept = [], []
@@ -1037,6 +1041,19 @@ def drop_missing_bones(d, m, arm_obj):
         out.append({"name": name, "children": kids, "slots": slots, "rigid": rigid,
                     "rebound": rebound})
     out.reverse()
+    grown = {}
+    for s in d.hitboxsets:
+        for j, x in enumerate(s.kids):
+            if "box" in x.extra:
+                _m, lo, hi, first = x.extra["box"]
+                v = struct.unpack_from("<i6f", x.raw, 0x04)
+                times = (math.prod(b - a for a, b in zip(v[1:4], v[4:7]))
+                         / (math.prod(b - a for a, b in zip(lo, hi)) or 1.0))
+                if times > 1.001:
+                    grown.setdefault(first, []).append(
+                        ("%s%d of set %r" % (mdl_mod.hitgroup_name(v[0]), j, s.name), times))
+    for row in out:
+        row["grown"] = grown.get(row["name"], [])
     return out, kept
 
 
@@ -4768,8 +4785,8 @@ def bone_space(obj):
     on andrei, and the product would carry that into every record. The recomputed length
     can also leave `_tail_inverse`'s bound, by 7.6e-05 on creation1_lower, so on a bone that
     `has_import_ends` the inverse is compared exactly with the length the import stashed.
-    On a bone Blender deleted, `matrix_basis` alone, where `remove_bone` already moved the
-    file's record.
+    On a bone Blender deleted, `matrix_basis` alone, still in that bone's space
+    (`record_space`).
     """
     arm_obj = obj.parent
     bone = (arm_obj.data.bones.get(obj.parent_bone)
@@ -4784,6 +4801,29 @@ def bone_space(obj):
         return obj.matrix_basis
     return (mathutils.Matrix.Translation((0.0, bone.length, 0.0))
             @ obj.matrix_parent_inverse @ obj.matrix_basis)
+
+
+def _passed_to(m, bmap, name):
+    """(the first bone above the removed file bone `name` that survives, the 3x4 from
+    `name`'s rest space to its): `name` and the identity where nothing removed it, None for
+    the bone where nothing above it survives."""
+    gone, at = getattr(m, "gone", {}), mdl_mod.mat_identity()
+    while name in gone and name not in bmap:
+        at = mdl_mod.mat_mul(m.gone_rests[name], at)
+        name = gone[name]
+    return name, at
+
+
+def record_space(obj, m, scale):
+    """`bone_space(obj)`, and for an empty on a bone this export removed, its matrix in the
+    space of the bone its record passed to (`_passed_to`)."""
+    local, arm_obj = bone_space(obj), obj.parent
+    if (obj.parent_type != "BONE" or obj.parent_bone in arm_obj.data.bones
+            or obj.parent_bone not in getattr(m, "gone", {})):
+        return local
+    at = _passed_to(m, bone_map(m, arm_obj), obj.parent_bone)[1]
+    return mathutils.Matrix([r[:3] + [r[3] * scale] for r in at]
+                            + [[0.0, 0.0, 0.0, 1.0]]) @ local
 
 
 def _tail_inverse(inv, length):
@@ -4860,10 +4900,8 @@ def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False,
         if bmap.get(b.name) == want or (b.name == want and b.name not in bmap
                                         and want in getattr(m, "deleted_bones_kept", ())):
             return b.index
-    gone = getattr(m, "gone", {})
-    name = want
-    while name in gone:
-        name = gone[name]
+    if want in getattr(m, "gone", {}):
+        name = _passed_to(m, bmap, want)[0]
         if name in bmap:
             return next(b.index for b in m.bones if b.name == name)
     return _ask_about_empty("accessory_bone_not_in_model", obj,
@@ -4872,36 +4910,47 @@ def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False,
                             can_keep_file_record, can_leave_out)
 
 
-def follow_deleted_bones(m, arm_obj):
+def follow_deleted_bones(m, arm_obj, scale):
     """Each empty on a bone this export in place removed, parented to the bone that took its
-    record (`_accessory_bone`), with its `matrix_basis`, which the record holds, kept. The
-    next export finds no trace of the removed bone in the file."""
-    dbs, bmap, gone = arm_obj.data.bones, bone_map(m, arm_obj), getattr(m, "gone", {})
+    record (`_accessory_bone`) and standing where the record is. The next export finds no
+    trace of the removed bone in the file."""
+    dbs, bmap = arm_obj.data.bones, bone_map(m, arm_obj)
     for obj in arm_obj.children:
-        name = obj.parent_bone
-        if obj.type != "EMPTY" or obj.parent_type != "BONE" or name in dbs:
+        if obj.type != "EMPTY" or obj.parent_type != "BONE" or obj.parent_bone in dbs:
             continue
-        while name in gone and name not in bmap:
-            name = gone[name]
-        if name in bmap:
-            obj.parent_bone = bmap[name]
-            obj.matrix_parent_inverse = mathutils.Matrix.Translation(
-                (0.0, -dbs[bmap[name]].length, 0.0))
+        name = _passed_to(m, bmap, obj.parent_bone)[0]
+        if name not in bmap:
+            continue
+        at = record_space(obj, m, scale)
+        if obj.get("vtmb_hitbox_group") is not None:
+            lo, hi = hitbox_extent(obj, scale, m)
+            at = (mathutils.Matrix.Translation([(a + b) * 0.5 * scale for a, b in zip(lo, hi)])
+                  @ mathutils.Matrix.Diagonal(
+                      [(b - a) * 0.5 * scale for a, b in zip(lo, hi)] + [1.0]))
+        obj.parent_bone = bmap[name]
+        obj.matrix_parent_inverse = mathutils.Matrix.Translation(
+            (0.0, -dbs[bmap[name]].length, 0.0))
+        obj.matrix_basis = at
 
 
 def follow_written_bones(d, arm_obj):
     """The mouth and each knockback of the sequence stash given the name this export in place
-    wrote its record's bone under, where a deletion or a rename changed it: both hold a name
-    out of the file, and the next export would ask about one the file has not got."""
+    wrote its record's bone under, where a deletion or a rename changed it, and what the
+    record holds in that bone's space: both hold a name out of the file, and the next export
+    would ask about one the file has not got."""
     names = [b.name for b in d.bones]
 
     def follow(row, at):
-        if row.get("bone") and 0 <= at < len(names) and row["bone"] != names[at]:
-            row["bone"] = names[at]
+        if not row.get("bone") or not 0 <= at < len(names) or row["bone"] == names[at]:
+            return False
+        row["bone"] = names[at]
+        return True
 
     mouth = arm_obj.get("vtmb_mouth")
     if mouth and d.mouths:
-        follow(mouth, struct.unpack_from("<i", d.mouths[0].raw, 0)[0])
+        at, *forward = struct.unpack_from("<i3f", d.mouths[0].raw, 0)
+        if follow(mouth, at) and mouth.get("forward") is not None:
+            mouth["forward"] = forward
     seqs = arm_obj.get("vtmb_sequences") or ()
     if len(seqs) != len(d.seqs):
         return
@@ -4909,7 +4958,9 @@ def follow_written_bones(d, arm_obj):
         rows, recs = seq.get("knockbacks") or (), rec.extra.get("knockbacks") or ()
         if len(rows) == len(recs):
             for row, x in zip(rows, recs):
-                follow(row, struct.unpack_from("<i", x.raw, 0x08)[0])
+                if follow(row, struct.unpack_from("<i", x.raw, 0x08)[0]) and row.get("raw"):
+                    raw = str(row["raw"])
+                    row["raw"] = raw[:0x18] + x.raw[0x0c:0x24].hex() + raw[0x48:]
 
 
 def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()):
@@ -4931,7 +4982,7 @@ def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()
             out.append(rec)
         if bi in ("keep", "leave"):
             continue
-        local = bone_space(obj)
+        local = record_space(obj, m, scale)
         out.append((str(obj.get("vtmb_attachment") or obj.name),
                     int(obj.get("vtmb_attachment_type") or 0), bi,
                     tuple(local[r][c] / (scale if c == 3 else 1.0)
@@ -4939,8 +4990,9 @@ def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()
     return out
 
 
-def hitbox_extent(obj, scale):
-    """(bbmin, bbmax) in bone space off one box empty's own matrix.
+def hitbox_extent(obj, scale, m=None):
+    """(bbmin, bbmax) in bone space off one box empty's own matrix, in the space of the bone
+    its record passed to where the export of `m` removed the empty's (`_passed_to`).
 
     A CUBE empty draws -size to +size, so the box is the empty's own scale and translation
     and comes back without a bounding-box walk.  0 of the 14151 shipped boxes has a zero
@@ -4970,8 +5022,14 @@ def hitbox_extent(obj, scale):
                     "were cleared, and the rest as the scene has it" % obj.name)])
         if got == "enclose":
             half = [sum(abs(local[r][c]) for c in range(3)) / scale for r in range(3)]
-    return (tuple(a - b for a, b in zip(mid, half)),
-            tuple(a + b for a, b in zip(mid, half)))
+    lo, hi = (tuple(a - b for a, b in zip(mid, half)),
+              tuple(a + b for a, b in zip(mid, half)))
+    arm_obj = obj.parent
+    if (obj.parent_type == "BONE" and obj.parent_bone in getattr(m, "gone", {})
+            and obj.parent_bone not in arm_obj.data.bones):
+        return build_mod.box_in_space(
+            _passed_to(m, bone_map(m, arm_obj), obj.parent_bone)[1], lo, hi)
+    return lo, hi
 
 
 def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
@@ -5003,7 +5061,7 @@ def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
                 recs.append(rec)
             if bi in ("keep", "leave"):
                 continue
-            lo, hi = hitbox_extent(obj, scale)
+            lo, hi = hitbox_extent(obj, scale, m)
             box = (bi, int(obj.get("vtmb_hitbox_group") or 0), lo + hi)
             # One edited box has the whole list written again, so the others keep the file's.
             if (rec is not None and box[:2] == rec[:2]
@@ -6292,7 +6350,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
 
     Asks about every lid target component at or past its eyeball's radius.
     """
-    out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
+    out = {"model": m, "changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
            "eye_empties": [], "eye_records": [], "eye_records_answered": [],
            "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "mouth_added": False,
            "eyes_removed": [], "mouth_removed": False, "eye_gone": {}, "eye_at": {},
@@ -6449,7 +6507,7 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
     which is what `split_mesh`'s runs carry. Answers apply_face's keys for what it wrote,
     plus `used`, the empties it took or the user left out.
     """
-    out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
+    out = {"model": m, "changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
            "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "used": set(),
            "at": {}}
     eyes = eyeball_objects(arm_obj, renamed)
@@ -6737,9 +6795,10 @@ def _apply_mouth(d, m, arm_obj, out):
     # A key absent means the scene never said, so the file's own value stands -- the rule
     # a spring bone's end bone and an out-of-range blend cell already follow.
     bone = str(mouth.get("bone") or "")
-    bi = have[0]
+    bi, name = have[0], bone
     if bone:
-        bi = next((b.index for b in m.bones if b.name == bone), None)
+        name, moved = _passed_to(m, bone_map(m, arm_obj), bone)
+        bi = next((b.index for b in m.bones if b.name == name), None)
         if bi is None:
             ask("mouth_bone_not_in_model", None,
                 "the mouth is on bone %r, which is not one this model carries" % bone,
@@ -6747,8 +6806,11 @@ def _apply_mouth(d, m, arm_obj, out):
                   "The mouth stays on the bone the file gives it, and its direction and flex "
                   "are written as the scene has them")])
             bi = have[0]
-    fwd = (tuple(float(c) for c in mouth["forward"])
-           if mouth.get("forward") is not None else have[1:4])
+    fwd = have[1:4]
+    if mouth.get("forward") is not None:
+        fwd = [float(c) for c in mouth["forward"]]
+        if name != bone:
+            fwd = [sum(r[c] * fwd[c] for c in range(3)) for r in moved]
     flex = str(mouth.get("flex") or "")
     fi = build_mod.flexdesc_index(d, flex) if flex else have[4]
     if (have[0] != bi or have[4] != fi
@@ -6837,9 +6899,10 @@ def _set_lid_flexes(raw, ids):
 
 def _apply_eyeball(d, rec, obj, scale, out, bone=None):
     """Rewrite one mstudioeyeball_t off its empty; 1 if any field moved. `bone`, where
-    given, is the file bone index the empty is on, written to +0x04."""
+    given, is the file bone index the empty is on, written to +0x04. `out["model"]`, where
+    given, is the donor `record_space` reads."""
     raw = rec.raw
-    local = bone_space(obj)
+    local = record_space(obj, out.get("model"), scale)
     org = tuple(local[r][3] / scale for r in range(3))
     up = tuple(local.col[1][:3])
     fw = tuple(local.col[2][:3])
@@ -6928,7 +6991,8 @@ def apply_accessories(d, m, arm_obj, scale, kept_stray_empties=()):
                 changed += 1
             have = struct.unpack_from("<ii", rec.raw, 4) + struct.unpack_from("<12f", rec.raw, 12)
             if (have[0], have[1]) != (kind, bone) or not all(
-                    _same(a, b) for a, b in zip(have[2:], local)):
+                    _same(a, b) if k % 4 == 3 else _same_dir(a, b)
+                    for k, (a, b) in enumerate(zip(have[2:], local))):
                 struct.pack_into("<ii12f", rec.raw, 4, kind, bone, *local)
                 changed += 1
 
@@ -7084,9 +7148,9 @@ def cloth_volume_radius(obj, scale, donor=True, file_radius=None):
     return r
 
 
-def cloth_volume_centre(obj, scale):
-    """The empty's origin in its bone's space (`bone_space`), in model units."""
-    local = bone_space(obj)
+def cloth_volume_centre(obj, scale, m=None):
+    """The empty's origin in its record's bone's space (`record_space`), in model units."""
+    local = record_space(obj, m, scale)
     return tuple(local[r][3] / (scale or 1.0) for r in range(3))
 
 
@@ -7213,7 +7277,7 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                 continue
             if b[0] != b[1]:
                 two.append((gi, key[1], ends[0].parent_bone, ends[1].parent_bone))
-            p = [cloth_volume_centre(o, scale) for o in ends]
+            p = [cloth_volume_centre(o, scale, m) for o in ends]
             recs.append((b[0], b[1], radius) + p[0] + p[1])
         blob, n = _volume_blob(recs, was, "<2i7f", 2)
         if blob != old:
@@ -7236,7 +7300,7 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                 recs.append(file_rec)
             if bi in ("keep", "leave"):
                 continue
-            recs.append((bi, radius) + cloth_volume_centre(obj, scale))
+            recs.append((bi, radius) + cloth_volume_centre(obj, scale, m))
         blob, n = _volume_blob(recs, was, "<if3f", 1)
         if blob != old:
             mr.extra["clothsphere"] = blob
@@ -10445,7 +10509,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 arm_obj["vtmb_phy_solids"] = 1
         if hulls or built is not None:
             stamp_left_out_hulls(arm_obj)
-        follow_deleted_bones(m, arm_obj)
+        follow_deleted_bones(m, arm_obj, scale)
         follow_written_bones(d, arm_obj)
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
