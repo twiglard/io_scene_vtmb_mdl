@@ -5310,7 +5310,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
     out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
            "eye_empties": [], "eye_records": [], "eye_records_answered": [],
            "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "mouth_added": False,
-           "eyes_removed": [], "mouth_removed": False, "eye_gone": {}}
+           "eyes_removed": [], "mouth_removed": False, "eye_gone": {}, "eye_at": {}}
     stray = stray_eyeballs(m, arm_obj)
     if stray:
         ask("eyeball_empty_unparented", None,
@@ -5413,7 +5413,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
                           for model, objs in sorted(eyes.items()) for obj in objs
                           if obj.name not in used]
     meshed = set()
-    out["eye_gone"] = gone
+    out["eye_gone"], out["eye_at"] = gone, at
     if source is not None:
         out["eye_meshes"], meshed = _apply_eye_meshes(d, m, source, at,
                                                       gone if removal else None, kept)
@@ -5435,7 +5435,8 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
     plus `used`, the empties it took or the user left out.
     """
     out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
-           "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "used": set()}
+           "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "used": set(),
+           "at": {}}
     eyes = eyeball_objects(arm_obj, renamed)
     bmap = None
     for row in rows:
@@ -5445,7 +5446,7 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
             continue
         mr = d.bodyparts[row["bodypart"]].kids[0]
         recs = mr.extra.setdefault("eyes", [])
-        pos, left = {}, set()
+        pos, left = out["at"].setdefault(row["name"], {}), set()
         for obj in named:
             i = int(obj["vtmb_eyeball"])
             if i in pos or i in left:
@@ -5482,6 +5483,40 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
                               and int(obj["vtmb_eyeball"]) not in left]
     _lid_targets_refused(out["lid_past_radius"])
     return out
+
+
+def restamp_eyeballs(m, arm_obj, source, face, appended, appended_at):
+    """Each eyeball empty and `vtmb_eye_slots` entry given the index its record has in the
+    file written over `source`. An empty whose eyeball the user answered to remove loses
+    `vtmb_eyeball`, or the next export would append it again. Answers those empties' names."""
+    rows = [(mo.name, face["eye_at"].get((bi, mi), {}), face["eye_gone"].get((bi, mi), ()),
+             mesh_objects(m, source).get((bi, mi)))
+            for bi, mi, _bp, mo in mesh_mod.models_of(m)]
+    rows += [(x["name"] + ".smd", appended_at.get(x["name"], {}), (), x["object"])
+             for x in appended]
+    eyes, unstamped = eyeball_objects(arm_obj), []
+    for model, at, gone, mesh_obj in rows:
+        if all(i == k for i, k in at.items()) and not gone:
+            continue
+        past = len(at)
+        for obj in eyes.get(model) or ():
+            i = int(obj["vtmb_eyeball"])
+            if i in at:
+                obj["vtmb_eyeball"] = at[i]
+            elif i in gone:
+                del obj["vtmb_eyeball"]
+                unstamped.append(obj.name)
+            else:
+                obj["vtmb_eyeball"] = past
+                past += 1
+        stamp = mesh_obj.get("vtmb_eye_slots") if mesh_obj is not None else None
+        if stamp:
+            left = [[int(s), at.get(int(i), int(i))] for s, i in stamp if int(i) not in gone]
+            if left:
+                mesh_obj["vtmb_eye_slots"] = left
+            else:
+                del mesh_obj["vtmb_eye_slots"]
+    return unstamped
 
 
 def blanks_here(arm_obj, source):
@@ -8695,7 +8730,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # every row this replaces.
     family = None
     if anim_only:
-        face = {"eye_gone": (), "materials": []}
+        face = {"eye_gone": {}, "eye_at": {}, "materials": []}
         eye_names = []
         scene.update({"spring_end_renamed": [], "cloth_volumes": 0, "cloth_volumes_unread": 0,
                       "cloth_two_bone": [], "face": 0, "eyes_added": [], "mouth_added": False,
@@ -9141,6 +9176,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 o["vtmb_cloth"] = 0
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale)
+        if not anim_only:
+            scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
+                                                       eyes["at"])
     mesh["appended"] = [dict((k, v) for k, v in x.items()
                              if k not in ("object", "origins", "carry"))
                         for x in appended]

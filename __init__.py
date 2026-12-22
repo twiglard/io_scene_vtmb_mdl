@@ -2785,6 +2785,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"INFO"}, "eyeball %d of model %r removed, its empty and its eye's "
                                   "faces both gone; any later eyeball of the model moves "
                                   "down and its eye mesh follows" % (i, model))
+        for name in scene.get("eyes_unstamped") or ():
+            self.report({"INFO"}, "%r is an ordinary empty now, since its eyeball was removed "
+                                  "as answered" % name)
         for name, has_lids in scene.get("eye_lid_targets") or ():
             self.report({"WARNING"}, _lid_targets_text(name, has_lids))
         if scene.get("flex") and scene["flex"][0] + scene["flex"][1]:
