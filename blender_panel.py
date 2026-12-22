@@ -1715,8 +1715,9 @@ class VTMB_OT_add_mouth(bpy.types.Operator):
     bl_idname = "vtmb.add_mouth"
     bl_label = "Add mouth"
     bl_description = ("Mouth on the active bone, forward (0, -1, 0), weighted by the flex "
-                      "'mouth'. All 200 shipped mouths hold those two, on Bip01 Head. The "
-                      "export refuses it until a flex rule writes 'mouth'")
+                      "'mouth'. All 200 shipped mouths hold those two, on Bip01 Head. "
+                      "Until a flex rule writes 'mouth', the export asks to leave the mouth "
+                      "out")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod

@@ -3980,9 +3980,9 @@ def _material_index(d, name, added=None):
 
 
 def face_flexes_refused(d):
-    """Refused naming every lid or mouth flex that nothing in the file as written makes,
-    where the mouth's flex is one. Otherwise asks about the eyeballs, and writes each with
-    no lid flexes, as setting its Lid flexes to None would.
+    """Asks about a mouth whose flex no flex rule writes, and writes the file with no mouth.
+    Then asks about the eyeballs naming lid flexes nothing makes, and writes each with no
+    lid flexes, as setting its Lid flexes to None would.
 
     The mouth's flex and lid flexes 0-5 are weights only a flex rule writes; lid flexes 6-7
     are weights the eyeball code writes and only a shape key shows (`r_studioflex.cpp:118-144`).
@@ -3996,11 +3996,9 @@ def face_flexes_refused(d):
         return ", ".join(repr(d.flexdescs[i].name) if 0 <= i < len(d.flexdescs)
                          else "#%d" % i for i in dict.fromkeys(ids))
 
-    bad = ["the mouth's %s, which no flex rule writes" % names([i])
-           for i in (struct.unpack_from("<i", r.raw, 16)[0] for r in d.mouths)
-           if i not in rules]
-    mouth_bad = bool(bad)
-    eyes, named = [], []
+    mouth_bad = [i for i in (struct.unpack_from("<i", r.raw, 16)[0] for r in d.mouths)
+                 if i not in rules]
+    bad, eyes, named = [], [], []
     for bp in d.bodyparts:
         for mr in bp.kids:
             model = bytes(mr.raw[:128]).split(b"\0")[0].decode("latin1")
@@ -4020,21 +4018,26 @@ def face_flexes_refused(d):
                 if inputs or morphs:
                     eyes.append((e, inputs + morphs))
                     named.append("eyeball %d of %r" % (k, model))
-    if not bad:
-        return
-    text = ("nothing makes these face flexes, so the game would weight them for nothing: "
-            "%s. Write a flex rule of that name (Add flex line, in the armature's VTMB flex "
-            "controllers panel) or a shape key of that name, or give the mouth a Jaw flex a "
-            "rule writes (VTMB eyeballs and mouth), or set the eyeball empty's Lid flexes to "
-            "None (VTMB eyeball)"
-            % "; ".join(bad))
     if mouth_bad:
-        raise build_mod.Refused(text)
-    ask("lid_flexes_without_rule_or_key", None, text,
-        [("none", "Write each named eyeball with no lid flexes",
-          "%s %s written with its eight lid flexes and both lid targets at 0, as with its "
-          "Lid flexes set to None, and the rest as the scene has it"
-          % (", ".join(named), "is" if len(named) == 1 else "are each"))])
+        ask("mouth_flex_without_rule", None,
+            "the game would weight the mouth's %s, which no flex rule writes, for nothing. "
+            "Write a flex rule of that name (Add flex line, in the armature's VTMB flex "
+            "controllers panel), or give the mouth a Jaw flex a rule writes (VTMB eyeballs "
+            "and mouth)" % names(mouth_bad), [leave_mouth_out_choice()])
+    if bad:
+        ask("lid_flexes_without_rule_or_key", None,
+            "nothing makes these face flexes, so the game would weight them for nothing: "
+            "%s. Write a flex rule of that name (Add flex line, in the armature's VTMB flex "
+            "controllers panel) or a shape key of that name, or set the eyeball empty's Lid "
+            "flexes to None (VTMB eyeball)" % "; ".join(bad),
+            [("none", "Write each named eyeball with no lid flexes",
+              "%s %s written with its eight lid flexes and both lid targets at 0, as with "
+              "its Lid flexes set to None, and the rest as the scene has it"
+              % (", ".join(named), "is" if len(named) == 1 else "are each"))])
+    if not mouth_bad and not bad:
+        return
+    if mouth_bad:
+        del d.mouths[:]
     for e, _ids in eyes:
         struct.pack_into("<6i6f2i", e.raw, 0x44, *([0] * 6 + [0.0] * 6 + [0] * 2))
     named_now = {struct.unpack_from("<i", r.raw, 0)[0] for r in d.flexrules}
@@ -4046,7 +4049,8 @@ def face_flexes_refused(d):
     named_now.update(struct.unpack_from("<i", r.raw, 16)[0] for r in d.mouths)
     # A slot the face pass appended for these names goes, as it would never have been
     # appended. The file's own slots stay where they are.
-    build_mod.drop_flexdescs(d, {i for _e, ids in eyes for i in ids
+    gone = [i for _e, ids in eyes for i in ids] + mouth_bad
+    build_mod.drop_flexdescs(d, {i for i in gone
                                  if i >= d.file_flexdesc_count and i not in named_now})
 
 
@@ -4866,18 +4870,24 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None):
                 used.add(obj.name)
                 if bmap is None:
                     bmap = bone_map(m, arm_obj)
-                out["changed"] += _apply_eyeball(
-                    d, rec, obj, scale, out,
-                    _accessory_bone(obj, m, arm_obj, bmap, "eyeball"))
+                bone = _accessory_bone(obj, m, arm_obj, bmap, "eyeball",
+                                       can_keep_file_record=True)
+                if bone != "keep":
+                    out["changed"] += _apply_eyeball(d, rec, obj, scale, out, bone)
+            left = set()
             for obj in named:
                 i = int(obj["vtmb_eyeball"])
-                if i in pos or obj.name in used:
+                if i in pos or i in left or obj.name in used:
                     continue
                 if bmap is None:
                     bmap = bone_map(m, arm_obj)
+                bone = _accessory_bone(obj, m, arm_obj, bmap, "eyeball", can_leave_out=True)
+                if bone == "leave":
+                    left.add(i)
+                    used.add(obj.name)
+                    continue
                 rec = build_mod.Rec(bytearray(140))
-                struct.pack_into("<i", rec.raw, 0x04,
-                                 _accessory_bone(obj, m, arm_obj, bmap, "eyeball"))
+                struct.pack_into("<i", rec.raw, 0x04, bone)
                 _apply_eyeball(d, rec, obj, scale, out)
                 pos[i] = len(recs)
                 recs.append(rec)
@@ -4907,7 +4917,7 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
     eyeball index in index order, and each mesh its object's `vtmb_eye_slots` names set to
     `materialtype` 1 and the record's position. The slot in that stamp is the object's own,
     which is what `split_mesh`'s runs carry. Answers apply_face's keys for what it wrote,
-    plus `used`, the empties it took.
+    plus `used`, the empties it took or the user left out.
     """
     out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
            "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "used": set()}
@@ -4920,16 +4930,20 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
             continue
         mr = d.bodyparts[row["bodypart"]].kids[0]
         recs = mr.extra.setdefault("eyes", [])
-        pos = {}
+        pos, left = {}, set()
         for obj in named:
             i = int(obj["vtmb_eyeball"])
-            if i in pos:
+            if i in pos or i in left:
                 continue
             if bmap is None:
                 bmap = bone_map(m, arm_obj)
+            bone = _accessory_bone(obj, m, arm_obj, bmap, "eyeball", can_leave_out=True)
+            if bone == "leave":
+                left.add(i)
+                out["used"].add(obj.name)
+                continue
             rec = build_mod.Rec(bytearray(140))
-            struct.pack_into("<i", rec.raw, 0x04,
-                             _accessory_bone(obj, m, arm_obj, bmap, "eyeball"))
+            struct.pack_into("<i", rec.raw, 0x04, bone)
             _apply_eyeball(d, rec, obj, scale, out)
             pos[i] = len(recs)
             recs.append(rec)
@@ -4949,7 +4963,8 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
         out["eyes_added"] += [(obj.name, model, int(obj["vtmb_eyeball"]),
                                pos[int(obj["vtmb_eyeball"])],
                                pos[int(obj["vtmb_eyeball"])] in meshed)
-                              for obj in named if obj.name in out["used"]]
+                              for obj in named if obj.name in out["used"]
+                              and int(obj["vtmb_eyeball"]) not in left]
     _lid_targets_refused(out["lid_past_radius"])
     return out
 
@@ -5077,7 +5092,9 @@ def _apply_eye_meshes(d, m, source, at, gone=None):
 def _lid_targets_refused(bad):
     """Over [(eyeball empty, target component, value, radius, record, offset)], asks, then
     writes each component as the float32 next to the radius toward zero, with its sign.
-    Refused where a radius is not positive, since no target lies inside it."""
+    Refused where a radius is not positive, since no target lies inside it. Writing no
+    lid flexes would not help: the game takes the asin for every eyeball
+    (`r_studioflex.cpp:118`)."""
     if not bad:
         return
     text = ("a lid target has to lie inside its eyeball's radius, since the game takes "
