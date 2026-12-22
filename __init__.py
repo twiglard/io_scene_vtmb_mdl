@@ -2906,6 +2906,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            ", whose meshes are written as the file has them and none names "
                            "it, so the game draws no eye for it"
                            if name in (scene.get("eyes_added_to_kept") or ()) else
+                           ", but %s, so the game draws no eye for it"
+                           % scene["eyes_undrawn"][name]
+                           if scene["eyes_undrawn"].get(name) else
                            ", and no mesh's vtmb_eye_slots names eyeball %d, so the game "
                            "draws no eye for it. Add Eyeball stamps the mesh it was "
                            "given" % i))

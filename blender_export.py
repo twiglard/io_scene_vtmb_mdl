@@ -6373,6 +6373,25 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
     return out
 
 
+def undrawn_eye_text(obj, i):
+    """Why no written mesh is drawn as eyeball `i`, which the `vtmb_eye_slots` of its model's
+    `obj` gives a slot. Empty where it gives none."""
+    moves = slot_moves(obj)[0] if obj is not None else None
+    for slot, param in obj.get("vtmb_eye_slots") or () if obj is not None else ():
+        if int(param) != i:
+            continue
+        # A slot added since the import is in no stamp `slot_moves` reads.
+        here = (moves or {}).get(int(slot), int(slot))
+        if here is None or not 0 <= here < len(obj.data.materials):
+            return "%r no longer has the material slot of its eye mesh" % obj.name
+        mat = obj.data.materials[here]
+        label = "material slot %d%s of %r" % (here, " (%s)" % mat.name if mat else "", obj.name)
+        if any(p.material_index == here for p in obj.data.polygons):
+            return "the faces on %s are written as a mesh that is no eye" % label
+        return "%s, which its eye mesh is on, has no faces" % label
+    return ""
+
+
 def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
     """Eyeball records for the models this export appended, and their eye meshes' fields.
 
@@ -10090,6 +10109,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for name in eyes["materials"]:
             if name not in scene["added_materials"]:
                 scene["added_materials"].append(name)
+    models = {x["name"] + ".smd": x["object"] for x in appended}
+    for (bi, mi), obj in mesh_objects(m, source).items():
+        models.setdefault(m.bodyparts[bi].models[mi].name, obj)
+    scene["eyes_undrawn"] = {name: undrawn_eye_text(models.get(model), i)
+                             for name, model, i, _k, meshed in scene["eyes_added"] if not meshed}
     for x in appended:
         mesh["unskinned"] += x["unskinned"]
         over = crowded_vertices(x["object"], bone_index)
