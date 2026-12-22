@@ -1398,7 +1398,8 @@ def _file_chains(d, bone_index, known):
 
 def add_springbones(d, arm_obj, bone_index):
     """Every spring bone chain the scene authors, on the bone it starts at. Returns the keys
-    `__init__._restamp_springbones` reads, and "bones_gone" [(ordinal, deleted start bone)].
+    `__init__._restamp_springbones` reads, "bones_gone" [(ordinal, deleted start bone)] and
+    "ends_gone" [(chain, deleted end bone, the bone it ends at now or None)].
 
     The donor path matches a chain to a record by the ordinal the import stamped; there is
     no file to match against here, so the chains an import stamped keep their order and the
@@ -1408,12 +1409,13 @@ def add_springbones(d, arm_obj, bone_index):
     An unresolvable start bone is refused rather than skipped, the way an attachment on a
     bone that is not being written is: a chain silently dropped is a garment that goes stiff
     with nothing said. An end bone not written or not below the start asks whether to run
-    the chain to the leaf, and chain 32 or later switched off whether to switch it on.
+    the chain to the leaf, and chain 32 or later switched off whether to switch it on. A
+    deleted end bone passes to the bone above it, and to none where that is the start.
     """
     claimed, add, drop = export_mod.spring_chains(arm_obj)
     unread, gone = _file_chains(d, bone_index, {**claimed, **drop})
     claimed.update(unread)
-    out = {"spring_added": [], "spring_stamps": {}, "bones_gone": gone,
+    out = {"spring_added": [], "spring_stamps": {}, "bones_gone": gone, "ends_gone": [],
            "spring_removed": [(k, c.name) for k, c in drop.items()] + gone,
            "spring_gone": [(c.name, c.nth) for c in drop.values()]}
     for chain in [x for _k, x in sorted(claimed.items())] + list(add):
@@ -1422,19 +1424,25 @@ def add_springbones(d, arm_obj, bone_index):
                           % chain.text)
         start = bone_index[chain.name]
         end = chain.get("vtmb_spring_end")
+        renamed = export_mod.spring_end_bone(arm_obj, end) if end else None
+        end = renamed.name if renamed is not None else end
         endbone = -1
         at = _written_bone(d, bone_index, end) if end else None
         if end and at is None:
             export_mod.ask("spring_end_not_written", chain.text.replace("'", ""),
-                           "spring bone chain %s ends at %r, which is not being written"
-                           % (chain.text, end), [_leaf_choice(chain.text)])
+                           "spring bone chain %s ends at %s"
+                           % (chain.text, _unwritten_text(d, arm_obj, end)),
+                           [_leaf_choice(chain.text)])
         elif end:
             up, steps = at, 0
             while up >= 0 and up != start and steps <= len(d.bones):
                 up = struct.unpack_from("<i", d.bones[up].raw, 0x04)[0]
                 steps += 1
             if up == start:
-                endbone = at
+                endbone = at if at != start or end in bone_index else -1
+                if end not in bone_index:
+                    out["ends_gone"].append(
+                        (chain.text, end, d.bones[at].name if endbone >= 0 else None))
             else:
                 export_mod.ask("spring_end_bone_not_below_start_without_donor",
                                chain.text.replace("'", ""),

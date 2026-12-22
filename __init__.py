@@ -3661,6 +3661,10 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"WARNING"}, "bone %r was deleted, and with it spring bone chain%s %s "
                                      "of the imported file, which started there"
                         % (name, "" if len(ks) == 1 else "s", " and ".join(ks)))
+        for chain, end, now in springs["ends_gone"]:
+            self.report({"WARNING"}, "spring bone chain %s ended at bone %r, which was "
+                                     "deleted. It now %s" % (chain, end, "ends at %r" % now
+                                     if now else "has no end bone and runs to the leaf"))
         _restamp_springbones(obj, self.filepath, obj.get("vtmb_source"), springs)
         nbox, nset = r.get("scene_hitboxes") or (0, 0)
         nfit = r.get("refit_hitboxes") or 0
