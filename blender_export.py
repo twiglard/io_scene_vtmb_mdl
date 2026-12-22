@@ -1915,11 +1915,12 @@ def mdl_digest(data):
 
 
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0,
-                  placed=(), emptied=()):
+                  placed=(), emptied=(), kept_models=()):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
     `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, an origin None for a
     vertex the scene has not got, with (slot, skinref) for each new mesh. `emptied` holds the
-    models written with no mesh for an object with no faces. [(object, why not)]."""
+    models written with no mesh for an object with no faces, and `kept_models` those written
+    as the file had them. [(object, why not)]."""
     w = mdl_mod.Mdl(source, data)
     written = {(bi, mi): mo for bi, mi, _bp, mo in mesh_mod.models_of(w)}
     jobs = []
@@ -1942,6 +1943,8 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
         if row["stamped"]:
             jobs.append((row["object"], written.get((row["bodypart"], 0)), scale,
                          (row["origins"], row["carry"], ()), (), ("positions", "normals")))
+    unchanged = {obj for key, obj in mesh_objects(m, source).items()
+                 if key in kept_models and key in written}
     digest, left, stamped = mdl_digest(data), [], []
     objs = [job[0] for job in jobs]
     for obj, mo, unit, runs, dropped, wrote in jobs:
@@ -1966,6 +1969,9 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
                 if matrix is not None and "vtmb_orig_co" in twin:
                     twin["vtmb_orig_co"] = _moved_points(
                         mathutils.Matrix(matrix).inverted(), list(twin["vtmb_orig_co"]))
+        elif obj in unchanged:
+            # Its stamps describe that model as well as they did before.
+            obj[DIGEST_KEY] = digest
         else:
             left.append((obj.name, why))
     return left
@@ -11115,7 +11121,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             widen_skin_table(d, arm_obj)
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale, placed,
-                                          faceless_emptied)
+                                          faceless_emptied, kept_models)
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
                                                        eyes["at"])
