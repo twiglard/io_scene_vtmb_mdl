@@ -2068,6 +2068,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, was, now in mesh["rebuilt"]:
             self.report({"INFO"}, "%s was rebuilt: %d vertices -> %d, and the "
                                   ".dx80.vtx rewritten with it" % (name, was, now))
+        for name, material, n in mesh.get("new_meshes") or ():
+            self.report({"INFO"}, "%s: the %d triangle%s on %r %s written as a new mesh of its "
+                                  "model" % (name, n, "" if n == 1 else "s", material,
+                                             "is" if n == 1 else "are"))
         for name, why in mesh.get("unstamped") or ():
             self.report({"WARNING"}, "%s still numbers its vertices as the file did before "
                                      "this export, since %s, so the next export will refuse "
@@ -2218,6 +2222,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (mesh["flexes"], "" if mesh["flexes"] == 1 else "s",
                            mesh["flex_records"],
                            "" if mesh["flex_records"] == 1 else "s"))
+        for name, n in mesh.get("flex_copies") or ():
+            self.report({"WARNING"},
+                        "%s: %d vert%s copied for faces on another material slot or at a new "
+                        "seam stay%s still while the file's morph targets move the original, so "
+                        "the surface splits there. Tick Shape keys as flexes to write the "
+                        "morphs on the copies too"
+                        % (name, n, "ex" if n == 1 else "ices", "s" if n == 1 else ""))
         if mesh["flex_skipped"]:
             self.report({"WARNING"},
                         "%d shape-key delta%s sat on a vertex the file has not got, so "

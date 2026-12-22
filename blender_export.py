@@ -1438,7 +1438,8 @@ def mdl_digest(data):
 
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
-    `numbering` is `split_mesh`'s (origins, carry) per rebuilt model. [(object, why not)]."""
+    `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, with (slot, skinref)
+    for each new mesh. [(object, why not)]."""
     w = mdl_mod.Mdl(source, data)
     written = {(bi, mi): mo for bi, mi, _bp, mo in mesh_mod.models_of(w)}
     jobs = []
@@ -1452,7 +1453,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
     for row in appended:
         if row["stamped"]:
             jobs.append((row["object"], written.get((row["bodypart"], 0)), scale,
-                         (row["origins"], row["carry"]), (), ("positions", "normals")))
+                         (row["origins"], row["carry"], ()), (), ("positions", "normals")))
     digest, left = mdl_digest(data), []
     for obj, mo, unit, runs, dropped, wrote in jobs:
         why = _restamp(obj, w, mo, unit, runs, dropped, wrote)
@@ -1486,7 +1487,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
             return "its vtmb_meshes counts differ from the file's"
         own = {b: j for j, b in ident.items() if j < len(verts)}
     else:
-        origins, carry = runs
+        origins, carry, new_slots = runs
         kept = [k for k in range(len(origins)) if k not in dropped]
         if [len(origins[k]) for k in kept] != counts:
             return "the file as written holds other mesh counts than the export wrote"
@@ -1496,8 +1497,9 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
         own = {b: j for j, (b, home) in enumerate(flat) if home}
         for j, (b, _home) in enumerate(flat):
             own.setdefault(b, j)
-        if spec is not None and len(spec) == len(origins):
-            rows = [[int(spec[k][0]), n] for k, n in zip(kept, counts)]
+        if spec is not None and len(spec) + len(new_slots) == len(origins):
+            stamped = [int(slot) for slot, _n in spec] + _stamp_added_slots(obj, new_slots)
+            rows = [[stamped[k], n] for k, n in zip(kept, counts)]
         if all(carry[k] is None for k in kept):
             if me.attributes.get("vtmb_orig") is not None:
                 me.attributes.remove(me.attributes["vtmb_orig"])
@@ -1532,6 +1534,34 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
         _set_points(me, COUNT_ATTR, "value", 1, own, [[v.numbones] for v in verts])
     obj["vtmb_filetype"] = mo.filetype
     return None
+
+
+def _stamp_added_slots(obj, added):
+    """The stamped index of the slot of each (slot, skinref) in `added`, a slot the import
+    did not stamp getting the name, faces and skinref an import would stamp."""
+    moves = slot_moves(obj)[0]
+    if moves is None:
+        return [slot for slot, _ref in added]
+    mats, now = obj.data.materials, slot_faces(obj.data)
+    names = [str(x) for x in obj["vtmb_slot_mats"]]
+    faces = [float(x) for x in obj.get("vtmb_slot_faces") or ()]
+    refs = [int(x) for x in obj.get("vtmb_skinrefs") or ()]
+    stamped = {at: k for k, at in moves.items() if at is not None}
+    for slot, ref in added:
+        if slot in stamped:
+            if stamped[slot] < len(refs):
+                refs[stamped[slot]] = ref
+            continue
+        stamped[slot] = k = len(names)
+        names.append(mats[slot].name if slot < len(mats) and mats[slot] else "")
+        if len(faces) == 4 * k:
+            faces.extend(now[slot] if slot < len(now) else (0.0,) * 4)
+        if len(refs) == k:
+            refs.append(ref)
+    if added:
+        obj["vtmb_slot_mats"], obj["vtmb_slot_faces"] = names, faces
+        obj["vtmb_skinrefs"] = refs
+    return [stamped[slot] for slot, _ref in added]
 
 
 def _set_points(me, name, field, width, own, values):
@@ -2390,6 +2420,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
 
     `remake_cloth` lets a model that lost its numbering lose, unasked, the cloth an export
     generated from this object, `edits["remake_cloth"]` telling the caller to make it again.
+
+    Faces on a slot naming no file mesh come back in `edits["new_runs"]`, a run per slot for
+    `add_new_meshes`. Only where the numbering is lost does that ask first.
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -2399,23 +2432,26 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         return None
     carry = []
     runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
-        obj, bone_index, 1.0, fields, carry, empty)
+        obj, bone_index, 1.0, fields, carry, empty, place_by_slot=True)
     mr = d.bodyparts[bi].kids[mi]
+    count = len(mr.kids)
     drop_cloth = drop_flexes = False
     # A cloth object `author_cloth` made from this mesh can be made from it again.
     remake = bool(remake_cloth and not kept and mr.extra.get("cloth")
                   and obj.get("vtmb_cloth_generated") and obj.get("vtmb_cloth"))
     cloth = None if remake else mr.extra.get("cloth")
     asked = None
-    problems = []
+    problems, new_faces = [], ""
     if not kept:
-        runs, origins, problems = _runs_by_file_mesh(obj, runs, origins, empty, len(mr.kids))
+        runs, origins, problems, new_faces = _runs_by_file_mesh(obj, runs, origins, empty,
+                                                                count)
         carry = [None] * len(runs)
     mismatch = None
-    if problems or len(runs) != len(mr.kids):
+    if problems or (len(obj.get("vtmb_meshes") or ()) != count
+                    and (kept or len(runs) != count)):
         mismatch = ("%d meshes in the scene against %d in bodypart %d model %d%s; the file's "
                     "mesh partition is what the .vtx indexes" % (
-                        len(runs), len(mr.kids) - (0 if kept else len(empty)), bi, mi,
+                        len(runs), count - (0 if kept else len(empty)), bi, mi,
                         ", where " + " and ".join(problems) if problems else ""))
     if not kept:
         carries = []
@@ -2438,8 +2474,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                     ("its cloth binding", bool(cloth))) if on)
                 asked = _offer_rebuild_within_vertex_limit(asked, choices, (
                     "rebuild", "Rebuild it without them",
-                    "%s's model is rebuilt from the scene, and the file then lacks %s"
-                    % (obj.name, lacks)), runs)
+                    "%s's model is rebuilt from the scene, and the file then lacks %s%s"
+                    % (obj.name, lacks, ". A new mesh holds the %s" % new_faces
+                       if new_faces else "")), runs)
             if ask("vertex_numbering_not_recovered", obj.name, asked, choices) == "keep":
                 return None
             drop_cloth, drop_flexes = bool(cloth), has_flexes
@@ -2447,9 +2484,22 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         ask("mesh_count_changed", obj.name, "%s: %s" % (obj.name, mismatch),
             [_keep_file_mesh_choice(obj.name)])
         return None
+    if new_faces and asked is None:
+        if ask("mesh_count_changed", obj.name,
+               "%s: the file's own vertex numbering could not be recovered -- %s -- and the "
+               "scene has %s, which names no mesh of the file" % (obj.name, why, new_faces),
+               [("new_mesh", "Write them as a new mesh",
+                 "%s's model is rebuilt from the scene, with a mesh more for each such slot, "
+                 "which its material draws" % obj.name),
+                _keep_file_mesh_choice(obj.name)]) == "keep":
+            return None
     # After the questions, since an answer of Keep keeps the file's cloth object.
     if remake:
         mr.extra["cloth"] = None
+    all_origins, all_carry = origins, carry
+    new_runs, runs, origins, carry = runs[count:], runs[:count], origins[:count], carry[:count]
+    if kept:
+        carry = _carry_with_copies(mr, runs, carry, edits)
     # `origins` is one list per run and the written model-local numbering is the runs
     # concatenated in that order, which is the order `replace_model` is handed.
     vertex = [vi for run in origins for vi in run]
@@ -2483,7 +2533,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         d, bi, mi, meshes, donor_tris=donor_tris,
         carry=carry if kept else None, flips=flips, place=place)
     edits["flex_dropped"], edits["flex_emptied"] = flex
-    edits["origins"], edits["carry"] = origins, carry
+    edits["origins"], edits["carry"], edits["new_runs"] = all_origins, all_carry, new_runs
     edits["remake_cloth"] = remake
     if lost:
         edits["left_out"] = (lost, asked, drop_flexes)
@@ -2499,20 +2549,55 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     return faces, unskinned, kept, edits
 
 
+def copies_without_flexes(d, bi, mi, edits):
+    """How many written vertices are a further copy of a scene vertex whose original the
+    file's flex records move, with no record moving the copy."""
+    moving = {at for _recs, total in build_mod.flex_groups(d, bi, mi).values() for at in total}
+    origins, carry = edits["origins"], edits["carry"]
+    flexed = {origins[k][j] for k, j in moving}
+    return sum(1 for k, run in enumerate(origins) for j, vi in enumerate(run)
+               if vi in flexed and (k, j) not in moving and carry[k][j] is None)
+
+
+def _carry_with_copies(mr, runs, carry, edits):
+    """`carry` with each added vertex whose record is one of its mesh's that no original
+    claims naming that record: a copy an earlier export wrote, which the scene has no tag
+    for. Without it every export after counts the copies as deleted and added again."""
+    if struct.unpack_from("<i", mr.raw, 0x9c)[0]:
+        return carry
+    out, old = [], mr.extra["verts"]
+    for rec, (_slot, verts, _tris), was in zip(mr.kids, runs, carry):
+        n, off = struct.unpack_from("<2i", rec.raw, 0x08)
+        was, free = list(was), {}
+        added = [i for i, o in enumerate(was) if o is None]
+        for j in sorted(set(range(n)) - set(was)) if added else ():
+            free.setdefault(bytes(old[(off + j) * 44:(off + j + 1) * 44]), []).append(j)
+        packed = build_mod._pack_verts([verts[i] for i in added], ())[0] if free else b""
+        for at, i in enumerate(added if free else ()):
+            js = free.get(bytes(packed[at * 44:(at + 1) * 44]))
+            if js:
+                was[i] = js.pop(0)
+                edits["added"] -= 1
+                edits["deleted"] -= 1
+        out.append(was)
+    return out
+
+
 def _runs_by_file_mesh(obj, runs, origins, empty, count):
-    """(runs, origins, problems) of a split that lost the file's numbering, one run per file
-    mesh of the model's `count` in file order, paired by the slot each speaks through now.
+    """(runs, origins, problems, new faces) of a split that lost the file's numbering, one run
+    per file mesh of the model's `count` in file order, paired by the slot each speaks through
+    now, then one per slot naming none, which "new faces" counts for a message.
 
     A mesh in `empty`, or with no vertex in the file, gets an empty run. `problems` says which
-    meshes and slots found no partner, and the runs come back as given. An object whose
+    other meshes have no face, and the runs come back as given. An object whose
     `vtmb_meshes` holds another mesh count, or none, comes back as given too, by position."""
     stash = obj.get("vtmb_meshes") or ()
     if len(stash) != count:
-        return runs, origins, []
+        return runs, origins, [], ""
     moves, mats = slot_moves(obj)[0], obj.data.materials
     names = [str(x) for x in obj.get("vtmb_slot_mats") or ()]
     left = {run[0]: (run, orig) for run, orig in zip(runs, origins)}
-    paired, problems = [], []
+    paired, problems, new_faces = [], [], []
     for j, (was, n) in enumerate(stash):
         slot = slot_of(stash, moves, j)
         got = None if j in empty else left.pop(slot, None)
@@ -2520,14 +2605,32 @@ def _runs_by_file_mesh(obj, runs, origins, empty, count):
             problems.append("no face is on the material slot of file mesh %d%s"
                             % (j, " (%s)" % names[was] if was < len(names) else ""))
         paired.append(got or ((slot, [], []), []))
-    for slot, (run, _orig) in sorted(left.items()):
+    for slot, (run, orig) in sorted(left.items()):
         name = mats[slot].name if slot < len(mats) and mats[slot] else "no material"
         n = len(run[2])
-        problems.append("%d triangle%s on material slot %d (%s), which names no mesh of the "
-                        "file" % (n, " is" if n == 1 else "s are", slot, name))
+        new_faces.append("%d triangle%s on material slot %d (%s)"
+                         % (n, "" if n == 1 else "s", slot, name))
+        paired.append((run, orig))
     if problems:
-        return runs, origins, problems
-    return [x[0] for x in paired], [x[1] for x in paired], []
+        return (runs, origins,
+                problems + [x + ", which names no mesh of the file" for x in new_faces], "")
+    return [x[0] for x in paired], [x[1] for x in paired], [], " and ".join(new_faces)
+
+
+def add_new_meshes(d, obj, bi, mi, edits, family, added):
+    """`rebuild_cell`'s `new_runs` written as meshes after the model's last, none of them
+    cloth: [(mesh index, slot, skinref, material, triangles, vertices on cloth)]."""
+    mats, out, cloth = obj.data.materials, [], set()
+    cl = d.bodyparts[bi].kids[mi].extra.get("cloth") if edits["new_runs"] else None
+    for k, ((own_at, _p34, _p38), n) in (cl["meshes"].items() if cl else ()):
+        cloth.update(edits["origins"][k][j] for j in range(n) if cl["data"][own_at + j] != 0xff)
+    for slot, verts, tris in edits["new_runs"]:
+        name = mats[slot].name if slot < len(mats) and mats[slot] else obj.name
+        ref = _skin_ref(d, _material_index(d, name, added), family)
+        k = build_mod.add_mesh_to_model(d, bi, mi, ref, verts, tris)
+        out.append((k, slot, ref, name, tris,
+                    sum(1 for vi in edits["origins"][k] if vi in cloth)))
+    return out
 
 
 # Hard edges in the 195 flexed models start at 5 degrees between the copies' normals.
@@ -2648,20 +2751,21 @@ def key_deltas(me, co, base, base_n, moved, scale=1.0, weld_map=None):
     return out
 
 
-def shape_key_flexes(d, obj, bi, mi, scale=1.0):
+def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=()):
     """Rebuild one model's flexes from its shape keys. (keys, records, skipped, why, two).
 
     The vertanim key is mesh-local and the reader adds it to the mesh's own first vertex,
     so the file's partition has to be recoverable before a key can be written at all --
     `original_runs` is what recovers it, and its members are in file order, member k of
-    run r being mesh r's vertex k. A vertex the edit added is in no run and its delta is
-    counted as skipped rather than guessed at.
+    run r being mesh r's vertex k. `origins` is a rebuild's, the Blender vertex of every
+    written one per mesh, which places a vertex the edit added and each copy of an
+    original. Without it an added vertex's delta is counted as skipped.
 
     The file's own flexes go first. A key that still moves every vertex by what its
     records say is unedited, and those records go back byte for byte, normal deltas and
-    all. Any other key is written as the scene's morph entire and not a patch on what the
-    file said: a shape key holds coordinates only, so the normal delta is recomputed from
-    the morphed geometry and the file's own is gone.
+    all, except on a mesh where it moves a copy. That mesh, and every mesh of any other key,
+    is written as the scene's morph entire: a shape key holds coordinates only, so the
+    normal delta is recomputed from the morphed geometry and the file's own is gone.
 
     `two` names the keys carried whole. `gone` names each of the file's (flexdesc,
     target) records no key claims any more, which go unwritten, and `unkeyed` is how many
@@ -2692,6 +2796,11 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0):
     for k, (_slot, members) in enumerate(runs):
         for j, vi in enumerate(members):
             local[vi] = (k, j)
+    copies = {}
+    for k, run in enumerate(origins):
+        for j, vi in enumerate(run):
+            if local.get(vi) != (k, j):
+                copies.setdefault(vi, []).append((k, j))
 
     blocks = list(keys.key_blocks)
     base = [tuple(v.co) for v in blocks[0].data]
@@ -2719,31 +2828,39 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0):
                  if descs is not None and t is not None else None)
         # Before the no-move test: the two eyelid records of a pair can cancel exactly, and
         # a key holding their sum then moves nothing.
-        slot = {}
+        slot, rewritten, deltas = {}, range(len(meshes)), None
         if group is not None:
             claimed.add((fd, build_mod.flex_target_key(t)))
             recs, total = group
             for k, rec in recs:
                 slot.setdefault(k, place[id(rec)])
-            if _is_sum(co, base, local, total, scale):
+            off = _meshes_off_sum(co, base, local, total, scale)
+            if off and moved:
+                deltas = key_deltas(me, co, base, base_n, moved, scale, weld)
+            if not off or (deltas and all(_is_written_key(k, recs, deltas, local) for k in off)):
+                at = set(moved)
+                rewritten = off | {k for vi in copies if vi in at or local.get(vi) in total
+                                   for k, _j in copies[vi]} if moved else set()
                 for k, rec in recs:
-                    meshes[k].kids.append(rec)
-                    rank[id(rec)] = (0, place[id(rec)])
-                nkeys += 1
-                nrec += sum(struct.unpack_from("<i", rec.raw, 0x14)[0] & 0xFFFF
-                            for _k, rec in recs)
+                    if k not in rewritten:
+                        meshes[k].kids.append(rec)
+                        rank[id(rec)] = (0, place[id(rec)])
+                        nrec += struct.unpack_from("<i", rec.raw, 0x14)[0] & 0xFFFF
                 two["carried"].append(kb.name)
-                continue
+                if not rewritten:
+                    nkeys += 1
+                    continue
         if not moved:
             continue
         per_mesh = {}
-        for vi, delta, ndelta in key_deltas(me, co, base, base_n, moved, scale, weld):
-            at = local.get(vi)
-            if at is None:
-                skipped += 1
-                continue
-            k, j = at
-            per_mesh.setdefault(k, []).append((j, delta, ndelta))
+        if deltas is None:
+            deltas = key_deltas(me, co, base, base_n, moved, scale, weld)
+        for vi, delta, ndelta in deltas:
+            at = ([local[vi]] if vi in local else []) + copies.get(vi, [])
+            skipped += not at
+            for k, j in at:
+                if k in rewritten:
+                    per_mesh.setdefault(k, []).append((j, delta, ndelta))
         if not per_mesh:
             continue
         nkeys += 1
@@ -2801,15 +2918,27 @@ def _file_order(meshes, rank):
         mesh.kids.sort(key=lambda rec: rank[id(rec)])
 
 
-def _is_sum(co, base, local, total, scale, tol=1e-3):
-    """Whether a shape key still moves every vertex by `total`, the summed records the
-    import built it from. A vertex the edit added has no entry and must not move."""
-    for vi in range(len(co)):
-        want = total.get(local.get(vi), (0.0, 0.0, 0.0))
-        for c in range(3):
-            if abs((co[vi][c] - base[vi][c]) / scale - want[c]) > tol:
-                return False
-    return True
+def _meshes_off_sum(co, base, local, total, scale, tol=1e-3):
+    """The meshes on which a shape key moves an original by other than `total`, the summed
+    records the import built it from."""
+    out = set()
+    for vi, at in local.items():
+        want = total.get(at, (0.0, 0.0, 0.0))
+        if any(abs((co[vi][c] - base[vi][c]) / scale - want[c]) > tol for c in range(3)):
+            out.add(at[0])
+    return out
+
+
+def _is_written_key(k, recs, deltas, local):
+    """Whether mesh `k`'s one record in `recs` is what an earlier export wrote of the key now
+    in the scene: the 8-byte form rounds a delta by more than `_meshes_off_sum` allows."""
+    mine = [rec for at, rec in recs if at == k]
+    if len(mine) != 1:
+        return False
+    records = sorted((local[vi][1], delta, ndelta) for vi, delta, ndelta in deltas
+                     if vi in local and local[vi][0] == k)
+    form = struct.unpack_from("<i", mine[0].raw, 0x1c)[0] & 0xFFFF
+    return bytes(build_mod._flex_records(records, form)) == mine[0].extra.get("payload")
 
 
 # PR #2 corrected the packed position on 2026-08-20. A `.blend` saved by an import older
@@ -9110,7 +9239,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "flexes": 0, "flex_records": 0, "flex_skipped": 0, "flex_refused": [],
             "flex_carried": [], "flex_gone": [], "flex_unkeyed": [],
             "stray_groups": [], "dequantised": [], "rebased": [], "unstamped": [],
-            "unmeshed": []}
+            "unmeshed": [], "new_meshes": [], "flex_copies": []}
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
     scene_objs = mesh_objects(m, source)
@@ -9194,6 +9323,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     mesh["models"] = len(cells)
     bone_index = {b.name: b.index for b in m.bones}
     cloth_maps, numbering, flexes_left_out, remade_cloth = {}, {}, set(), set()
+    # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.
+    if family is None:
+        family = int(arm_obj.get("vtmb_skin_family") or 0)
     for (bi, mi), obj in sorted(rebuild.items()):
         mo = m.bodyparts[bi].models[mi]
         was = mo.numvertices
@@ -9215,6 +9347,14 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             drops[(bi, mi)] = set(eye_drops[(bi, mi)])
         for k, tris in enumerate(faces):
             revised[(bi, mi, k)] = tris
+        new = add_new_meshes(d, obj, bi, mi, edits, family, scene["added_materials"])
+        for k, _slot, _ref, material, tris, on_cloth in new:
+            revised[(bi, mi, k)] = tris
+            mesh["new_meshes"].append((obj.name, material, len(tris)))
+            if on_cloth:
+                mesh["cloth_rigid"].append((obj.name, on_cloth, [
+                    ("on the new mesh of %r, which gets no cloth binding" % material,
+                     on_cloth)]))
         now = sum(struct.unpack_from("<i", x.raw, 0x08)[0]
                   for x in d.bodyparts[bi].kids[mi].kids)
         mesh["rebuilt"].append((obj.name, was, now))
@@ -9231,7 +9371,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["tangents"] += edits["tangents"]
         if "cloth_map" in edits:
             cloth_maps[(bi, mi)] = edits["cloth_map"]
-        numbering[(bi, mi)] = (edits["origins"], edits["carry"])
+        numbering[(bi, mi)] = (edits["origins"], edits["carry"], [x[1:3] for x in new])
+        still = 0 if write_flexes else copies_without_flexes(d, bi, mi, edits)
+        if still:
+            mesh["flex_copies"].append((obj.name, still))
         if edits["remake_cloth"]:
             remade_cloth.add((bi, mi))
         if "left_out" in edits:
@@ -9253,9 +9396,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["cloth_rebuilt"].append((obj.name, ce))
 
     # After the donor's own models, so every stamped `vtmb_index` keeps its model.
-    # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.
-    if family is None:
-        family = int(arm_obj.get("vtmb_skin_family") or 0)
     appended, add_faces, mesh["not_appended"] = append_models(
         d, new_objs, bone_index, family, scene["added_materials"], scale)
     revised.update(add_faces)
@@ -9299,7 +9439,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             obj = found.get((bi, mi))
             if obj is None or (bi, mi) in flexes_left_out | emptied | kept_models:
                 continue
-            k, r, skipped, why, two = shape_key_flexes(d, obj, bi, mi, scale)
+            k, r, skipped, why, two = shape_key_flexes(
+                d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0])
             mesh["flex_carried"].extend(two["carried"])
             mesh["flex_gone"].extend((obj.name,) + g for g in two["gone"])
             if two["unkeyed"]:
@@ -9420,6 +9561,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if (m.bodyparts[bi].models[mi].cloths and o.get("vtmb_cloth")
                     and not d.bodyparts[bi].kids[mi].extra.get("cloth")):
                 o["vtmb_cloth"] = 0
+        if mesh["new_meshes"]:
+            widen_skin_table(d, arm_obj)
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale)
         if not anim_only:

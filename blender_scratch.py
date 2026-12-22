@@ -169,7 +169,7 @@ def identity_map(obj, me):
     return out
 
 
-def original_runs(obj, me, why=None, carry=None, empty=()):
+def original_runs(obj, me, why=None, carry=None, empty=(), place_by_slot=True):
     """The file's mesh partition as [(material slot, [Blender vertex, ...]), ...].
 
     A vertex the edit deleted is left out of its run, so the survivors stay in file order
@@ -193,6 +193,7 @@ def original_runs(obj, me, why=None, carry=None, empty=()):
 
     `empty` names file meshes, by position, to come back with no vertex whatever the scene
     still holds of them: the eye mesh of a removed eyeball, which the export then drops.
+    `place_by_slot`, `split_mesh`'s, lets a mesh lose every vertex while a face is on its slot.
     """
     if why is None:
         why = []
@@ -224,12 +225,14 @@ def original_runs(obj, me, why=None, carry=None, empty=()):
                            "stands where the file put that original, so writing either "
                            "would name the wrong vertex" % (at + k))
                 return None
-        if int(n) and not members and fi not in empty:
+        here = int(slot) if moves is None else moves.get(int(slot))
+        # A mesh an export made of faces sharing every vertex with another mesh claims none.
+        if (int(n) and not members and fi not in empty
+                and not (place_by_slot and any(p.material_index == here for p in me.polygons))):
             why.append("every vertex of one of the file's meshes is claimed by no vertex "
                        "of the scene, and a mesh with numvertices 0 is a form 0 of 9741 "
                        "shipped meshes has")
             return None
-        here = int(slot) if moves is None else moves.get(int(slot))
         if here is None:
             # No face can be on it, so what its vertices draw goes to the slots they are on.
             here = -1 - fi
@@ -257,7 +260,7 @@ def wound(corners):
 
 
 def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None,
-               empty=()):
+               empty=(), place_by_slot=False):
     """([(material slot, verts, faces), ...], unskinned, kept, why, edits, origins).
 
     The format stores one normal, one UV and one skin per vertex, so a seam or a hard edge
@@ -286,6 +289,12 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
     on the rebuilt partition, where no output vertex has an original.
 
     `empty` is `original_runs`'s.
+
+    `place_by_slot` writes each triangle in the run of its material slot, copying in any
+    corner whose original sits in another run, where two of the reasons `why` names would
+    give up the partition. A slot naming no file mesh gets a run after the file's. A vertex
+    with no original goes right after a run's originals and settles its normal as they do,
+    so the export after it is stamped writes the same bytes.
     """
     me = obj.data
     if not me.polygons:
@@ -319,12 +328,13 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
         why.append("nothing stashed the file's own UVs on this mesh")
     else:
         spans = []
-        runs = original_runs(obj, me, why, spans, empty)
+        runs = original_runs(obj, me, why, spans, empty, place_by_slot)
         if runs is not None:
             out = _split_preserved(me, runs, stash, uvs, normals, uv_layer,
-                                   rec, key_of, why, fields)
+                                   rec, key_of, why, fields, place_by_slot)
             if out is not None:
                 out[2]["deleted"] = sum(n - len(k) for n, k in spans)
+                spans.extend((0, []) for _run in out[0][len(spans):])
                 if carry is not None:
                     carry.extend(
                         kept_at + [None] * (len(out[0][ri][1]) - len(kept_at))
@@ -355,13 +365,14 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
             dict(NO_EDITS), [per_slot[k][3] for k in sorted(per_slot)])
 
 
-def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, fields):
+def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, fields,
+                     place_by_slot=False):
     """Every original vertex back in its own slot, then whatever an edit added after it.
 
     A vertex with no original of its own is placed in the run its triangle's material slot
     names, and takes Blender's own normal: `stash` and `uvs` are indexed by Blender vertex
     and an edit copies or interpolates them, so they belong to nobody but the original.
-    None when a triangle straddles two runs, which cannot be written without renumbering.
+    None when a triangle straddles two runs, unless `place_by_slot`, which is `split_mesh`'s.
 
     An original carries what the scene says about it for the fields the export asked for,
     and both halves of that had to be read the same way in the two passes: writing the
@@ -376,6 +387,21 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         for li in tri.loops:
             corners_of.setdefault(me.loops[li].vertex_index, []).append(li)
 
+    fresh = {}
+    if place_by_slot:
+        slots = [slot for slot, _members in runs]
+        runs = runs + [(slot, []) for slot in sorted({t.material_index for t in me.loop_triangles}
+                                                     - set(slots))]
+        at_slot = {slot: ri for ri, (slot, _members) in enumerate(runs)}
+        originals = {vi for _slot, members in runs for vi in members}
+        # Keyed for order: a run's added vertices come as its triangles visit them.
+        visited = dict.fromkeys((at_slot[t.material_index], vi) for t in me.loop_triangles
+                                for vi in t.vertices if vi not in originals)
+        for ri, vi in visited:
+            fresh[vi] = min(ri, fresh.get(vi, ri))
+        runs = [(slot, members + [vi for ri, vi in visited if ri == at == fresh[vi]])
+                for at, (slot, members) in enumerate(runs)]
+
     def averaged(vi):
         """(the normal every quiet corner of an original resolves to, how far it moved).
 
@@ -389,7 +415,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         (0, 0, 1) for one and no average can be near it, which is BUGS 35 on this path.
         """
         live = [li for li in corners_of.get(vi, ()) if li not in dead]
-        if not take_normal or not live or stash[vi] == (0.0, 0.0, 0.0):
+        if vi in fresh:
+            live = live or corners_of[vi]
+        elif not take_normal or not live or stash[vi] == (0.0, 0.0, 0.0):
             return stash[vi], 0.0
         acc = [0.0, 0.0, 0.0]
         for li in live:
@@ -398,6 +426,8 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
                 acc[c] += v[c]
         length = (acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2) ** 0.5 or 1.0
         avg = tuple(x / length for x in acc)
+        if vi in fresh:
+            return avg, 0.0
         dev = max(abs(a - b) for a, b in zip(avg, stash[vi]))
         return (stash[vi] if dev <= export_mod.NORMAL_EPS else avg), dev
 
@@ -416,8 +446,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         and needs none of that.
         """
         base = decided[vi]
-        n = base if not take_normal or li in dead else tuple(normals[li].vector)
-        u, w = uv_layer.data[li].uv if take_uv else uvs[vi]
+        n = (base if li in dead or not (take_normal or vi in fresh)
+             else tuple(normals[li].vector))
+        u, w = uv_layer.data[li].uv if take_uv or vi in fresh else uvs[vi]
         if base == (0.0, 0.0, 0.0) or max(abs(a - b) for a, b in zip(n, base)) \
                 <= export_mod.NORMAL_EPS:
             n = base
@@ -433,7 +464,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         No corner at all is a vertex only a stripped lower LOD drew -- 3716 of
         blueblood_female's 9129 -- and it is written anyway, the .vtx still naming it.
         """
-        su, sw = uvs[vi]
+        su, sw = uv_layer.data[corners_of[vi][0]].uv if vi in fresh else uvs[vi]
         best = None
         for li in corners_of.get(vi, ()):
             n, u, w = corner(vi, li)
@@ -454,7 +485,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         for vi in members:
             where[vi] = ri
             n, u, w, duv = home(vi)
-            if duv > UV_Q:
+            if vi in fresh:
+                edits["added"] += 1
+            elif duv > UV_Q:
                 edits["uvs"] += 1
             if moved[vi] > export_mod.NORMAL_EPS:
                 edits["normals"] += 1
@@ -463,7 +496,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
             keys[key_of(vi, n, u, w)] = len(verts)
             verts.append(rec(vi, n, u, w))
             orig.append(vi)
-            kept += 1
+            kept += vi not in fresh
         out.append((verts, []))
         origins.append(orig)
         seen.append(keys)
@@ -478,7 +511,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
             why.append("a triangle of the file's was moved onto material slot %d, which names "
                        "no mesh of the file" % tri.material_index)
             return None
-        moved = len(homes) == 1 and target not in homes
+        moved = place_by_slot or (len(homes) == 1 and target not in homes)
         corners = []
         for li in tri.loops:
             vi = me.loops[li].vertex_index

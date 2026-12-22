@@ -261,6 +261,22 @@ def _repartition(mesh, src_mesh, new, verts, v, lod, fixed_function, force_no_fl
     return out
 
 
+def _added_mesh(v, lod, src_mesh, verts, tris, st, fixed_function, force_no_flex, i, j, k):
+    """A mesh the donor's .vtx has not got, its triangles dealt out over new groups."""
+    mesh = W.Mesh(0)
+    dealt = _repartition(mesh, src_mesh, tris, verts, v, lod, fixed_function, force_no_flex,
+                         i, j, k)
+    mesh.groups[:] = [g for g, _t in dealt]
+    cells = []
+    for g, mine in dealt:
+        st["revised"] += 1
+        orig = sorted(set(x for t in mine for x in t))
+        local = dict((o, n) for n, o in enumerate(orig))
+        cells.append((g, orig, [tuple(local[x] for x in t) for t in mine]))
+    _fill(v, mesh, src_mesh, verts, cells, st, fixed_function)
+    return mesh
+
+
 def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None,
            meshes_to_redeal=None):
     """One .vtx re-emitted with new triangles for the cells named and the rest untouched.
@@ -294,6 +310,7 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
     `drop` is {(bodypart, model): {donor mesh index}} for meshes `mdl_build.drop_meshes`
     took out of the .mdl; they leave every LOD here too. `faces` stays keyed by the donor's
     mesh index, and the written model's mesh is the donor's less those dropped ahead of it.
+    A mesh past the donor's is one `mdl_build.add_mesh_to_model` added. LOD 0 draws it.
 
     The .mdl's checksum is written through unchanged: the pair only has to agree with each
     other, and both files are written together.
@@ -314,9 +331,12 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
             verts = mdl.vertices(src_model)
             gone = (drop or {}).get((i, j)) or set()
             for li, lod in enumerate(model.lods):
+                new_ks = [k for k in range(len(lod.meshes), len(src_model.meshes) + len(gone))
+                          if k not in gone]
                 if li and lod0_only:
                     ri += sum(len(e.groups) for e in lod.meshes)
                     lod.meshes[:] = [e for k, e in enumerate(lod.meshes) if k not in gone]
+                    lod.meshes.extend(W.Mesh(0) for _k in new_ks)
                     continue
                 # Read off the donor before any mesh of this LOD is re-dealt: a mesh gaining
                 # a flexed group would otherwise change it for the meshes after.
@@ -373,8 +393,11 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
                             cells.append((g, orig, [tuple(local[x] for x in t)
                                                     for t in mine]))
                     _fill(v, mesh, src_mesh, verts, cells, st, fixed_function)
-                if gone:
-                    lod.meshes[:] = [e for k, e in enumerate(lod.meshes) if k not in gone]
+                added = [_added_mesh(v, lod, src_model.meshes[k - sum(1 for g in gone if g < k)],
+                                     verts, (faces.get((i, j, k)) or []) if li == 0 else [],
+                                     st, fixed_function, force_no_flex, i, j, k)
+                         for k in new_ks]
+                lod.meshes[:] = [e for k, e in enumerate(lod.meshes) if k not in gone] + added
     # A bodypart past the donor's is one `mdl_build.add_model` appended, given one LOD.
     for i in range(len(v.bodyparts), len(mdl.bodyparts)):
         bp = W.BodyPart()
@@ -382,18 +405,9 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
             verts = mdl.vertices(src_model)
             lod = W.Lod(0.0)
             for k, src_mesh in enumerate(src_model.meshes):
-                mesh = W.Mesh(0)
-                lod.meshes.append(mesh)
-                dealt = _repartition(mesh, src_mesh, faces.get((i, j, k)) or [], verts, v,
-                                     lod, fixed_function, False, i, j, k)
-                mesh.groups[:] = [g for g, _t in dealt]
-                cells = []
-                for g, mine in dealt:
-                    st["revised"] += 1
-                    orig = sorted(set(x for t in mine for x in t))
-                    local = dict((o, n) for n, o in enumerate(orig))
-                    cells.append((g, orig, [tuple(local[x] for x in t) for t in mine]))
-                _fill(v, mesh, src_mesh, verts, cells, st, fixed_function)
+                lod.meshes.append(_added_mesh(
+                    v, lod, src_mesh, verts, faces.get((i, j, k)) or [], st, fixed_function,
+                    False, i, j, k))
             bp.models.append(W.Model([lod]))
         v.bodyparts.append(bp)
     return v.to_bytes(), st

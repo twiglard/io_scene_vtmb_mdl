@@ -2926,6 +2926,28 @@ def _pack_verts(verts, tris=()):
     return vb, tb
 
 
+def _mesh_record(material, verts, faces, offset):
+    """One new mesh as (vertex bytes, tangent bytes, Rec), its vertices at `offset`."""
+    pvb, ptb = _pack_verts(verts, faces)
+    raw = bytearray(60)
+    struct.pack_into("<i", raw, 0x00, material)
+    struct.pack_into("<2i", raw, 0x08, len(verts), offset)
+    struct.pack_into("<3f", raw, 0x24, *[sum(v[0][k] for v in verts) / max(1, len(verts))
+                                         for k in range(3)])
+    return pvb, ptb, Rec(raw)
+
+
+def add_mesh_to_model(d, bi, mi, material, verts, faces):
+    """One new mesh after the last one of a filetype-0 model, with no flex and no cloth.
+    `verts` and `faces` are `add_model`'s. Returns its index."""
+    mr = d.bodyparts[bi].kids[mi]
+    pvb, ptb, rec = _mesh_record(material, verts, faces, len(mr.extra["tangents"]) // 16)
+    mr.extra["verts"] += bytes(pvb)
+    mr.extra["tangents"] += bytes(ptb)
+    mr.kids.append(rec)
+    return len(mr.kids) - 1
+
+
 def add_model(d, meshes, bodypart="studio", model="model"):
     """One bodypart holding one model whose meshes share a vertex array.
 
@@ -2940,16 +2962,10 @@ def add_model(d, meshes, bodypart="studio", model="model"):
     vb, tb, recs, face_lists, offset, radius = \
         bytearray(), bytearray(), [], [], 0, 0.0
     for material, verts, faces in meshes:
-        pvb, ptb = _pack_verts(verts, faces)
+        pvb, ptb, rec = _mesh_record(material, verts, faces, offset)
         vb += pvb
         tb += ptb
-        mraw = bytearray(60)
-        struct.pack_into("<i", mraw, 0x00, material)
-        struct.pack_into("<i", mraw, 0x08, len(verts))
-        struct.pack_into("<i", mraw, 0x0c, offset)
-        cx = [sum(v[0][k] for v in verts) / max(1, len(verts)) for k in range(3)]
-        struct.pack_into("<3f", mraw, 0x24, *cx)
-        recs.append(Rec(mraw))
+        recs.append(rec)
         face_lists.append(list(faces))
         offset += len(verts)
         radius = max([radius] + [sum(x * x for x in v[0]) ** 0.5 for v in verts])
