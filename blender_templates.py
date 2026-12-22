@@ -115,10 +115,7 @@ def apply_skeleton(context, t, params, scale=1.0, arm_obj=None):
         pb["vtmb_bone_flags"] = b.flags
         if b.hitgroup is not None:
             pb["vtmb_hitgroup"] = int(b.hitgroup)
-        local = dbs[b.name].matrix_local
-        if b.parent and b.parent in dbs:
-            local = dbs[b.parent].matrix_local.inverted() @ local
-        pb["vtmb_rest_local"] = [f for row in local for f in row]
+        import_mod.stamp_rest(pb, dbs, b.parent if b.parent and b.parent in dbs else None)
     if created:
         arm_obj["vtmb_scale"] = scale
     arm_obj["vtmb_templates"] = list(arm_obj.get("vtmb_templates") or []) + [t["id"]]

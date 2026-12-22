@@ -218,6 +218,18 @@ def place_bone(eb, matrix, length):
     eb.length = length
 
 
+def stamp_rest(pb, dbs, parent):
+    """The rest baselines the export compares a bone with. `parent` is the name of the
+    scene bone it hangs from, or None."""
+    db = dbs[pb.name]
+    local = db.matrix_local
+    if parent is not None:
+        local = dbs[parent].matrix_local.inverted() @ local
+    pb["vtmb_rest_local"] = [f for row in local for f in row]
+    pb["vtmb_rest_matrix"] = [f for row in db.matrix_local for f in row]
+    pb["vtmb_rest_head_tail"] = list(db.head_local) + list(db.tail_local)
+
+
 def stamp_bone(pb, b, dbs, parent):
     """The keys a file bone `b` carries on its pose bone, springs aside. `parent` is the
     name of the scene bone it hangs from, or None."""
@@ -234,10 +246,7 @@ def stamp_bone(pb, b, dbs, parent):
     pb["vtmb_rot_limit"] = [32767.0 * s for s in b.rotscale]
     # The export path's did-this-move baseline. The file's own record cannot serve:
     # head/tail/roll storage loses up to 1.4e-3 per quaternion entry on a short bone.
-    local = dbs[pb.name].matrix_local
-    if parent is not None:
-        local = dbs[parent].matrix_local.inverted() @ local
-    pb["vtmb_rest_local"] = [f for row in local for f in row]
+    stamp_rest(pb, dbs, parent)
 
 
 def build_armature(context, m, name, scale, root_motion=True):

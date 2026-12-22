@@ -555,13 +555,33 @@ def bone_flags(arm_obj, name):
     return None if f is None else int(f)
 
 
-def rest_baseline(arm_obj, name):
-    """`vtmb_rest_local` as a Matrix, or None where the importer stashed none."""
+def stashed_matrix(arm_obj, name, key):
+    """The pose bone's `key` as a Matrix, or None where the importer stashed none."""
     pb = arm_obj.pose.bones.get(name)
-    v = pb.get("vtmb_rest_local") if pb is not None else None
+    v = pb.get(key) if pb is not None else None
     if v is None or len(v) != 16:
         return None
     return mathutils.Matrix([tuple(v[i * 4:i * 4 + 4]) for i in range(4)])
+
+
+def is_rest_unedited(arm_obj, name):
+    """True when the bone's stored head and tail equal the importer's stash exactly and its
+    roll is within REST_EPS of it. False where any part of the rest stash is missing.
+
+    Leaving Edit Mode copies head and tail bit for bit on a bone nobody edited, while
+    `matrix_local`, derived from them again, moves by up to 8.5e-3 on a bone at the 1e-4 floor.
+    """
+    pb = arm_obj.pose.bones.get(name)
+    ends = pb.get("vtmb_rest_head_tail") if pb is not None else None
+    was = stashed_matrix(arm_obj, name, "vtmb_rest_matrix")
+    db = arm_obj.data.bones[name]
+    if (ends is None or was is None or "vtmb_rest_local" not in pb
+            or list(ends) != list(db.head_local) + list(db.tail_local)):
+        return False
+    axis = db.tail_local - db.head_local
+    turn = (db.AxisRollFromMatrix(db.matrix_local.to_3x3(), axis=axis)[1]
+            - db.AxisRollFromMatrix(was.to_3x3(), axis=axis)[1])
+    return abs(math.remainder(turn, 2.0 * math.pi)) <= REST_EPS
 
 
 def moved_from_file(m, b, pos, quat):
@@ -627,33 +647,59 @@ def read_bones(m, arm_obj, scale, blind=None):
 
     `blind` is filled with the bones whose only baseline is the file's own record, where
     the comparison is one-sided -- see `moved_from_file`.
+
+    A deletion or an edit anywhere above a bone has Blender derive its `matrix_local` again,
+    which moves a short bone far from the origin past REST_EPS with nobody having edited it.
+    So a bone that `is_rest_unedited` keeps its record while every record above it is kept,
+    and an edited child of one is taken against the rest those records compose to.
     """
     dbs = arm_obj.data.bones
     bmap = bone_map(m, arm_obj)
     kept = getattr(m, "deleted_bones_kept", ())
+    added = getattr(m, "added", ())
     missing = [b.name for b in m.bones if b.name not in bmap and b.name not in kept]
     if missing:
         raise SceneRefused("armature has no bone %s (and %d more)"
                            % (missing[0], len(missing) - 1))
     file_of = {bmap[b.name]: k for k, b in enumerate(m.bones) if b.name in bmap}
     rest_of_kept = {}
+    # The file bones the written file leaves at their import-time rest in armature space.
+    at_import_rest = {-1}
+
+    def differs(a, b):
+        return any(abs(a[i][j] - b[i][j]) > REST_EPS for i in range(4) for j in range(4))
+
+    def record_matrix(b):
+        q = mathutils.Quaternion((b.quat[3],) + tuple(b.quat[:3]))
+        return (mathutils.Matrix.Translation(mathutils.Vector(b.pos) * scale)
+                @ q.to_matrix().to_4x4())
+
+    def file_rest(k):
+        """Armature-space rest of file bone `k`, composed off the file's records alone."""
+        b = m.bones[k]
+        own = record_matrix(b)
+        return own if b.parent < 0 else file_rest(b.parent) @ own
 
     def rest(k):
         """Armature-space rest of file bone `k`, composed off the file's record where the
-        armature no longer has the bone."""
+        armature no longer has the bone or Blender derived its matrix again."""
         b = m.bones[k]
         if b.name in bmap:
-            return dbs[bmap[b.name]].matrix_local
+            now = dbs[bmap[b.name]].matrix_local
+            if k in at_import_rest and differs(
+                    now, stashed_matrix(arm_obj, bmap[b.name], "vtmb_rest_matrix")):
+                return file_rest(k)
+            return now
         if k not in rest_of_kept:
-            q = mathutils.Quaternion((b.quat[3],) + tuple(b.quat[:3]))
-            own = (mathutils.Matrix.Translation(mathutils.Vector(b.pos) * scale)
-                   @ q.to_matrix().to_4x4())
+            own = record_matrix(b)
             rest_of_kept[k] = own if b.parent < 0 else rest(b.parent) @ own
         return rest_of_kept[k]
 
     out = {}
     for k, b in enumerate(m.bones):
         if b.name not in bmap:
+            if b.parent in at_import_rest:
+                at_import_rest.add(k)
             continue
         parent = reparented(m, k, dbs[bmap[b.name]], file_of, kept)
         pk = b.parent if parent is None else parent
@@ -668,16 +714,22 @@ def read_bones(m, arm_obj, scale, blind=None):
             quat = tuple(-x for x in quat)
         # The stashed baseline is against the parent's import-time matrix_local, which a
         # kept bone no longer has, and its composed rest misses it by float32 storage loss.
-        base = (rest_baseline(arm_obj, bmap[b.name])
+        base = (stashed_matrix(arm_obj, bmap[b.name], "vtmb_rest_local")
                 if pk < 0 or m.bones[pk].name in bmap else None)
-        if base is None:
+        if b.name in added:
+            # `add_surplus_bones` took the record against the parent Blender shows.
+            moved = pk >= 0 and rest(pk) != dbs[bmap[m.bones[pk].name]].matrix_local
+        elif (parent is None and pk in at_import_rest
+                and is_rest_unedited(arm_obj, bmap[b.name])):
+            at_import_rest.add(k)
+            moved = False
+        elif base is None:
             moved = moved_from_file(m, b, pos, quat)
             if (blind is not None and not moved
                     and (pos != tuple(b.pos) or quat != tuple(b.quat))):
                 blind.append(b.name)
         else:
-            moved = any(abs(local[i][j] - base[i][j]) > REST_EPS
-                        for i in range(4) for j in range(4))
+            moved = differs(local, base)
         if not moved and parent is None and (flags is None or flags == b.flags):
             continue
         if not moved:
@@ -720,6 +772,7 @@ class _EditedBones(object):
                                    | set(deleted_bones_kept))
         # {removed bone: its parent}, both file names, carried across a second wrap.
         have = {b.name for b in self.bones}
+        self.added = set(getattr(m, "added", ())) | (have - {b.name for b in m.bones})
         self.gone = dict(getattr(m, "gone", {}))
         for b in m.bones:
             if b.name not in have:
