@@ -3764,14 +3764,14 @@ def named_for_another_file(anim_names, source, arm_obj):
 
 
 def armature_actions(arm_obj):
-    """Every action the armature currently plays -- its own, and its NLA strips'."""
+    """Every action the armature currently plays -- its own, and its NLA strips' -- once."""
     ad = getattr(arm_obj, "animation_data", None)
     if ad is None:
         return []
     out = [ad.action] if ad.action else []
     for tr in ad.nla_tracks:
         out += [s.action for s in tr.strips if s.action]
-    return out
+    return list(dict.fromkeys(out))
 
 
 def skipped_actions(arm_obj, source):
