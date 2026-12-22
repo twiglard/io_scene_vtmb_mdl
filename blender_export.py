@@ -5074,6 +5074,47 @@ def add_scene_cloth(d, m, source, numbering, revised, donor_faces, drops, append
     return out, left
 
 
+def needs_new_particles(obj, pv):
+    """True when a face edge runs from a pinned vertex to a free one and either end stands
+    where no particle does, `pv` being each particle's Blender vertex."""
+    from . import blender_scratch as scratch_mod
+    vg = obj.vertex_groups.get(str(obj.get("vtmb_cloth_pin_group") or scratch_mod.PIN_GROUP))
+    if vg is None:
+        return False
+    place = [tuple(round(c, 5) for c in v.co) for v in obj.data.vertices]
+    pinned = set(place[v.index] for v in obj.data.vertices
+                 if any(g.group == vg.index for g in v.groups))
+    held = set(place[v] for v in pv)
+    return any((place[a] in pinned) != (place[b] in pinned)
+               and not (place[a] in held and place[b] in held)
+               for p in obj.data.polygons for a, b in p.edge_keys)
+
+
+def drop_generated_cloth(d, m, source, cloth_was, written):
+    """Takes out each cloth object an export generated whose pin group has changed, and its
+    entry out of `cloth_was`. ({(bodypart, model)} for `add_scene_cloth` to make again,
+    {(bodypart, model, mesh)} it bound). Only models in `written` have the triangles for it.
+
+    `cloth_repin` can pin only the file's own particles, and a part no pin reached before
+    has none."""
+    found, again, bound = mesh_objects(m, source), set(), set()
+    for e in list(cloth_was):
+        obj = found.get(e["key"])
+        if (obj is None or not obj.get("vtmb_cloth_generated") or e["scene"] is None
+                or e["key"] not in written):
+            continue
+        extra = d.bodyparts[e["key"][0]].kids[e["key"][1]].extra
+        cl, vertex = extra["cloth"], e["scene"][0]
+        pv = cloth_mod.unpack_object(cl["data"], _cloth_slot(cl)[1])["pv"]
+        if not (e["repin"] or needs_new_particles(obj, [vertex[v] for v in pv])):
+            continue
+        bound |= set(e["key"] + (k,) for k in cl["meshes"])
+        extra["cloth"] = None
+        again.add(e["key"])
+        cloth_was.remove(e)
+    return again, bound
+
+
 def stamp_added_cloth(added):
     """What an import stamps beside a cloth object: the addon version, which says how to read
     the pin group, and `vtmb_cloth_flip` per vertex on a two-sided sheet. With them
@@ -9462,6 +9503,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     cloth_was = cloth_edits(m, source, d, cloth_maps, kept_models)
     scene["eyes_on_file_mesh"] = {name for name, key in face["eyes_added_at"].items()
                                   if key in kept_models}
+    if write_cloth:
+        again, bound = drop_generated_cloth(d, m, source, cloth_was,
+                                            set(numbering) | set(donor_faces))
+        remade_cloth |= again
+        meshes_to_redeal |= bound
     cloth = apply_cloth(d, m, source, cloth_was) if write_cloth else None
 
     for (bi, mi), ks in sorted(drops.items()):
