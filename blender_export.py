@@ -7442,7 +7442,7 @@ def read_hulls(arm_obj, m, data, scale, names):
             except _HullsNotWritten:
                 return {}
             dents += [(o.name, label, n, c) for n, c in bad]
-            if surf is not None:
+            if surf is not None and phy_mod.surface_bytes(surf) != phy_mod.surface_bytes(s):
                 out["surfaces"][k] = surf
                 if "volume" in kv and "volume" not in vals:
                     vals["volume"] = phy_mod.float_text(phy_mod.surface_volume(surf))
@@ -7663,7 +7663,8 @@ def hulls_phy(arm_obj, d, scale, stem):
 
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
-    VTMB makes a piece of, "joined": (root solid, [solids joined to it]) or None}"""
+    VTMB makes a piece of, "joined": (root solid, [solids joined to it]) or None,
+    "objects": [each solid's hull object's name]}"""
     objs = hull_objects(arm_obj)
     if not objs:
         return None
@@ -7735,7 +7736,8 @@ def hulls_phy(arm_obj, d, scale, stem):
                                  totalmass, concave=len(surf.ledges) > 1)
         return {"surfaces": [surf], "text": text[:-1] + tail + b"\0", "solids": [name],
                 "joints": 0, "totalmass": totalmass, "parts": len(surf.ledges),
-                "breaks": phy_mod.break_count(tail), "joined": None}
+                "breaks": phy_mod.break_count(tail), "joined": None,
+                "objects": [o.name]}
     on_bone = {}
     for o in objs:
         k = at.get(o.parent_bone)
@@ -7832,7 +7834,7 @@ def hulls_phy(arm_obj, d, scale, stem):
     return {"surfaces": surfaces, "text": text[:-1] + tail + b"\0",
             "solids": [s["name"] for s in solids], "joints": len(joints),
             "totalmass": totalmass, "parts": parts, "breaks": phy_mod.break_count(tail),
-            "joined": joined}
+            "joined": joined, "objects": [owner[k][0].name for k in order]}
 
 
 def scene_hulls(arm_obj, m, source, content, scale):
@@ -8025,6 +8027,7 @@ def built_phy(checksum, built):
             "renamed": [], "dropped": [], "moved": [], "added": [], "rebuilt": [],
             "edited": [], "collision": None, "copied": None, "joined": built["joined"],
             "error": None,
+            "ordinals": ({}, {n: k for k, n in enumerate(built["objects"])}),
             "built": {k: built[k] for k in ("solids", "joints", "totalmass", "parts",
                                             "breaks")}}
 
@@ -8956,8 +8959,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     phy_rewrite = write_phy(dest, phy_rewrite)
     # A save-as leaves the armature describing the donor, which has no such model.
     if same_file(source, dest):
-        if phy_rewrite is not None and phy_rewrite["data"] is not None and built is None:
+        if phy_rewrite is not None and phy_rewrite["data"] is not None:
             restamp_hulls(arm_obj, phy_rewrite["data"], phy_rewrite["ordinals"])
+            if built is not None:
+                arm_obj["vtmb_phy_solids"] = 1
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
         stamp_appended(d, appended, arm_obj)
