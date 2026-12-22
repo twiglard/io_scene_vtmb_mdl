@@ -2028,6 +2028,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
         if att is None or len(att.data) != len(me.vertices):
             return "its vtmb_orig tags are missing"
         twins = _unwritten_twins(obj, objs)
+        originals = set((scratch_mod.identity_map(obj, obj.data) or {}).values())
         if tags != list(scratch_mod._point_ints(me, "vtmb_orig")):
             if not first:
                 _drop_vertex_tags(obj)
@@ -2039,7 +2040,6 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
             else:
                 att.data.foreach_set("value", tags)
     if tags is not None and first:
-        originals = {b for k, run in enumerate(origins) for b in run[:homes[k]]}
         added = {b: 0 for run in origins for b in run if b is not None and b not in originals}
         if added and me.attributes.get(ADDED_ATTR) is None:
             me.attributes.new(ADDED_ATTR, "INT", "POINT")
@@ -3010,7 +3010,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         missing_uv=(0.0, 0.0))
     mr = d.bodyparts[bi].kids[mi]
     count = len(mr.kids)
-    without, gone = ([], "") if kept else _meshes_without_faces(mr, obj, empty)
+    without, gone = _meshes_without_faces(mr, obj, empty, donor_tris if kept else None)
     if without:
         carry, empty = [], {*empty, *without}
         runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
@@ -3141,10 +3141,25 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         if n:
             lost.append("the lid flexes and lid targets of %d eyeball%s"
                         % (n, "" if n == 1 else "s"))
+    edits["emptied_flexes"] = []
+    if kept and empty:
+        ident = scratch_mod.identity_map(obj, obj.data)
+        edits["emptied_flexes"] = [
+            (kids, {b - at: vi for b, vi in ident.items()})
+            for at, kids in build_mod.mesh_flexes(mr, empty, place)]
+        for k in without:
+            n, at = struct.unpack_from("<2i", mr.kids[k].raw, 0x08)
+            edits["deleted"] -= sum(1 for b in ident if at <= b < at + n)
     faces, edits["tangents"], flex, edits["cloth"] = build_mod.replace_model(
         d, bi, mi, meshes, donor_tris=donor_tris,
         carry=carry if kept else None, flips=flips, place=place)
-    edits["flex_dropped"], edits["flex_emptied"] = flex
+    # The emptied meshes' records leave with them, and those of a vertex another mesh draws
+    # are written there.
+    drawn = set(vertex)
+    moved = sum(1 for kids, at in edits["emptied_flexes"] for fx in kids
+                for j, *_delta in build_mod.flex_record_deltas(fx) if at.get(j) in drawn)
+    edits["flex_dropped"] = flex[0] - moved
+    edits["flex_emptied"] = flex[1] - sum(len(kids) for kids, _at in edits["emptied_flexes"])
     edits["origins"], edits["carry"], edits["new_runs"] = all_origins, all_carry, new_runs
     edits["remake_cloth"], edits["without"] = remake, without
     edits["copied"] = scratch_mod.copied_vertices(obj, obj.data) if kept else {}
@@ -3197,17 +3212,26 @@ def _carry_with_copies(mr, runs, carry, edits):
     return out
 
 
-def _meshes_without_faces(mr, obj, empty):
+def _meshes_without_faces(mr, obj, empty, donor_tris=None):
     """([file mesh], their names for a message): the meshes outside `empty` that have vertices
-    in the file and no face on their slot. None where one is an eyeball's, which the eyeball
-    questions settle, or where `vtmb_meshes` holds another mesh count."""
+    in the file and no face on their slot. None where `vtmb_meshes` holds another mesh count,
+    or where one is an eyeball's, which the eyeball questions settle.
+
+    With `donor_tris`, the triangles the model's file draws, an eyeball's mesh is left out
+    alone, and so is a mesh the file draws no triangle of either."""
     stash = obj.get("vtmb_meshes") or ()
     if len(stash) != len(mr.kids):
         return [], ""
     moves, used = slot_moves(obj)[0], {p.material_index for p in obj.data.polygons}
     out = [j for j, (_slot, n) in enumerate(stash)
            if int(n) and j not in empty and slot_of(stash, moves, j) not in used]
-    if any(struct.unpack_from("<i", mr.kids[j].raw, 0x18)[0] == 1 for j in out):
+    eyes = {j for j in out if struct.unpack_from("<i", mr.kids[j].raw, 0x18)[0] == 1}
+    if donor_tris is not None:
+        drawn = {t[0] for t in donor_tris}
+        at = [struct.unpack_from("<2i", x.raw, 0x08) for x in mr.kids]
+        out = [j for j in out if j not in eyes
+               and not drawn.isdisjoint(range(at[j][1], at[j][1] + at[j][0]))]
+    elif eyes:
         return [], ""
     names = [str(x) for x in obj.get("vtmb_slot_mats") or ()]
     return out, listed("file mesh %d%s" % (j, " (%s)" % names[int(stash[j][0])]
@@ -5562,6 +5586,19 @@ def face_flexes_refused(d):
         del d.mouths[:]
     _clear_lid_flexes(d, [e for e, _ids in eyes],
                       mouth_bad + [i for _e, ids in eyes for i in ids])
+
+
+def _take_dropped_flexes(d, drops):
+    """The flex records of the meshes in `drops`, {(bodypart, model): file meshes}, taken out
+    of `d`. Returns the eyeball records with a lid morph among them."""
+    gone = set()
+    for (bi, mi), ks in drops.items():
+        for k, mesh in enumerate(d.bodyparts[bi].kids[mi].kids):
+            if k in ks:
+                gone |= {struct.unpack_from("<i", f.raw, 0)[0] for f in mesh.kids}
+                mesh.kids = []
+    return [e for bp in d.bodyparts for mr in bp.kids for e in (mr.extra or {}).get("eyes") or ()
+            if any(i and i in gone for i in struct.unpack_from("<2i", e.raw, 0x74))]
 
 
 def _clear_lid_flexes(d, eyes, unmade):
@@ -10829,7 +10866,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         numbering[(bi, mi)] = (edits["origins"], edits["carry"], [x[1:3] for x in new])
         if not write_flexes:
             copied, unmatched = build_mod.copy_flexes(d, bi, mi, edits["origins"],
-                                                      edits["carry"], edits["copied"])
+                                                      edits["carry"], edits["copied"],
+                                                      edits["emptied_flexes"])
             unmatched = len(moved_by_shape_keys(obj, unmatched))
             if copied or unmatched:
                 mesh["flex_copies"].append((obj.name, copied, unmatched))
@@ -10924,7 +10962,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                   if (bi, mi) in held_of and (bi, mi) in cells else contextlib.nullcontext()):
                 k, r, skipped, why, two = shape_key_flexes(
                     d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0],
-                    eye_drops.get((bi, mi), set()) | eyes_from_file.get((bi, mi), set()))
+                    set(drops.get((bi, mi), ())) | eyes_from_file.get((bi, mi), set()))
             mesh["flex_carried"].extend(two["carried"])
             mesh["flex_gone"].extend((obj.name,) + g for g in two["gone"])
             if two["unkeyed"]:
@@ -10934,6 +10972,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["flex_skipped"] += skipped
             if why:
                 mesh["flex_refused"].append((obj.name, why))
+    # A dropped mesh's morphs leave with it, so nothing below may count on them.
+    lidded = _take_dropped_flexes(d, drops)
     # Whether or not the keys were written: a rule deleted in the panel leaves its flex
     # undriven just the same.
     mesh["flex_undriven"] = build_mod.undriven_flexes(d)
@@ -10944,6 +10984,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             i for e in lids_dropped for i in (*struct.unpack_from("<6i", e.raw, 0x44),
                                               *struct.unpack_from("<2i", e.raw, 0x74))])
     face_flexes_refused(d)
+    lids_dropped += [e for e in lidded if not any(struct.unpack_from("<2i", e.raw, 0x74))]
 
     # After the geometry: a rest length is refitted against where the vertex now sits, and
     # a rebuilt model has just moved them.

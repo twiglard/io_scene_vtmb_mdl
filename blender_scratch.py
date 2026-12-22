@@ -352,7 +352,8 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
         runs = original_runs(obj, me, why, spans, empty, place_by_slot)
         if runs is not None:
             out = _split_preserved(me, runs, stash, uvs, normals, uv_layer,
-                                   rec, key_of, why, fields, place_by_slot)
+                                   rec, key_of, why, fields, place_by_slot,
+                                   set(identity_map(obj, me).values()))
             if out is not None:
                 out[2]["deleted"] = sum(n - len(k) for n, k in spans)
                 spans.extend((0, []) for _run in out[0][len(spans):])
@@ -387,7 +388,7 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
 
 
 def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, fields,
-                     place_by_slot=False):
+                     place_by_slot=False, originals=()):
     """Every original vertex back in its own slot, then whatever an edit added after it.
 
     A vertex with no original of its own is placed in the run its triangle's material slot
@@ -402,7 +403,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
     behind the first and the file's own one was left drawn by nothing.
 
     An original that `ADDED_ATTR` marks takes Blender's normal and UV too, as when it was
-    added, or the hard edges and seams it had then would go at the next export.
+    added, or the hard edges and seams it had then would go at the next export. `originals`
+    holds every original, those of a mesh written with no vertex included: one that another
+    mesh draws is placed as an added vertex and keeps the file's normal and UV.
     """
     take_uv, take_normal = "uvs" in fields, "normals" in fields
     dead = export_mod._dead_loops(me)
@@ -417,16 +420,17 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         runs = runs + [(slot, []) for slot in sorted({t.material_index for t in me.loop_triangles}
                                                      - set(slots))]
         at_slot = {slot: ri for ri, (slot, _members) in enumerate(runs)}
-        originals = {vi for _slot, members in runs for vi in members}
+        in_runs = {vi for _slot, members in runs for vi in members}
         # Keyed for order: a run's added vertices come as its triangles visit them.
         visited = dict.fromkeys((at_slot[t.material_index], vi) for t in me.loop_triangles
-                                for vi in t.vertices if vi not in originals)
+                                for vi in t.vertices if vi not in in_runs)
         for ri, vi in visited:
             fresh[vi] = min(ri, fresh.get(vi, ri))
         runs = [(slot, members + [vi for ri, vi in visited if ri == at == fresh[vi]])
                 for at, (slot, members) in enumerate(runs)]
     marks = _point_ints(me, export_mod.ADDED_ATTR) or ()
-    added = {*fresh, *(vi for vi, on in enumerate(marks) if on and vi in corners_of)}
+    new = {vi for vi in fresh if vi not in originals}
+    added = new | {vi for vi, on in enumerate(marks) if on and vi in corners_of}
 
     def averaged(vi):
         """(the normal every quiet corner of an original resolves to, how far it moved).
@@ -494,7 +498,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         No corner at all is a vertex only a stripped lower LOD drew -- 3716 of
         blueblood_female's 9129 -- and it is written anyway, the .vtx still naming it.
         """
-        su, sw = uv_layer.data[corners_of[vi][0]].uv if vi in fresh else uvs[vi]
+        su, sw = uv_layer.data[corners_of[vi][0]].uv if vi in new else uvs[vi]
         best = None
         for li in corners_of.get(vi, ()):
             n, u, w = corner(vi, li)

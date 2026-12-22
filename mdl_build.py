@@ -3256,11 +3256,25 @@ def flexed_cloth_vertices(d, vtx):
             for gi, (stuck, moved) in counts.items() if stuck]
 
 
-def copy_flexes(d, bi, mi, origins, carry, copied=None):
+def mesh_flexes(mr, ks, place=None):
+    """[(vertex offset, copies of the flex records)] of the meshes `ks` of the model `mr`,
+    turned by `place` as `replace_model` turns them, for `copy_flexes` after that wrote
+    those meshes with no vertex."""
+    kept = Rec(mr.raw, None, [
+        Rec(mr.kids[k].raw, None, [Rec(fx.raw, None, None, dict(fx.extra))
+                                   for fx in mr.kids[k].kids]) for k in sorted(ks)], mr.extra)
+    if place is not None:
+        turn_flexes(kept, place)
+    return [(struct.unpack_from("<i", x.raw, 0x0c)[0], x.kids) for x in kept.kids]
+
+
+def copy_flexes(d, bi, mi, origins, carry, copied=None, emptied=()):
     """Every flex record of an original given to the vertices the edit copied from it, those
     with None in `carry` whose entry in `origins` is the original's, or is a key of `copied`
     naming it. `origins` and `carry` are one list per mesh of the model as written, `carry`
-    None for a mesh numbered afresh, whose records are left alone.
+    None for a mesh numbered afresh, whose records are left alone. `emptied` holds (flex
+    records, {the mesh-local index they name: the `origins` entry}) for each mesh written
+    with no vertex, whose vertices other meshes can draw.
 
     Returns how many vertices got one, and the `origins` entries of those with no original in
     the file, empty for a model with no flex record."""
@@ -3270,10 +3284,11 @@ def copy_flexes(d, bi, mi, origins, carry, copied=None):
         for j, vi in enumerate(run if carry[k] is not None else ()):
             if carry[k][j] is None:
                 copies.setdefault(copied.get(vi, vi), []).append((k, j))
-    if not any(mesh.kids for mesh in meshes):
+    if not any(mesh.kids for mesh in meshes) and not any(kids for kids, _at in emptied):
         return 0, []
     originals = {vi for run, was in zip(origins, carry) if was is not None
                  for vi, j in zip(run, was) if j is not None}
+    originals.update(vi for _kids, at in emptied for vi in at.values())
     unmatched = [vi for vi, at in copies.items() if vi not in originals for _at in at]
 
     def entries(fx):
@@ -3287,6 +3302,10 @@ def copy_flexes(d, bi, mi, origins, carry, copied=None):
         for fx in mesh.kids if carry[k] is not None else ():
             for j, rec in entries(fx).items():
                 new += [(at, fx, rec) for at in copies.get(origins[k][j], ()) if at != (k, j)]
+    for kids, vertex in emptied:
+        for fx in kids:
+            for j, rec in entries(fx).items():
+                new += [(at, fx, rec) for at in copies.get(vertex.get(j), ())]
     added = {}
     for (k, j), fx, rec in new:
         key = (k, bytes(fx.raw[:0x14]), bytes(fx.raw[0x1c:0x20]))
