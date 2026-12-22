@@ -1817,12 +1817,14 @@ def _donor_faces(source, m, meshes=None):
 
 def moved_faces(obj, donor_meshes):
     """How many triangles sit on a material slot other than the one their file mesh speaks
-    through now, by `vtmb_meshes` and `slot_moves`. A triangle the donor carries on two
-    meshes, or on a mesh whose slot is gone, decides nothing."""
+    through now, by `vtmb_meshes` and `slot_moves`. One whose mesh lost its slot counts where
+    another file mesh speaks through the slot it is on. A triangle the donor carries on two
+    meshes decides nothing."""
     stash = obj.get("vtmb_meshes")
     if not stash or not donor_meshes:
         return 0
     moves = slot_moves(obj)[0]
+    slots = [slot_of(stash, moves, j) for j in range(len(stash))]
     me = obj.data
     me.calc_loop_triangles()
     n = 0
@@ -1830,8 +1832,9 @@ def moved_faces(obj, donor_meshes):
         js = donor_meshes.get(vtxr_mod._canon(tuple(tri.vertices)[::-1]))
         if not js or len(js) != 1:
             continue
-        slot = slot_of(stash, moves, next(iter(js)))
-        if slot is not None and slot != tri.material_index:
+        j = next(iter(js))
+        if j < len(slots) and slots[j] != tri.material_index and (
+                slots[j] is not None or tri.material_index in slots):
             n += 1
     return n
 

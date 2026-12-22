@@ -189,6 +189,8 @@ def original_runs(obj, me, why=None, carry=None, empty=()):
     9741 shipped meshes has. Each of those appends to `why`, which the caller reports and
     cannot work out for itself.
 
+    A mesh whose slot left the scene comes back under a negative slot, which no face is on.
+
     `empty` names file meshes, by position, to come back with no vertex whatever the scene
     still holds of them: the eye mesh of a removed eyeball, which the export then drops.
     """
@@ -229,10 +231,8 @@ def original_runs(obj, me, why=None, carry=None, empty=()):
             return None
         here = int(slot) if moves is None else moves.get(int(slot))
         if here is None:
-            why.append("the material slot one of the file's meshes was imported into is "
-                       "no longer in the scene, so a vertex added to that mesh could not "
-                       "be placed")
-            return None
+            # No face can be on it, so what its vertices draw goes to the slots they are on.
+            here = -1 - fi
         if here in slots:
             why.append("material slot %d names two of the file's meshes" % here)
             return None
