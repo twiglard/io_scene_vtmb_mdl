@@ -990,14 +990,34 @@ def _volume_target(context, op):
     return arm_obj, bone, float(arm_obj.get("vtmb_scale", 1.0) or 1.0)
 
 
-def _next_volume(arm_obj, model, key):
+def _volume_mesh(arm_obj, model):
+    """The mesh object an export would append as model `model`, None for a model of the file."""
+    m = _source_mdl(arm_obj)
+    if m is None:
+        return None
+    objs = blender_export.new_model_objects(m, arm_obj["vtmb_source"], arm_obj)
+    past = model - sum(len(bp.models) for bp in m.bodyparts)
+    return objs[past] if 0 <= past < len(objs) else None
+
+
+def _draw_volume_op(op, context):
+    lay = op.layout
+    lay.prop(op, "model")
+    mesh = _volume_mesh(context.object, op.model)
+    if mesh is not None:
+        lay.label(text="mesh object %s" % mesh.name, icon="MESH_DATA")
+    lay.prop(op, "radius")
+
+
+def _next_volume(arm_obj, model, mesh, key):
     """One past the highest `key` ordinal on that model, so a new volume never shares a slot."""
-    used = [int(o[key]) for o in arm_obj.children_recursive
-            if o.get(key) is not None and o.get("vtmb_cloth_volume_model") == model]
+    used = [int(o[key]) for o in arm_obj.children_recursive if o.get(key) is not None
+            and (o.get("vtmb_cloth_volume_model") == model or mesh is not None
+                 and o.get(blender_export.VOLUME_MESH_KEY) == mesh)]
     return max(used, default=-1) + 1
 
 
-def _volume_empty(arm_obj, bone, label, radius, scale, model, at):
+def _volume_empty(arm_obj, bone, label, radius, scale, model, mesh, at):
     obj = bpy.data.objects.new(label, None)
     obj.empty_display_type = "SPHERE"
     obj.empty_display_size = radius * scale
@@ -1010,12 +1030,15 @@ def _volume_empty(arm_obj, bone, label, radius, scale, model, at):
     obj["vtmb_cloth_volume_model"] = model
     obj["vtmb_cloth_radius"] = radius
     obj["vtmb_cloth_added"] = True
+    if mesh is not None:
+        obj[blender_export.VOLUME_MESH_KEY] = mesh
     return obj
 
 
-_VOLUME_MODEL = ("The flat model index, which is the vtmb_index of that model's object. A "
-                 "volume collides with every cloth object of the whole file, whichever "
-                 "model carries it")
+_VOLUME_MODEL = ("The flat model index, which is the vtmb_index of that model's object. New "
+                 "mesh objects take the indices after the file's last model, by name, and "
+                 "the volume follows the one it is added to. A volume collides with every "
+                 "cloth object of the whole file, whichever model carries it")
 
 
 class VTMB_OT_add_cloth_capsule(bpy.types.Operator):
@@ -1030,6 +1053,9 @@ class VTMB_OT_add_cloth_capsule(bpy.types.Operator):
         name="Radius", default=3.43, min=1e-3,
         description="In model units. The median over the 227 shipped capsules is 3.43")
 
+    def draw(self, context):
+        _draw_volume_op(self, context)
+
     @classmethod
     def poll(cls, context):
         obj = context.object
@@ -1041,11 +1067,13 @@ class VTMB_OT_add_cloth_capsule(bpy.types.Operator):
         if got is None:
             return {"CANCELLED"}
         arm_obj, bone, scale = got
-        k = _next_volume(arm_obj, self.model, "vtmb_cloth_capsule")
+        mesh = _volume_mesh(arm_obj, self.model)
+        on = "m%d" % self.model if mesh is None else mesh.name
+        k = _next_volume(arm_obj, self.model, mesh, "vtmb_cloth_capsule")
         for end, y in enumerate((0.0, bone.length)):
-            obj = _volume_empty(arm_obj, bone, "%s.m%d.capsule%d.%d"
-                                % (arm_obj.name, self.model, k, end),
-                                self.radius, scale, self.model, (0.0, y, 0.0))
+            obj = _volume_empty(arm_obj, bone, "%s.%s.capsule%d.%d"
+                                % (arm_obj.name, on, k, end),
+                                self.radius, scale, self.model, mesh, (0.0, y, 0.0))
             obj["vtmb_cloth_capsule"] = k
             obj["vtmb_cloth_capsule_end"] = end
         return {"FINISHED"}
@@ -1062,6 +1090,9 @@ class VTMB_OT_add_cloth_sphere(bpy.types.Operator):
         name="Radius", default=4.40, min=1e-3,
         description="In model units. The median over the 30 shipped spheres is 4.40")
 
+    def draw(self, context):
+        _draw_volume_op(self, context)
+
     @classmethod
     def poll(cls, context):
         obj = context.object
@@ -1073,9 +1104,11 @@ class VTMB_OT_add_cloth_sphere(bpy.types.Operator):
         if got is None:
             return {"CANCELLED"}
         arm_obj, bone, scale = got
-        k = _next_volume(arm_obj, self.model, "vtmb_cloth_sphere")
-        obj = _volume_empty(arm_obj, bone, "%s.m%d.sphere%d" % (arm_obj.name, self.model, k),
-                            self.radius, scale, self.model, (0.0, 0.0, 0.0))
+        mesh = _volume_mesh(arm_obj, self.model)
+        on = "m%d" % self.model if mesh is None else mesh.name
+        k = _next_volume(arm_obj, self.model, mesh, "vtmb_cloth_sphere")
+        obj = _volume_empty(arm_obj, bone, "%s.%s.sphere%d" % (arm_obj.name, on, k),
+                            self.radius, scale, self.model, mesh, (0.0, 0.0, 0.0))
         obj["vtmb_cloth_sphere"] = k
         return {"FINISHED"}
 
@@ -1552,6 +1585,23 @@ def cloth_volume_line(arm_obj):
         % " and ".join(over))
 
 
+def cloth_volume_meshes(arm_obj):
+    """["mesh object 'x': n capsules, n spheres"], for the volumes naming a mesh object the
+    export appends or no longer has."""
+    counts = {}
+    for obj in arm_obj.children_recursive:
+        if blender_export.VOLUME_MESH_KEY not in obj:
+            continue
+        n = counts.setdefault(blender_export.volume_model_text(-1, obj), [0, 0])
+        if obj.get("vtmb_cloth_sphere") is not None:
+            n[1] += 1
+        elif not obj.get("vtmb_cloth_capsule_end"):
+            n[0] += 1
+    return ["%s: %s" % (what, ", ".join("%d %s%s" % (n, kind, "" if n == 1 else "s")
+                                        for n, kind in zip(ns, ("capsule", "sphere")) if n))
+            for what, ns in sorted(counts.items())]
+
+
 def draw_accessories(lay, context, arm_obj):
     attach, boxes, names = accessories_of(arm_obj)
     row = lay.row(align=True)
@@ -1579,6 +1629,8 @@ def draw_accessories(lay, context, arm_obj):
     row.label(text=break_line(arm_obj))
     line, over = cloth_volume_line(arm_obj)
     lay.label(text=line, icon="INFO")
+    for text in cloth_volume_meshes(arm_obj):
+        lay.label(text="    " + text, icon="MESH_DATA")
     if over:
         lay.label(text=over, icon="ERROR")
     if not attach and not boxes:
@@ -1601,26 +1653,34 @@ def draw_accessories(lay, context, arm_obj):
 _SOURCE_MDL = {}
 
 
-def appended_eyes(arm_obj):
-    """(names of the objects the donor export appends, `resolve_eyeball_models`' answer),
-    off the armature's source file, cached on its mtime and size."""
+def _source_mdl(arm_obj):
+    """The armature's source file parsed, cached on its mtime and size, or None."""
     path = arm_obj.get("vtmb_source")
     try:
         st = os.stat(path)
     except (OSError, TypeError, ValueError):
-        return set(), {}
+        return None
     stamp = (st.st_mtime_ns, st.st_size)
     got = _SOURCE_MDL.get(path)
     if got is None or got[0] != stamp:
         try:
             got = stamp, mdl_mod.Mdl(path)
         except Exception:
-            return set(), {}
+            return None
         _SOURCE_MDL.clear()
         _SOURCE_MDL[path] = got
-    objs = blender_export.new_model_objects(got[1], path, arm_obj)
+    return got[1]
+
+
+def appended_eyes(arm_obj):
+    """(names of the objects the donor export appends, `resolve_eyeball_models`' answer),
+    off the armature's source file."""
+    m = _source_mdl(arm_obj)
+    if m is None:
+        return set(), {}
+    objs = blender_export.new_model_objects(m, arm_obj["vtmb_source"], arm_obj)
     try:
-        renamed = blender_export.resolve_eyeball_models(got[1], arm_obj, objs)
+        renamed = blender_export.resolve_eyeball_models(m, arm_obj, objs)
     except blender_export.build_mod.Refused:
         renamed = {}
     return {o.name for o in objs}, renamed

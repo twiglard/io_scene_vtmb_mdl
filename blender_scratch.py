@@ -1017,11 +1017,16 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
     Where one lands decides nothing the engine does: the gather at 0x2c014a00 collects the
     selected submodel of every bodypart into one list, and each bodypart here has one.
     """
-    caps, sphs = export_mod.cloth_volume_objects(arm_obj)
     at = {}
     for bi, obj in owners:
         if obj.get("vtmb_index") is not None:
             at.setdefault(int(obj["vtmb_index"]), bi)
+    has_imported = bool(at)
+    past = 1 + max([int(o.get("vtmb_cloth_volume_model") or 0)
+                    for o in arm_obj.children_recursive] + list(at), default=0)
+    unnumbered = {obj.name: past + bi for bi, obj in owners if obj.get("vtmb_index") is None}
+    at.update((n, n - past) for n in unnumbered.values())
+    caps, sphs = export_mod.cloth_volume_objects(arm_obj, unnumbered)
 
     def bone(obj, what):
         """The written index of the empty's bone, or None where the user answered to leave
@@ -1058,7 +1063,7 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
                           *(export_mod.cloth_volume_centre(ends[0], scale)
                             + export_mod.cloth_volume_centre(ends[1], scale)))
         bi = at.get(key[0], 0)
-        moved += bool(at) and key[0] not in at
+        moved += (has_imported or key[0] < 0) and key[0] not in at
         blobs.setdefault((bi, "clothcollide"), []).append(rec)
         n += 1
     for key in sorted(sphs):
@@ -1072,7 +1077,7 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         rec = struct.pack("<if3f", b, radius,
                           *export_mod.cloth_volume_centre(obj, scale))
         bi = at.get(key[0], 0)
-        moved += bool(at) and key[0] not in at
+        moved += (has_imported or key[0] < 0) and key[0] not in at
         blobs.setdefault((bi, "clothsphere"), []).append(rec)
         n += 1
     for (bi, k), recs in blobs.items():
