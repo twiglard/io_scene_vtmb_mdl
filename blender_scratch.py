@@ -277,6 +277,38 @@ def wound(corners):
     return tuple(reversed(corners))
 
 
+def _mean_normal(vectors):
+    acc = [0.0, 0.0, 0.0]
+    for v in vectors:
+        for c in range(3):
+            acc[c] += v[c]
+    length = (acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2) ** 0.5 or 1.0
+    return tuple(x / length for x in acc)
+
+
+def _settled_normal(stashed, vectors):
+    """(the normal every quiet corner of a vertex resolves to, how far it moved), for the
+    scene's normals at its corners on faces with an area and the one stashed at import.
+
+    Averaged rather than read per corner, which is what the in-place path does and for the
+    same reason: a custom split normal round-trips through two 16-bit angles and comes back
+    up to 9.2e-03 out, differing between loops of one vertex, so reading the corners raw
+    would split every edited vertex into one copy per corner. BUGS 39 is what averaging the
+    corners on a face with no area costs.
+
+    An exactly-zero stash is kept whatever the corners say: Blender hands back (0, 0, 1) for
+    one and no average can be near it, which is BUGS 35 on this path. So is one a corner
+    still has, or an unedited hard edge would move at each export.
+    """
+    if not vectors or stashed == (0.0, 0.0, 0.0) or any(
+            max(abs(v[c] - stashed[c]) for c in range(3)) <= export_mod.NORMAL_NOISE
+            for v in vectors):
+        return stashed, 0.0
+    avg = _mean_normal(vectors)
+    dev = max(abs(a - b) for a, b in zip(avg, stashed))
+    return (stashed if dev <= export_mod.NORMAL_EPS else avg), dev
+
+
 def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None,
                empty=(), place_by_slot=False, missing_uv=None):
     """([(material slot, verts, faces), ...], unskinned, kept, why, edits, origins).
@@ -364,6 +396,25 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
                         for ri, (_n, kept_at) in enumerate(spans))
                 return out[0], unskinned, out[1], None, out[2], out[3]
 
+    settled = stash
+    if stash and "normals" in fields:
+        dead = export_mod._dead_loops(me)
+        live = {}
+        for loop in me.loops:
+            if loop.index not in dead:
+                live.setdefault(loop.vertex_index, []).append(normals[loop.index].vector)
+        settled = [_settled_normal(n, live.get(vi))[0] for vi, n in enumerate(stash)]
+
+    def normal_at(vi, li):
+        """What `_split_preserved` writes at a corner: its own normal where it is a hard edge."""
+        if not stash:
+            return normals[li].vector
+        n = settled[vi]
+        if settled is stash or li in dead or n == (0.0, 0.0, 0.0) or max(
+                abs(a - b) for a, b in zip(normals[li].vector, n)) <= export_mod.NORMAL_EPS:
+            return n
+        return normals[li].vector
+
     per_slot = {}
     for tri in me.loop_triangles:
         verts, faces, seen, orig = per_slot.setdefault(tri.material_index,
@@ -371,7 +422,7 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
         corners = []
         for li in tri.loops:
             vi = me.loops[li].vertex_index
-            n = stash[vi] if stash else normals[li].vector
+            n = normal_at(vi, li)
             u, w = uv_layer.data[li].uv
             key = key_of(vi, n, u, w)
             at = seen.get(key)
@@ -434,37 +485,13 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
     added = new | {vi for vi, on in enumerate(marks) if on and vi in corners_of}
 
     def averaged(vi):
-        """(the normal every quiet corner of an original resolves to, how far it moved).
-
-        Averaged rather than read per corner, which is what the in-place path does and for
-        the same reason: a custom split normal round-trips through two 16-bit angles and
-        comes back up to 9.2e-03 out, differing between loops of one vertex, so reading
-        the corners raw would split every edited vertex into one copy per corner. Corners
-        on a face with no area are left out -- BUGS 39 is what averaging them costs.
-
-        An exactly-zero stash is kept whatever the corners say: Blender hands back
-        (0, 0, 1) for one and no average can be near it, which is BUGS 35 on this path.
-        So is one a corner still has, or an unedited hard edge would move at each export.
-        """
+        """`_settled_normal` of an original, and an added vertex's own average."""
         live = [li for li in corners_of.get(vi, ()) if li not in dead]
         if vi in added:
-            live = live or corners_of[vi]
-        elif not take_normal or not live or stash[vi] == (0.0, 0.0, 0.0):
+            return _mean_normal([normals[li].vector for li in live or corners_of[vi]]), 0.0
+        if not take_normal:
             return stash[vi], 0.0
-        acc = [0.0, 0.0, 0.0]
-        for li in live:
-            v = normals[li].vector
-            if vi not in added and max(abs(v[c] - stash[vi][c])
-                                       for c in range(3)) <= export_mod.NORMAL_NOISE:
-                return stash[vi], 0.0
-            for c in range(3):
-                acc[c] += v[c]
-        length = (acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2) ** 0.5 or 1.0
-        avg = tuple(x / length for x in acc)
-        if vi in added:
-            return avg, 0.0
-        dev = max(abs(a - b) for a, b in zip(avg, stash[vi]))
-        return (stash[vi] if dev <= export_mod.NORMAL_EPS else avg), dev
+        return _settled_normal(stash[vi], [normals[li].vector for li in live])
 
     decided, moved = {}, {}
     for _slot, members in runs:
