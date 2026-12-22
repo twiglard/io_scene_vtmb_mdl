@@ -3300,6 +3300,10 @@ def drop_meshes(d, bi, mi, ks):
         struct.pack_into("<i", x.raw, 0x0c, at)
         at += n
         kids.append(x)
+    cl = mr.extra.get("cloth")
+    if cl:
+        cl["meshes"] = {k - sum(j < k for j in ks): x for k, x in cl["meshes"].items()
+                        if k not in ks}
     mr.kids[:] = kids
     mr.extra["verts"], mr.extra["tangents"] = bytes(vb), bytes(tb)
     if whole:
