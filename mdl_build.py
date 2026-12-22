@@ -2512,7 +2512,8 @@ def undriven_flexes(d):
 
 
 def flex_record_deltas(rec):
-    """[(mesh-local index, position delta or None)] off one `mstudioflex_t` of the tree."""
+    """[(mesh-local index, position delta or None, normal delta or None)] off one
+    `mstudioflex_t` of the tree."""
     n = struct.unpack_from("<i", rec.raw, 0x14)[0] & 0xFFFF
     vt = 1 if struct.unpack_from("<i", rec.raw, 0x1c)[0] & 0xFFFF else 0
     blob = rec.extra["payload"]
@@ -2528,7 +2529,7 @@ def flex_record_deltas(rec):
              v.ndelta_scale, _pad2) = M._VERTANIM0.unpack_from(blob, k * 20)
             v.delta = (dx, dy, dz)
         dd = M.flex_delta(v, vt)
-        out.append((v.index, None if dd is None else dd[0]))
+        out.append((v.index,) + (dd or (None, None)))
     return out
 
 
@@ -2556,7 +2557,7 @@ def flex_groups(d, bi, mi):
     for key, recs in groups.items():
         total = {}
         for k, rec in recs:
-            for j, delta in flex_record_deltas(rec):
+            for j, delta, _ndelta in flex_record_deltas(rec):
                 if delta is None:
                     continue
                 t = total.setdefault((k, j), [0.0, 0.0, 0.0])
@@ -2744,6 +2745,45 @@ def turn_tangents(tb, place):
         if t is not None:
             struct.pack_into("<4f", out, o, t[0], t[1], t[2], w * side)
     return bytes(out)
+
+
+def turn_flexes(mr, place):
+    """Every flex record of the model `mr` with its deltas carried through `place`'s 3x3, as
+    the vertices they move are. Call it before the model's vertices are written.
+
+    A turned record takes the 20-byte form, whose position deltas are floats: a byte of
+    length would read back as an edit of the shape key on the next export."""
+    L = [row[:3] for row in place[:3]]
+    if (all(abs(L[r][c] - (r == c)) <= 1e-6 for r in range(3) for c in range(3))
+            or not any(mesh.kids for mesh in mr.kids)):
+        return
+    side = -1.0 if _det(L) < 0.0 else 1.0
+    C = [[x * side for x in row] for row in _cofactor(L)]
+
+    def turned(v):
+        q = [sum(C[r][c] * v[c] for c in range(3)) for r in range(3)]
+        now, was = (sum(x * x for x in u) ** 0.5 for u in (q, v))
+        return [x * was / now for x in q] if now else q
+
+    filetype = struct.unpack_from("<i", mr.raw, 0x9c)[0]
+    vb = mr.extra["verts"]
+    vs = M.decode_vertices(filetype, vb, 0, len(vb) // M.VERTEX_STRIDE[filetype],
+                           struct.unpack_from("<3f", mr.raw, 0xa0),
+                           struct.unpack_from("<3f", mr.raw, 0xac))
+    for mesh in mr.kids:
+        first = struct.unpack_from("<i", mesh.raw, 0x0c)[0]
+        for rec in mesh.kids:
+            deltas = flex_record_deltas(rec)
+            if any(delta is None for _j, delta, _nd in deltas):
+                continue
+            records = []
+            for j, delta, ndelta in deltas:
+                n = vs[first + j].normal
+                a, b = turned(n), turned([n[c] + ndelta[c] for c in range(3)])
+                records.append((j, [sum(L[r][c] * delta[c] for c in range(3))
+                                    for r in range(3)], [b[c] - a[c] for c in range(3)]))
+            rec.extra["payload"] = _flex_records(records, 0)
+            struct.pack_into("<H", rec.raw, 0x1c, 0)
 
 
 def _placed_moved(filetype, donor, new, n, place, carry, quant_offset, quant_scale):
@@ -3163,7 +3203,7 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
     to the cloth rebuild; None keeps the bit the file carries.
 
     `place` is the 4x4 `placed` baked into the object, which turns the donor's tangents
-    under the ones the edit did not reach -- see `retangent_block`.
+    under the ones the edit did not reach -- see `retangent_block` -- and its flex records.
 
     Returns the per-mesh face lists, how many tangents were rewritten,
     (flex records dropped, flexes left holding none), and the cloth outcome: what a
@@ -3182,6 +3222,8 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
     old_ft = struct.unpack_from("<i", mr.raw, 0x9c)[0]
     old_vb = mr.extra.get("verts") or b""
     old_tb = mr.extra.get("tangents") or b""
+    if place is not None:
+        turn_flexes(mr, place)
     if place is not None and old_ft == 0:
         old_tb = turn_tangents(old_tb, place)
         if donor_tris is not None and _det(place) < 0.0:

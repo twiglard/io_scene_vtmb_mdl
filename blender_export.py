@@ -9680,6 +9680,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mo = m.bodyparts[bi].models[mi]
         was_vb = rec.extra["verts"]
         place = place_of.get((bi, mi)) if "positions" in mesh_fields else None
+        if place is not None:
+            build_mod.turn_flexes(rec, place)
         box = boxes.get((bi, mi))
         if box is not None:
             # In the moved box nothing moved, so the tangents need no turning either.
