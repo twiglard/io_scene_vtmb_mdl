@@ -1308,10 +1308,12 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             me.update()
         yield [row for _obj, _rel, row in todo]
     finally:
+        copies = set()
         for obj, _rel, _row in todo:
             scene_me = _scene_mesh_by_object.pop(obj.as_pointer(), None)
             if scene_me is not None and obj.data != scene_me:
                 copied, obj.data = obj.data, scene_me
+                copies.add(obj.as_pointer())
                 bpy.data.meshes.remove(copied)
         for obj, me, rel, co, keys, nor, turned, home, moved in saved:
             back = rel.inverted()
@@ -1319,7 +1321,8 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             for kb, a in zip(me.shape_keys.key_blocks if me.shape_keys else (), keys):
                 kb.data.foreach_set("co", a)
             att = me.attributes.get(NORMAL_ATTR)
-            if nor is not None and att is not None and len(att.data) * 3 == len(nor):
+            if (nor is not None and att is not None and len(att.data) * 3 == len(nor)
+                    and obj.as_pointer() not in copies):
                 now = array.array("f", [0.0]) * len(nor)
                 att.data.foreach_get("vector", now)
                 # A stash that changed was restamped from the file, which holds the mesh placed
@@ -1493,6 +1496,31 @@ def _flat_index(d, bi):
     return sum(len(bp.kids) for bp in d.bodyparts[:bi])
 
 
+def _mesh_sharers(obj):
+    """The other mesh objects of the scene on `obj`'s mesh."""
+    me = _scene_mesh(obj)
+    return [o for o in bpy.data.objects
+            if o.type == "MESH" and o != obj and _scene_mesh(o) == me]
+
+
+def _unwritten_twins(obj, objs):
+    """The linked duplicates of `obj` that claim its model and are not in `objs`, those the
+    export writes."""
+    return [o for o in _mesh_sharers(obj)
+            if o not in objs and o.parent == obj.parent
+            and o.get("vtmb_index") == obj.get("vtmb_index")]
+
+
+def _drop_vertex_tags(obj):
+    """Leave `identity_map` nothing to number `obj` by. On a mesh another object shares the
+    tags stay, since they number that one's model, and `obj` loses the positions they need."""
+    att = _scene_mesh(obj).attributes.get("vtmb_orig")
+    if _mesh_sharers(obj):
+        obj.pop("vtmb_orig_co", None)
+    elif att is not None:
+        _scene_mesh(obj).attributes.remove(att)
+
+
 def stamp_appended(d, rows, arm_obj=None):
     """The import's own stamps on each appended object, so the next export rewrites its
     model rather than appending another."""
@@ -1517,8 +1545,7 @@ def stamp_appended(d, rows, arm_obj=None):
         else:
             # A copy's stash and tags describe its original, which the split renumbered.
             obj["vtmb_meshes"] = [[slot, n] for slot, _r, n in row["slots"]]
-            if me.attributes.get("vtmb_orig") is not None:
-                me.attributes.remove(me.attributes["vtmb_orig"])
+            _drop_vertex_tags(obj)
         stamp_slots(obj)
         # An eye stamp no empty on this model claims is a copy's, naming its original's
         # eyeball, which this model has not got.
@@ -1566,29 +1593,46 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
         if row["stamped"]:
             jobs.append((row["object"], written.get((row["bodypart"], 0)), scale,
                          (row["origins"], row["carry"], ()), (), ("positions", "normals")))
-    digest, left = mdl_digest(data), []
+    digest, left, stamped = mdl_digest(data), [], []
+    objs = [job[0] for job in jobs]
     for obj, mo, unit, runs, dropped, wrote in jobs:
-        why = _restamp(obj, w, mo, unit, runs, dropped, wrote)
+        first = not any(o in stamped for o in _mesh_sharers(obj))
+        matrix = dict(placed).get(obj.name)
+        why = _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix)
         if why is None:
+            stamped.append(obj)
             obj[DIGEST_KEY] = digest
             if "positions" in wrote:
                 obj.pop(PLACEMENT_KEY, None)
                 if obj.name in placed:
                     obj[PLACEMENT_KEY] = [c for row in placed[obj.name] for c in row]
+            for twin in _unwritten_twins(obj, objs):
+                for key in (DIGEST_KEY, PLACEMENT_KEY, "vtmb_meshes", "vtmb_eye_slots",
+                            "vtmb_filetype", "vtmb_orig_co"):
+                    twin.pop(key, None)
+                    if key in obj:
+                        got = obj[key]
+                        twin[key] = got if isinstance(got, (str, int)) else [
+                            list(x) if hasattr(x, "__len__") else x for x in got]
+                if matrix is not None and "vtmb_orig_co" in twin:
+                    twin["vtmb_orig_co"] = _moved_points(
+                        mathutils.Matrix(matrix).inverted(), list(twin["vtmb_orig_co"]))
         else:
             left.append((obj.name, why))
     return left
 
 
-def _restamp(obj, w, mo, unit, runs, dropped, wrote):
+def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
     """None once `obj` carries an import's stamps of `w`'s model `mo`, else why not. A
-    vertex written twice claims its original's copy, else the first."""
+    vertex written twice claims its original's copy, else the first.
+
+    A mesh several of `objs`, the objects being stamped, share is stamped by the `first` of
+    them. The others keep its tags where those number their models too, and else have none.
+    `matrix` is the move `placed` made for `obj`, or None."""
     from . import blender_scratch as scratch_mod
     me = _scene_mesh(obj)
     if mo is None:
         return "the file as written has no model for it"
-    if any(_scene_mesh(o) == me and o != obj for o in bpy.data.objects if o.type == "MESH"):
-        return "its mesh is shared with another object, and one set of tags cannot number both"
     verts = w.vertices(mo)
     counts = [x.numvertices for x in mo.meshes]
     spec = obj.get("vtmb_meshes")
@@ -1623,8 +1667,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
                     [int(x) for x in obj.get("vtmb_cloth_rigid_slots") or ()]
                     + stamped[-len(new_slots):])
         if all(carry[k] is None for k in kept):
-            if me.attributes.get("vtmb_orig") is not None:
-                me.attributes.remove(me.attributes["vtmb_orig"])
+            _drop_vertex_tags(obj)
         elif rows is not None:
             tags = [-1] * len(me.vertices)
             for b, j in own.items():
@@ -1635,7 +1678,17 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
         att = me.attributes.get("vtmb_orig")
         if att is None or len(att.data) != len(me.vertices):
             return "its vtmb_orig tags are missing"
-        att.data.foreach_set("value", tags)
+        twins = _unwritten_twins(obj, objs)
+        if tags != list(scratch_mod._point_ints(me, "vtmb_orig")):
+            if not first:
+                _drop_vertex_tags(obj)
+                tags = None
+            elif any(o not in objs and o not in twins and o.get(DIGEST_KEY) is not None
+                     for o in _mesh_sharers(obj)):
+                return ("its mesh is shared with an object this export does not write, and one "
+                        "set of tags cannot number both")
+            else:
+                att.data.foreach_set("value", tags)
     if rows is not None:
         obj["vtmb_meshes"] = rows
         gone = {int(spec[k][0]) for k in dropped if k < len(spec)}
@@ -1647,15 +1700,23 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
             obj.pop("vtmb_eye_slots", None)
     if "positions" in wrote and (tags is not None or runs is None):
         obj["vtmb_orig_co"] = [c * unit for v in verts for c in v.pos]
+    obj["vtmb_filetype"] = mo.filetype
+    if not first:
+        return None
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
     # A placement an earlier export wrote stands between the file's normals and the mesh's.
     if "normals" in wrote and ("positions" in wrote or PLACEMENT_KEY not in obj):
-        _set_points(me, NORMAL_ATTR, "vector", 3, own, [v.normal for v in verts])
+        normals = [v.normal for v in verts]
+        # `placed` turns the stash back itself where it moved the scene's own mesh.
+        if matrix is not None and "positions" in wrote and obj.data != me:
+            flat = _turned_normals(mathutils.Matrix(matrix).inverted(),
+                                   [c for n in normals for c in n])
+            normals = [tuple(flat[i:i + 3]) for i in range(0, len(flat), 3)]
+        _set_points(me, NORMAL_ATTR, "vector", 3, own, normals)
     if mo.filetype == 0:
         _set_points(me, SKIN_ATTR, "color", 4, own, [[float(b) for b in v.bones] for v in verts])
         _set_points(me, WEIGHT_ATTR, "color", 4, own, [v.weights for v in verts])
         _set_points(me, COUNT_ATTR, "value", 1, own, [[v.numbones] for v in verts])
-    obj["vtmb_filetype"] = mo.filetype
     return None
 
 
