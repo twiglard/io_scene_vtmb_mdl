@@ -2394,7 +2394,8 @@ def _per_vertex(me, count, get, skip=None):
 
 
 def _dead_loops(me):
-    """Loops on a face with no area, whose corner normal is not a reading of anything.
+    """Loops whose corner normal is not a reading of anything: those on a face with no area,
+    and those whose normal is not of length 1, as on a face of 1e-12.
 
     Blender builds each corner's normal space from the face normal, and a face whose
     corners coincide has none -- it falls back to (0, 0, 1), and the custom normal decoded
@@ -2406,6 +2407,9 @@ def _dead_loops(me):
     for p in me.polygons:
         if p.area == 0.0:
             out.update(p.loop_indices)
+    normals = _corner_normals(me)
+    out.update(i for i in range(len(me.loops))
+               if abs(sum(c * c for c in normals[i * 3:i * 3 + 3]) - 1.0) > 1e-3)
     return out
 
 
