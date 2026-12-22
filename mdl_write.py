@@ -508,7 +508,7 @@ def extract_root_motion(m, poses):
 
     Sound only because `angle` is 0: the engine applies anim_position as a pure translation
     of every world matrix, and translating the root of a hierarchy translates all of it, so
-    no other bone's pose changes.
+    no other bone's pose changes. The engine moves every root, so each one gives up the ramp.
     """
     path = [list(p[0][0]) for p in poses]
     mvs, ramp = fit_movements(path)
@@ -517,7 +517,10 @@ def extract_root_motion(m, poses):
     out = []
     for f, p in enumerate(poses):
         q = [(list(pp), list(qq)) for pp, qq in p]
-        q[0] = ([path[f][i] - ramp[f][i] for i in range(3)], q[0][1])
+        for b in m.bones:
+            if b.parent < 0:
+                pos, quat = q[b.index]
+                q[b.index] = ([pos[i] - ramp[f][i] for i in range(3)], quat)
         out.append(q)
     return mvs, out
 

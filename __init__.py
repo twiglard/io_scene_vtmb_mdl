@@ -3504,7 +3504,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         # One that keys no bone is in no animation, so nothing sampled it.
         _report_moving_object(self, r["moving_object"] + [
             a.name for a in dict.fromkeys(blender_export.armature_actions(obj))
-            if a.name not in r["moving_object"]
+            if a not in _scratch_actions(obj)
             and blender_export.is_moving_object(blender_import.action_fcurves(a))])
         _report_placed(self, moved, None, set())
         _report_scratch_phy(self, r.get("phy"))

@@ -496,13 +496,14 @@ def _assigned_curves(ad):
             if bag.slot_handle == ad.action_slot_handle for fc in bag.fcurves]
 
 
-_OBJECT_TRANSFORMS = re.compile("(delta_)?(location|rotation_euler|rotation_quaternion|scale)$"
+_OBJECT_PLACEMENTS = re.compile("(delta_)?(location|rotation_euler|rotation_quaternion)$"
                                "|rotation_axis_angle$")
+_OBJECT_SCALES = re.compile("(delta_)?scale$")
 
 
-def is_moving_object(curves):
-    """Whether the curves move the armature object itself, which no field of the file holds."""
-    return any(_OBJECT_TRANSFORMS.match(fc.data_path)
+def is_moving_object(curves, transforms=_OBJECT_PLACEMENTS):
+    """Whether the curves change one of the armature object's own `transforms`."""
+    return any(transforms.match(fc.data_path)
                and (len(fc.modifiers) or len({round(k.co[1], 4) for k in fc.keyframe_points}) > 1)
                for fc in curves)
 
@@ -556,13 +557,14 @@ class ActionSampler:
 
     `unkeyed_pose` is (action name, bones) where the armature's own action was sampled and
     leaves a transform the user posed without a key, which is written at rest. Else None.
-    `moving_object` names the actions that also move the armature object.
+    `object_motion` is True where the assigned action moves the armature object and the user
+    chose to write that. `moving_object` names those whose object motion is left out.
     """
 
     def __init__(self, context, arm_obj):
         self.scene, self.arm_obj = context.scene, arm_obj
         self.saved = self.unkeyed_pose = None
-        self.others, self.moving_object = {}, []
+        self.others, self.moving_object, self.object_motion = {}, [], False
 
     def __enter__(self):
         return self
@@ -597,7 +599,9 @@ class ActionSampler:
         blender_import._bind_slot(self.arm_obj, action)
         curves = _assigned_curves(ad)
         keyed = {fc.data_path for fc in curves}
-        if is_moving_object(curves):
+        moves, scales = is_moving_object(curves), is_moving_object(curves, _OBJECT_SCALES)
+        self.object_motion = moves and self._ask_about_object_motion(action.name, scales)
+        if (moves or scales) and not self.object_motion:
             self.moving_object.append(action.name)
         # A constraint's influence or a custom property keyed by one action holds its last
         # value for every action after it that leaves it unkeyed.
@@ -615,6 +619,20 @@ class ActionSampler:
         if action == self.shown:
             bones = list(dict.fromkeys(b for b, path in self.posed if path not in keyed))
             self.unkeyed_pose = (action.name, bones) if bones else None
+
+    def _ask_about_object_motion(self, name, scales):
+        return ask(
+            "armature_object_moves", name,
+            "action %r moves the armature object itself, and an animation holds the bones "
+            "alone" % name,
+            [("write", "Write the motion",
+              "Each root bone also takes the object's movement and rotation since the first "
+              "frame written, and the action's Root motion says whether the engine or the "
+              "skeleton carries it%s"
+              % (". The object's scale is not written" if scales else "")),
+             ("leave", "Leave it out",
+              "The bones are written as they move within the object, and the report names "
+              "the action")]) == "write"
 
     def _put_back_others(self):
         for path, v in self.others.items():
@@ -650,7 +668,7 @@ class ActionSampler:
 
 
 def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_keys=False,
-               keep_missing=False):
+               keep_missing=False, object_motion=False):
     """Local (pos, quat) per bone per frame, inverting everything the importer applied.
 
     `pose.bones[].matrix` is object space, and the importer's rest_local_inv and
@@ -660,6 +678,7 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
     `keep_missing` with `anim`: a bone of `m` the armature lacks keeps `anim`'s own pose.
     A bone the user kept in the file after deleting it keeps `anim`'s pose, or its rest
     where there is no `anim`. None where the user answered to leave the action out.
+    `object_motion` adds the armature object's own motion since the first frame.
     """
     bmap = bone_map(m, arm_obj)
     missing = [b.name for b in m.bones if b.name not in bmap]
@@ -673,16 +692,23 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
     ad = arm_obj.animation_data
     name = ad.action.name if ad is not None and ad.action is not None else None
     frames, out, k, without_scale = list(frames), [], 0, False
+    moved, to_start = mathutils.Matrix(), None
     while k < len(frames):
         f = frames[k]
         scene.frame_set(f)
+        if object_motion:
+            if to_start is None:
+                to_start = arm_obj.matrix_world.inverted_safe()
+            moved = _without_scale(to_start @ arm_obj.matrix_world)
         own = None
         if missing:
             own = (m.local_pose(anim, min(max(f - frames[0], 0), anim.numframes - 1))
                    if anim is not None else [(list(b.pos), list(b.quat)) for b in m.bones])
             own_world = m.world_matrices(own)
-        world = [_rows(pb.matrix, scale) if pb is not None else own_world[i]
-                 for i, pb in enumerate(pbs)]
+            if object_motion:
+                own_world = [mdl_mod.mat_mul(_rows(moved, scale), w) for w in own_world]
+        world = [_rows(moved @ pb.matrix if object_motion else pb.matrix, scale)
+                 if pb is not None else own_world[i] for i, pb in enumerate(pbs)]
         bad = unwritable_scale([pb for pb in pbs if pb is not None],
                                [w for pb, w in zip(pbs, world) if pb is not None], f,
                                without_scale)
@@ -699,14 +725,14 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
             out, k, without_scale = [], 0, True
             continue
         if without_scale:
-            world = [_rows(_without_scale(pb.matrix), scale) if pb is not None else w
+            world = [_rows(moved @ _without_scale(pb.matrix), scale) if pb is not None else w
                      for pb, w in zip(pbs, world)]
         if root_motion_in_keys and anim is not None and anim.movements:
             off = mdl_mod.mat_inverse(mdl_mod.root_motion_matrix(anim, f))
             world = [mdl_mod.mat_mul(off, w) for w in world]
         local = write_mod.local_from_world(m, world)
         for i, pb in enumerate(pbs if own is not None else ()):
-            if pb is None:
+            if pb is None and not (object_motion and m.bones[i].parent < 0):
                 local[i] = own[i]
         out.append(local)
         k += 1
@@ -3165,7 +3191,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                     poses = read_poses(context, arm_obj, m, frames, scale, m.anims[index],
                                        root_motion_in_keys=(mode == "keep" and root_motion_in_keys
                                                             and bool(act.get("vtmb_root_motion"))),
-                                       keep_missing=True)
+                                       keep_missing=True, object_motion=sampler.object_motion)
                 except SceneRefused as exc:
                     why.append("%s: %s" % (act.name, exc))
                     continue
@@ -8854,7 +8880,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             poses = read_poses(context, arm_obj, m, frames, scale, anim,
                                root_motion_in_keys=(mode == "keep"
                                                     and root_motion_in_keys
-                                                    and bool(action.get("vtmb_root_motion"))))
+                                                    and bool(action.get("vtmb_root_motion"))),
+                               object_motion=sampler.object_motion)
             if poses is None:
                 continue
             movements = None
@@ -8894,7 +8921,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mode = root_motion_mode(action, root_motion, donor=False, default="extract")
             if mode is None:
                 continue
-            poses = read_poses(context, arm_obj, m, frames, scale)
+            poses = read_poses(context, arm_obj, m, frames, scale,
+                               object_motion=sampler.object_motion)
             if poses is None:
                 continue
             movements = ()

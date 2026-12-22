@@ -1276,7 +1276,8 @@ def sample_action(context, arm_obj, action, d, sampler, scale=1.0, use_range=Fal
     else:
         first, last = export_mod.action_frames(action)
     return export_mod.read_poses(context, arm_obj, build_mod._skeleton(d),
-                                 range(first, last + 1), scale)
+                                 range(first, last + 1), scale,
+                                 object_motion=sampler.object_motion)
 
 
 def _ordered(actions):
