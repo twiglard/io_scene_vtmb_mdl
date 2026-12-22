@@ -681,13 +681,15 @@ def _restamp_sequences(obj, written, src, added, dropped_seqs, seqlist=None):
     return moved
 
 
-def _restamp_spring_ends(obj, written, src, scene):
-    """After an export with no donor, the end bone just written over each deleted one a chain
-    names, since the file no longer says where that was. Only when the file written is the
-    one the scene reads. With a donor `blender_export.restamp_bones` does it."""
-    if blender_export.same_file(written, src):
-        for (name, nth), end in scene["spring_ends_now"].items():
-            blender_export.SpringChain(obj.pose.bones[name], nth)["vtmb_spring_end"] = end
+def _report_deleted_names(op, r):
+    """Says which file bone each bone renamed and then deleted was taken for, and where the
+    vertices of the deleted bones went."""
+    for name, was in sorted(r["deleted_names"].items()):
+        op.report({"INFO"}, "bone %r, deleted in the scene, is taken for %r of the file"
+                  % (name, was))
+    for obj, name, bone in r["deleted_groups"]:
+        op.report({"WARNING"}, "%s: the vertices of the deleted bone %r now follow %r, the "
+                               "nearest bone left above it" % (obj, name, bone))
 
 
 def _restamp_event_ranges(obj, written, src, ranges, before):
@@ -2595,16 +2597,19 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "never compares them with the mesh: edit those (an import with "
                             "Collision on makes them) for collision to follow the new "
                             "geometry" % phy["file"])
+        _report_deleted_names(self, r)
+        num_followed = len(r["deleted_groups"])
         for gone in r.get("removed") or []:
             self.report({"WARNING"},
                         "%r is not in the armature and was removed from the file: "
-                        "%d child%s reparented onto its parent, %d vertex slot%s "
-                        "repointed, %d vertex%s left following nothing%s"
+                        "%d child%s reparented onto its parent%s%s"
                         % (gone["name"],
                            len(gone["children"]),
                            "" if len(gone["children"]) == 1 else "ren",
-                           gone["slots"], "" if gone["slots"] == 1 else "s",
-                           gone["rigid"], "" if gone["rigid"] == 1 else "es",
+                           "" if num_followed else
+                           ", %d vertex slot%s repointed, %d vertex%s left following nothing"
+                           % (gone["slots"], "" if gone["slots"] == 1 else "s",
+                              gone["rigid"], "" if gone["rigid"] == 1 else "es"),
                            ("" if not gone["rebound"] else
                             ", and %d record%s that named it now name%s its parent: %s"
                             % (len(gone["rebound"]),
@@ -3825,6 +3830,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                            "; %d naming a model this export does not write left out" % vleft))
         for two in r.get("cloth_two_bone") or ():
             self.report({"WARNING"}, _two_bone_capsule(*two))
+        _report_deleted_names(self, r)
         for name, bone, times in r.get("boxes_grown") or ():
             self.report({"WARNING"}, "%r was on bone %r, which was deleted. A hitbox has no "
                                      "rotation, so it is now the smallest along its new "
@@ -3840,7 +3846,6 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"WARNING"}, "spring bone chain %s ended at bone %r, which was "
                                      "deleted. It now %s" % (chain, end, "ends at %r" % now
                                      if now else "has no end bone and runs to the leaf"))
-        _restamp_spring_ends(obj, self.filepath, obj.get("vtmb_source"), springs)
         _restamp_springbones(obj, self.filepath, obj.get("vtmb_source"), springs)
         nbox, nset = r.get("scene_hitboxes") or (0, 0)
         nfit = r.get("refit_hitboxes") or 0

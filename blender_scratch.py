@@ -18,6 +18,7 @@ it converges rather than accumulating.
 """
 
 import collections
+import functools
 import math
 import os
 import re
@@ -113,11 +114,8 @@ def add_bones(d, arm_obj, scale=1.0, surfaceprop="flesh"):
 def _skin(v, groups, bone_index, parent=None):
     """The four heaviest bone bindings of one Blender vertex, as [(bone, weight), ...], or
     `parent`, the bone its object is parented to, where no group binds it."""
-    pairs = []
-    for g in v.groups:
-        name = groups[g.group].name
-        if name in bone_index and g.weight > 0.0:
-            pairs.append((g.weight, bone_index[name]))
+    pairs = [(w, b) for b, w in export_mod.bone_weights(v, groups, bone_index).items()
+             if w > 0.0]
     pairs.sort(key=lambda x: (-x[0], x[1]))
     if not pairs and parent is not None:
         return [(parent, 1.0)]
@@ -1246,7 +1244,8 @@ class _FileBones(object):
     `survivors` is `stash_bones`, `gone` {deleted bone: its parent} and `gone_rests` {deleted
     bone: its rest there, a 3x4}, all by the file's names. `springs` is each spring bone
     chain as (its start bone, `blender_export.spring_record_keys`). `unread` is why the file
-    could not be read, "" where it was."""
+    could not be read, "" where it was. `deleted_names` and `deleted_unnamed` are what
+    `blender_export.deleted_bone_names` answers."""
 
     def __init__(self, arm_obj, bone_index):
         self.survivors = stash_bones(arm_obj, bone_index)
@@ -1258,6 +1257,11 @@ class _FileBones(object):
             self.unread = "%s: %s" % (source, getattr(exc, "strerror", None) or exc)
             m = None
         bones = m.bones if m is not None else []
+        # A bone renamed to what the file calls another, deleted one is not that one.
+        in_file, claims = {b.name for b in bones}, export_mod._stash_claims(arm_obj)
+        for was in in_file & set(claims):
+            for name in set(claims[was]) & in_file - set(claims):
+                self.survivors.pop(name)
         if m is not None:
             self.springs = [(bones[s.bone].name, export_mod.spring_record_keys(m, s))
                             for s in m.springbones]
@@ -1265,14 +1269,53 @@ class _FileBones(object):
             if b.name not in self.survivors:
                 self.gone[b.name] = bones[b.parent].name if b.parent >= 0 else None
                 self.gone_rests[b.name] = mdl_mod.mat_from_quat_pos(b.quat, b.pos)
+        self.deleted_names, self.deleted_unnamed = export_mod.deleted_bone_names(
+            m, arm_obj, self.gone)
+        self.file = m
+
+    def settled(self, obj, values, bone):
+        """`values` of the empty `obj` on the written `bone`, or its imported record's where
+        that holds them but for the rounding of an object's matrix. An empty an export in
+        place moved to another bone would otherwise write other bytes the next time."""
+        rec = export_mod.imported_record(self.file, obj) if self.file is not None else None
+        if (rec is None or self.survivors.get(rec[0]) != bone or len(rec[1]) != len(values)
+                or any(abs(a - b) > max(export_mod.DIR_EPS, export_mod.ACC_EPS * abs(b))
+                       for a, b in zip(values, rec[1]))):
+            return tuple(values)
+        return rec[1]
 
     def passed_to(self, name):
         """(the first bone above the deleted `name` that is written, by the file's name, its
         index, the 3x4 from `name`'s space to its), or None."""
+        name = self.deleted_names.get(name, name)
         if name not in self.gone:
             return None
         top, at = export_mod._passed_to(self, self.survivors, name)
         return None if top is None else (top, self.survivors[top], at)
+
+    def skin_index(self, bone_index):
+        """The `BoneIndices` of `bone_index` and the deleted bones."""
+        left = export_mod.bones_left_for_deleted(self, self.survivors)
+        out = export_mod.BoneIndices(
+            {name: self.survivors[was] for name, was in left.items()}, **bone_index)
+        out.deleted = frozenset(set(left) - set(bone_index))
+        return out
+
+
+def follow_written_file(d, arm_obj, scale):
+    """After an export over the armature's own file, what the scene keeps from that file set
+    to what was just written, as the donor export does."""
+    claimed = export_mod._stash_claims(arm_obj)
+    names = {}
+    for name, k in d.file_bones.survivors.items():
+        names.setdefault(k, name)
+    m = types.SimpleNamespace(
+        bones=[types.SimpleNamespace(name=names.get(k, b.name))
+               for k, b in enumerate(d.bones)],
+        added={n for n in names.values() if n not in claimed}, gone=d.file_bones.gone)
+    export_mod.follow_deleted_bones(d.file_bones, arm_obj, scale, {
+        name: d.bones[k].name for name, k in d.file_bones.survivors.items()})
+    export_mod.restamp_bones(d, m, arm_obj, d.springs_written, False)
 
 
 def _written_bone(d, bone_index, name):
@@ -1292,14 +1335,15 @@ def _unwritten_text(d, arm_obj, name):
     file_bones = getattr(d, "file_bones", None)
     if file_bones is None:
         return "bone %r, which the armature has not got" % name
-    if name in file_bones.gone:
+    if file_bones.deleted_names.get(name, name) in file_bones.gone:
         why = "and so was every bone above it that could take its records"
     elif file_bones.unread:
         why = "and its place is only in the imported file, which cannot be read (%s)" % (
             file_bones.unread)
     else:
         return ("bone %r, which is not being written: neither the armature nor the imported "
-                "file has a bone of that name" % name)
+                "file has a bone of that name.%s"
+                % (name, export_mod.renamed_and_deleted_text(file_bones))).rstrip(".")
     return "bone %r, which was deleted in the scene, %s" % (name, why)
 
 
@@ -1342,6 +1386,9 @@ def scene_hitboxes(d, arm_obj, bone_index, scale=1.0):
                 times = math.prod(b - a for a, b in zip(lo, hi)) / (was or 1.0)
                 if times > 1.001:
                     d.boxes_grown.append((obj.name, want, times))
+            if file_bones is not None:
+                box = file_bones.settled(obj, tuple(lo) + tuple(hi), bone)
+                lo, hi = box[:3], box[3:]
             recs.append((bone, int(obj.get("vtmb_hitbox_group") or 0), lo, hi))
         build_mod.add_hitbox(d, recs, names.get(k, "default"))
         nbox += len(recs)
@@ -1394,6 +1441,11 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         return got
 
     file_bones = getattr(d, "file_bones", None)
+
+    def centre(obj, b):
+        got = export_mod.cloth_volume_centre(obj, scale, file_bones)
+        return got if file_bones is None else file_bones.settled(obj, got, b)
+
     left = sum(k[0] not in at for k in list(caps) + list(sphs))
     blobs, n, two = {}, 0, []
     for key in sorted(k for k in caps if k[0] in at):
@@ -1412,9 +1464,7 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
             continue
         if b0 != b1:
             two.append((key[0], key[1], ends[0].parent_bone, ends[1].parent_bone))
-        rec = struct.pack("<2i7f", b0, b1, radius,
-                          *(export_mod.cloth_volume_centre(ends[0], scale, file_bones)
-                            + export_mod.cloth_volume_centre(ends[1], scale, file_bones)))
+        rec = struct.pack("<2i7f", b0, b1, radius, *centre(ends[0], b0), *centre(ends[1], b1))
         blobs.setdefault((at[key[0]], "clothcollide"), []).append(rec)
         n += 1
     for key in sorted(k for k in sphs if k[0] in at):
@@ -1425,8 +1475,7 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         radius = export_mod.cloth_volume_radius(obj, scale, donor=False)
         if radius is None:
             continue
-        rec = struct.pack("<if3f", b, radius,
-                          *export_mod.cloth_volume_centre(obj, scale, file_bones))
+        rec = struct.pack("<if3f", b, radius, *centre(obj, b))
         blobs.setdefault((at[key[0]], "clothsphere"), []).append(rec)
         n += 1
     for (gi, k), recs in blobs.items():
@@ -1452,8 +1501,10 @@ def add_attachments(d, arm_obj, bone_index, scale=1.0):
                            [_leave_out_choice(obj)])
             continue
         local = export_mod.record_space(obj, getattr(d, "file_bones", None), scale)
-        rows = [[local[r][c] / (scale if c == 3 else 1.0) for c in range(4)]
-                for r in range(3)]
+        flat = [local[r][c] / (scale if c == 3 else 1.0) for r in range(3) for c in range(4)]
+        if getattr(d, "file_bones", None) is not None:
+            flat = d.file_bones.settled(obj, flat, bone)
+        rows = [flat[0:4], flat[4:8], flat[8:12]]
         build_mod.add_attachment(d, str(obj.get("vtmb_attachment") or obj.name),
                                  bone, rows,
                                  int(obj.get("vtmb_attachment_type") or 0))
@@ -1515,7 +1566,9 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=())
                 continue
             rec = build_mod.Rec(bytearray(140))
             struct.pack_into("<i", rec.raw, 0x04, bone)
-            export_mod._apply_eyeball(d, rec, obj, scale, out)
+            settle = (functools.partial(out["model"].settled, bone=bone)
+                      if out["model"] is not None else None)
+            export_mod._apply_eyeball(d, rec, obj, scale, out, settle=settle)
             pos[i] = len(mr.extra["eyes"])
             mr.extra["eyes"].append(rec)
             out["eyeballs"] += 1
@@ -1655,7 +1708,6 @@ def add_springbones(d, arm_obj, bone_index):
     claimed.update(unread)
     ends = stash_bones(arm_obj, bone_index)
     out = {"spring_added": [], "spring_stamps": {}, "bones_gone": gone, "ends_gone": [],
-           "spring_ends_now": {},
            "spring_removed": [(k, c.name) for k, c in drop.items()] + gone,
            "spring_gone": [(c.name, c.nth) for c in drop.values()]}
     for chain in [x for _k, x in sorted(claimed.items())] + list(add):
@@ -1681,8 +1733,6 @@ def add_springbones(d, arm_obj, bone_index):
                 if end not in ends:
                     now = d.bones[at].name if endbone >= 0 else ""
                     out["ends_gone"].append((chain.text, end, now))
-                    if not isinstance(chain, _FileChain):
-                        out["spring_ends_now"][chain.name, chain.nth] = now
             else:
                 export_mod.ask("spring_end_bone_not_below_start_without_donor",
                                chain.text.replace("'", ""),
@@ -2032,7 +2082,9 @@ def _knockback_passed_on(d, kb):
     """A stashed knockback as it is, or on a deleted bone a copy on the bone above it, its
     trail's two points in that bone's space."""
     file_bones = getattr(d, "file_bones", None)
-    got = file_bones.passed_to(str(kb.get("bone") or "")) if file_bones is not None else None
+    name = str(kb.get("bone") or "")
+    got = (file_bones.passed_to(name)
+           if file_bones is not None and name not in file_bones.survivors else None)
     raw = bytearray(bytes.fromhex(str(kb.get("raw"))))
     if got is None or len(raw) != mdl_mod.KNOCKBACK_STRIDE:
         return kb
@@ -2106,14 +2158,15 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     if not bone_index:
         raise Refused("the armature has no bones")
     d.file_bones = _FileBones(arm_obj, bone_index)
+    skin_index = d.file_bones.skin_index(bone_index)
     owners = []
     face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_models": set()}
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
-        d, arm_obj, mesh_objs, bone_index, scale, owners, face)
+        d, arm_obj, mesh_objs, skin_index, scale, owners, face)
     odd_groups = [(dict(stray)[o.name], o) for o in mesh_objs if o.name in dict(stray)]
-    face["stray_text"] = [export_mod.stray_groups_text(o.name, odd, o, bone_index)
+    face["stray_text"] = [export_mod.stray_groups_text(o.name, odd, o, skin_index)
                           for odd, o in odd_groups]
-    face["bound_to_neighbours"] = sum(export_mod.num_bound_to_neighbours(o, bone_index)
+    face["bound_to_neighbours"] = sum(export_mod.num_bound_to_neighbours(o, skin_index)
                                       for _odd, o in odd_groups)
     face["meshless"] = meshless_model(d, no_mesh or face.pop("all_meshes_left_out", False))
     if face["meshless"]:
@@ -2132,7 +2185,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     # The scene is the authority: a box or a set the user placed is written whatever the
     # option says, and the refit fills in only a scene that carries neither.
     nbox, nset = scene_hitboxes(d, arm_obj, bone_index, scale)
-    nfit = fit_hitboxes(d, mesh_objs, bone_index, arm_obj, scale) if (
+    nfit = fit_hitboxes(d, mesh_objs, skin_index, arm_obj, scale) if (
         hitboxes and not nset) else 0
     add_attachments(d, arm_obj, bone_index, scale)
     build_mod.mark_bones_used(d)
@@ -2267,6 +2320,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     if before_write is not None:
         before_write(d, [r.name for r in d.textures])
     data, vtx, st = write(d, faces, path, checksum)
+    deleted_groups = export_mod.groups_of_deleted_bones(mesh_objs, d.file_bones, {
+        name: d.bones[k].name for name, k in d.file_bones.survivors.items()})
     if phy is not None:
         with open(stem + ".phy", "wb") as f:
             f.write(phy_mod.phy_file(checksum, phy["surfaces"], phy["text"]))
@@ -2277,7 +2332,10 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     else:
         phy = {"stale": stem + ".phy" if os.path.exists(stem + ".phy") else None,
                "left_out": len(export_mod.hull_objects(arm_obj))}
+    if export_mod.same_file(arm_obj.get("vtmb_source"), path):
+        follow_written_file(d, arm_obj, kw.get("scale", 1.0))
     return {"bytes": len(data), "vtx_bytes": len(vtx),
+            "deleted_names": d.file_bones.deleted_names, "deleted_groups": deleted_groups,
             "vtx2_bytes": st["dx7_2bone"]["bytes"], "vtx2_groups": st["dx7_2bone"]["groups"],
             "bones": len(d.bones), "phy": phy,
             "hull_inverted": export_mod.inverted_axes(d),

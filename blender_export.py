@@ -425,22 +425,177 @@ def bone_map(m, arm_obj):
     return out
 
 
+class BoneIndices(dict):
+    """{bone name: index in the written file}. `deleted` holds the names in it of deleted
+    bones, each with the index of the bone that takes the vertices no other bone binds."""
+    deleted = frozenset()
+
+
 def bone_indices(m, arm_obj):
-    """{armature bone name: index in the file}. A bone deleted in Blender and kept in the file
-    answers to the file's name."""
+    """The `BoneIndices` of the armature's bones. A bone deleted in Blender and kept in the
+    file answers to the file's name."""
     bmap = bone_map(m, arm_obj)
-    out = {bmap[b.name]: b.index for b in m.bones if b.name in bmap}
+    out = BoneIndices((bmap[b.name], b.index) for b in m.bones if b.name in bmap)
     for b in m.bones:
         if b.name not in bmap and b.name not in arm_obj.data.bones:
             out.setdefault(b.name, b.index)
+    at = {b.name: b.index for b in m.bones}
+    deleted = {name: at[left] for name, left in bones_left_for_deleted(m, bmap).items()
+               if name not in arm_obj.data.bones and name not in out}
+    out.update(deleted)
+    out.deleted = frozenset(deleted)
     return out
+
+
+def bones_left_for_deleted(m, bmap):
+    """{a deleted bone, by the file's name and by the scene's: the file's name of the nearest
+    bone above it that is written, or its own where the user kept it in the file}."""
+    out = {}
+    for name in (*getattr(m, "gone", ()), *getattr(m, "deleted_names", ())):
+        left = _passed_to(m, bmap, name)[0]
+        if left in bmap or left in getattr(m, "deleted_bones_kept", ()):
+            out[name] = left
+    return out
+
+
+def imported_record(m, obj):
+    """(bone name, values) of the record of `m` an imported empty came from, by its ordinal
+    stamps, else None. The values are those in the bone's space, as `record_space` has them:
+    an attachment's 12, a box's 6, an eyeball's origin, up and forward, a volume's centre."""
+    def at(rows, key):
+        k = obj.get(key)
+        return rows[int(k)] if k is not None and 0 <= int(k) < len(rows) else None
+
+    models = [mo for bp in m.bodyparts for mo in bp.models]
+    bone, values = -1, ()
+    if obj.get("vtmb_attachment") is not None:
+        rec = at(m.attachments, "vtmb_attachment_index")
+        if rec is not None:
+            bone, values = rec.bone, [x for row in rec.local for x in row]
+    elif obj.get("vtmb_hitbox_group") is not None:
+        held = at(m.hitboxsets, "vtmb_hitboxset_index")
+        rec = at(held.boxes, "vtmb_hitbox_index") if held is not None else None
+        if rec is not None:
+            bone, values = rec.bone, rec.bbmin + rec.bbmax
+    elif obj.get("vtmb_eyeball") is not None:
+        mo = next((x for x in models if x.name == obj.get("vtmb_eyeball_model")), None)
+        rec = at(mo.eyeballs, "vtmb_eyeball") if mo is not None else None
+        if rec is not None:
+            bone, values = rec.bone, rec.org + rec.up + rec.forward
+    elif obj.get("vtmb_cloth_volume_model") is not None and VOLUME_MESH_KEY not in obj:
+        mo = at(models, "vtmb_cloth_volume_model")
+        if mo is not None and obj.get("vtmb_cloth_capsule") is not None:
+            rec = at(mo.clothcapsules, "vtmb_cloth_capsule")
+            if rec is not None:
+                bone, values = ((rec.bone1, rec.p1) if obj.get("vtmb_cloth_capsule_end")
+                                else (rec.bone0, rec.p0))
+        elif mo is not None:
+            rec = at(mo.clothspheres, "vtmb_cloth_sphere")
+            if rec is not None:
+                bone, values = rec.bone, rec.centre
+    return (m.bones[bone].name, tuple(values)) if 0 <= bone < len(m.bones) else None
+
+
+def deleted_bone_names(m, arm_obj, deleted):
+    """({the name a bone was deleted under: its name in the file}, the ones of `deleted` that
+    no name was found for). `deleted` is the file's bones the armature lacks.
+
+    Blender keeps no trace of a deleted bone's stamp. An imported empty or hull still on it
+    has its record in the file, which names the bone. Past those, a name the scene still uses
+    is a deleted bone's where one of each is left.
+    """
+    dbs, deleted = arm_obj.data.bones, set(deleted)
+    if not deleted:
+        return {}, []
+    by_lower = {n.lower(): n for n in deleted}
+    held, groups, votes = set(), set(), collections.Counter()
+    for obj in arm_obj.children:
+        if obj.parent_type != "BONE" or not obj.parent_bone or obj.parent_bone in dbs:
+            continue
+        held.add(obj.parent_bone)
+        was = obj.get("vtmb_phy_name") or (imported_record(m, obj) or ("",))[0]
+        was = by_lower.get(str(was).lower())
+        if was is not None:
+            votes[obj.parent_bone, was] += 1
+    for obj in armature_meshes(bpy.context.scene, arm_obj):
+        groups |= {g.name for g in obj.vertex_groups if g.name not in dbs} - claimed_groups(obj)
+    literal = (held | groups) & deleted
+    votes = {k: n for k, n in votes.items() if k[0] not in literal and k[1] not in literal}
+    out = {name: was for (name, was), n in votes.items()
+           if all(n > other for (a, b), other in votes.items() if (a == name) != (b == was))}
+    left = deleted - literal - set(out.values())
+    # Import stashes and typed names, which a rename does not follow.
+    known = set(_stash_claims(arm_obj)) | {b.name for b in m.bones}
+    typed = [chain.get("vtmb_spring_end") for pb in arm_obj.pose.bones
+             for chain in bone_spring_chains(pb)]
+    typed += [kb.get("bone") for s in arm_obj.get("vtmb_sequences") or ()
+              for kb in s.get("knockbacks") or ()]
+    typed.append((arm_obj.get("vtmb_mouth") or {}).get("bone"))
+    held |= {str(x) for x in typed if x and x not in dbs and x not in known}
+    for names in (held, groups):
+        names = names - deleted - set(out)
+        if names:
+            if len(names) == len(left) == 1:
+                out[names.pop()] = left.pop()
+            break
+    return out, sorted(left)
+
+
+def renamed_and_deleted_text(m):
+    """What a question about a bone found nowhere adds where a deleted bone of the file is
+    left without a name in the scene."""
+    left = getattr(m, "deleted_unnamed", ())
+    if not left:
+        return ""
+    return (" It may be a bone renamed and then deleted, since the armature also lacks the "
+            "file's %s%s." % (", ".join(repr(n) for n in left[:4]),
+                              "" if len(left) <= 4 else " and %d more" % (len(left) - 4)))
+
+
+def _weights_on_deleted(obj, deleted, standing):
+    """[(vertex index, a name of `deleted`, its group's weight)] of the vertices that no bone
+    of `standing` has a weight on."""
+    names, out = [g.name for g in obj.vertex_groups], []
+    if not set(names) & set(deleted):
+        return out
+    for v in obj.data.vertices:
+        held = [(names[x.group], x.weight) for x in v.groups if x.weight > 0.0]
+        if not any(name in standing for name, _w in held):
+            out += [(v.index, name, w) for name, w in held if name in deleted]
+    return out
+
+
+def groups_of_deleted_bones(objs, m, bmap):
+    """[(object name, a deleted bone's vertex group on it, the armature bone that takes the
+    vertices no other bone binds)]."""
+    left = {name: bmap.get(x, x) for name, x in bones_left_for_deleted(m, bmap).items()}
+    left = {name: bone for name, bone in left.items() if name != bone}
+    standing = {*bmap.values(), *getattr(m, "deleted_bones_kept", ())}
+    return sorted({(obj.name, name, left[name]) for obj in objs
+                   for _vi, name, _w in _weights_on_deleted(obj, left, standing)})
+
+
+def follow_deleted_groups(arm_obj, targets, standing):
+    """After an export in place, writes into the scene where the vertices of the deleted bones
+    went: `targets` is {the group of one: the bone that took each vertex no bone of `standing`
+    binds}. The next export finds no trace of the deleted bone in the file."""
+    targets = {name: bone for name, bone in targets.items() if name != bone}
+    for obj in armature_meshes(bpy.context.scene, arm_obj):
+        groups, claimed = obj.vertex_groups, claimed_groups(obj)
+        for vi, name, weight in _weights_on_deleted(obj, targets, standing):
+            bone = targets[name]
+            (groups.get(bone) or groups.new(name=bone)).add([vi], weight, "ADD")
+        for name in targets:
+            if groups.get(name) is not None and name not in claimed:
+                groups.remove(groups[name])
 
 
 def restamp_bones(d, m, arm_obj, scene, anim_only):
     """After an export over the armature's own file, set every bone name the scene keeps from
     that file to the name just written: each bone's own, the mouth's, a spring bone chain's
     end and each knockback's. The hitbox and attachment empties name theirs by parenting,
-    which Blender renames and `follow_deleted_bones` moves.
+    which Blender renames and `follow_deleted_bones` moves. After an export with no donor `m`
+    holds only `bones`, `added` and `gone`.
 
     A renamed bone's `vtmb_bone_names_earlier` holds its former names, which an include file
     of the same model still has."""
@@ -488,7 +643,13 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
             chain["vtmb_spring_end"] = written_name(str(chain["vtmb_spring_end"]), end)
     # Where the number of sequences moved, `_restamp_sequences` stashes the file's anew.
     stash = arm_obj.get("vtmb_sequences") or ()
-    for s, rec in zip(stash, d.seqs if len(d.seqs) == len(stash) else ()):
+    recs = d.seqs
+    if len(recs) != len(stash):
+        by_name = {r.name: r for r in d.seqs}
+        recs = [by_name.get(str(s.get("label") or "")) for s in stash]
+    for s, rec in zip(stash, recs):
+        if rec is None:
+            continue
         kbs, have = s.get("knockbacks") or (), rec.extra.get("knockbacks") or ()
         for kb, r in zip(kbs, have if len(have) == len(kbs) else ()):
             k = struct.unpack_from("<i", r.raw, 0x08)[0]
@@ -498,7 +659,8 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
 
 
 def knockback_bones(d, m):
-    """{the name the file gave a bone: its index now, or None where the scene deleted it}.
+    """{the name the file gave a bone: its index now}. A bone the scene deleted answers (the
+    index of the bone above it that takes its records, or None, the 3x4 to that bone's space).
 
     A knockback record is the only stash entry that names a bone, and it names it by the
     name the file carried at import. `d.bones` already carries the name the export is about
@@ -507,17 +669,17 @@ def knockback_bones(d, m):
     all. `m.bones` is index-aligned with `d.bones` through both `_EditedBones` wraps and
     keeps the file's own names, which is what every other reader here resolves through.
 
-    A deleted bone answers None rather than being absent: `remove_bone` has already rebound
-    the record to that bone's parent and reported it, so the file's own index stands.
     """
     if len(m.bones) != len(d.bones):
         raise ValueError(
             "the bone list being written has %d bones and the one carrying the file's own "
             "names has %d, so a stashed bone name resolves to the wrong index"
             % (len(d.bones), len(m.bones)))
-    out = {b.name: k for k, b in enumerate(m.bones)}
-    for name in getattr(m, "gone", {}):
-        out.setdefault(name, None)
+    at = {b.name: k for k, b in enumerate(m.bones)}
+    out = dict(at)
+    for name in (*getattr(m, "gone", ()), *getattr(m, "deleted_names", ())):
+        left, rest = _passed_to(m, at, name)
+        out.setdefault(name, (at.get(left), rest))
     return out
 
 
@@ -1199,8 +1361,13 @@ class _EditedBones(object):
     list to `mdl_write`, and `blender_scratch` already passes it where an `Mdl` is expected.
     """
 
-    def __init__(self, m, d, deleted_bones_kept=()):
+    def __init__(self, m, d, deleted_bones_kept=(), deleted_names=None, deleted_unnamed=None):
+        """`deleted_names` and `deleted_unnamed` are what `deleted_bone_names` answers."""
         self._m = m
+        self.deleted_names = (getattr(m, "deleted_names", {}) if deleted_names is None
+                              else deleted_names)
+        self.deleted_unnamed = (getattr(m, "deleted_unnamed", ()) if deleted_unnamed is None
+                                else deleted_unnamed)
         self.bones = build_mod._skeleton(d).bones
         self.deleted_bones_kept = (set(getattr(m, "deleted_bones_kept", ()))
                                    | set(deleted_bones_kept))
@@ -2599,6 +2766,19 @@ def placement_on(arm_obj, obj):
     return inv @ world if is_moved_from(inv, world) else None
 
 
+def bone_weights(v, groups, bone_index):
+    """{bone: the weight the vertex groups give it} for one vertex. The group of a deleted
+    bone counts where no other bone has a weight, since Blender draws the rest without it."""
+    out, deleted = {}, {}
+    for g in v.groups:
+        name = groups[g.group].name
+        bone = bone_index.get(name)
+        if bone is not None:
+            into = deleted if name in getattr(bone_index, "deleted", ()) else out
+            into[bone] = min(1.0, into[bone] + g.weight) if bone in into else g.weight
+    return out if not deleted or any(w > 0.0 for w in out.values()) else deleted
+
+
 def _one_skin(v, groups, bone_index, stash, parent=None):
     """(weights, bones, count, whether a binding was lost) for one vertex, keeping the
     file's slot order where the vertex keeps the file's bones -- the order is not
@@ -2620,8 +2800,7 @@ def _one_skin(v, groups, bone_index, stash, parent=None):
     `parent` is the bone that takes a vertex no group binds: the one the object is parented
     to in Object mode, or one of `stray_bindings`.
     """
-    pairs = sorted(((g.weight, -bone_index[groups[g.group].name])
-                    for g in v.groups if groups[g.group].name in bone_index),
+    pairs = sorted(((x, -b) for b, x in bone_weights(v, groups, bone_index).items()),
                    reverse=True)[:4]
     if parent is not None and not any(x > 0.0 for x, _ in pairs):
         pairs = [(1.0, -parent)]
@@ -2666,7 +2845,7 @@ def crowded_vertices(obj, bone_index):
     groups = obj.vertex_groups
     n = 0
     for v in obj.data.vertices:
-        ws = [g.weight for g in v.groups if groups[g.group].name in bone_index]
+        ws = list(bone_weights(v, groups, bone_index).values())
         if len(ws) > 4 and mesh_mod.dropped_weights(ws):
             n += 1
     return n
@@ -2735,14 +2914,11 @@ def stray_bindings(obj, bone_index):
         return 0, {}
     groups, me = obj.vertex_groups, obj.data
     stray = {g.index for g in groups if g.name in names}
-    bones = {g.index: bone_index[g.name] for g in groups if g.name in bone_index}
     at = [tuple(round(c, 4) for c in v.co) for v in me.vertices]
     num_weighted, unbound, near = 0, [], {}
     for v in me.vertices:
-        held = collections.Counter()
-        for g in v.groups:
-            if g.group in bones and g.weight > 0.0:
-                held[bones[g.group]] += g.weight
+        held = collections.Counter({
+            b: w for b, w in bone_weights(v, groups, bone_index).items() if w > 0.0})
         is_stray = any(g.group in stray and g.weight > 0.0 for g in v.groups)
         num_weighted += is_stray
         if held:
@@ -2789,7 +2965,9 @@ def num_bound_to_neighbours(obj, bone_index):
 def stray_groups_text(name, odd, obj, bone_index):
     """What a report says of the `stray_groups` `odd` of one written object."""
     num_weighted, bound = stray_bindings(obj, bone_index)
-    called = {k: n for n, k in bone_index.items()}
+    called = {}
+    for n, k in bone_index.items():
+        called.setdefault(k, n)
     parent = parent_bone_index(obj, bone_index)
     near = collections.Counter(k for k in bound.values() if k is not None).most_common()
     num_on_bone0 = sum(1 for k in bound.values() if k is None)
@@ -3027,14 +3205,13 @@ def off_bone0(obj, model, bone_index):
     """
     if model.filetype not in mdl_mod.QUANT_MAX:
         return 0
-    bones = {g.index: bone_index[g.name] for g in obj.vertex_groups if g.name in bone_index}
-    parent = parent_bone_index(obj, bone_index)
-    if not parent and not any(bones.values()):
+    groups, parent = obj.vertex_groups, parent_bone_index(obj, bone_index)
+    if not parent and not any(bone_index.get(g.name) for g in groups):
         return 0
-    return sum(1 for v in obj.data.vertices
-               if any(bones.get(g.group) and g.weight > mesh_mod.WEIGHT_FLOOR
-                      for g in v.groups)
-               or (parent and not any(g.group in bones and g.weight > 0.0 for g in v.groups)))
+    held = [bone_weights(v, groups, bone_index) for v in obj.data.vertices]
+    return sum(1 for ws in held
+               if any(b and w > mesh_mod.WEIGHT_FLOOR for b, w in ws.items())
+               or (parent and not any(w > 0.0 for w in ws.values())))
 
 
 HDR_VECTORS = (("vtmb_eyeposition", mdl_mod.HDR_EYEPOSITION),
@@ -5466,7 +5643,8 @@ def spring_endbone(k, start, end, m, have):
             break
     else:
         gone = getattr(m, "gone", {})
-        choices, near = _keep_spring_end_choices(m, have), end
+        was = getattr(m, "deleted_names", {}).get(end, end)
+        choices, near = _keep_spring_end_choices(m, have), was
         while near in gone:
             near = gone[near]
         j = next((b.index for b in m.bones if b.name == near), start)
@@ -5475,9 +5653,10 @@ def spring_endbone(k, start, end, m, have):
                             "The chain is written ending at %r, the nearest bone left above "
                             "the deleted %r" % (near, end)))
         got = ask("spring_end_bone_not_in_file", str(k),
-                  "spring bone chain %d ends at %r, %s. Empty means the chain runs to the leaf"
-                  % (k, end, "which was deleted in the scene" if end in gone
-                     else "which the file has no bone called"), choices)
+                  "spring bone chain %d ends at %r, %s.%s Empty means the chain runs to the leaf"
+                  % (k, end, "which was deleted in the scene" if was in gone
+                     else "which the file has no bone called",
+                     "" if was in gone else renamed_and_deleted_text(m)), choices)
         return j if got == "nearest" else None
     if not _is_at_or_below(m, j, start):
         ask("spring_end_bone_not_below_start", str(k),
@@ -5856,6 +6035,8 @@ def _passed_to(m, bmap, name):
     `name`'s rest space to its): `name` and the identity where nothing removed it, None for
     the bone where nothing above it survives."""
     gone, at = getattr(m, "gone", {}), mdl_mod.mat_identity()
+    if name not in bmap:
+        name = getattr(m, "deleted_names", {}).get(name, name)
     while name in gone and name not in bmap:
         at = mdl_mod.mat_mul(m.gone_rests[name], at)
         name = gone[name]
@@ -5869,14 +6050,20 @@ def _surviving_bones(m, arm_obj):
     return bone_map(m, arm_obj) if names is None else names
 
 
+def _deleted_parent(obj, m):
+    """The file's name of the deleted bone `obj` is on, or None where its bone stands."""
+    if obj.parent_type != "BONE" or obj.parent_bone in obj.parent.data.bones:
+        return None
+    return getattr(m, "deleted_names", {}).get(obj.parent_bone, obj.parent_bone)
+
+
 def record_space(obj, m, scale):
     """`bone_space(obj)`, and for an empty on a bone this export removed, its matrix in the
     space of the bone its record passed to (`_passed_to`)."""
-    local, arm_obj = bone_space(obj), obj.parent
-    if (obj.parent_type != "BONE" or obj.parent_bone in arm_obj.data.bones
-            or obj.parent_bone not in getattr(m, "gone", {})):
+    local, bone = bone_space(obj), _deleted_parent(obj, m)
+    if bone is None or bone not in getattr(m, "gone", {}):
         return local
-    at = _passed_to(m, _surviving_bones(m, arm_obj), obj.parent_bone)[1]
+    at = _passed_to(m, _surviving_bones(m, obj.parent), bone)[1]
     return mathutils.Matrix([r[:3] + [r[3] * scale] for r in at]
                             + [[0.0, 0.0, 0.0, 1.0]]) @ local
 
@@ -5951,29 +6138,31 @@ def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False,
                                 "%s %r is not parented to a bone, so nothing says which bone "
                                 "it moves with. %s" % (what, obj.name, fix),
                                 can_keep_file_record, can_leave_out)
+    bone = _deleted_parent(obj, m)
     for b in m.bones:
-        if bmap.get(b.name) == want or (b.name == want and b.name not in bmap
-                                        and want in getattr(m, "deleted_bones_kept", ())):
+        if bmap.get(b.name) == want or (b.name == bone and b.name not in bmap
+                                        and bone in getattr(m, "deleted_bones_kept", ())):
             return b.index
-    if want in getattr(m, "gone", {}):
-        name = _passed_to(m, bmap, want)[0]
+    if bone in getattr(m, "gone", {}):
+        name = _passed_to(m, bmap, bone)[0]
         if name in bmap or name in getattr(m, "deleted_bones_kept", ()):
             return next(b.index for b in m.bones if b.name == name)
     return _ask_about_empty("accessory_bone_not_in_model", obj,
-                            "%s %r is on bone %r, which is not one this model carries. %s"
-                            % (what, obj.name, want, fix),
+                            "%s %r is on bone %r, which is not one this model carries.%s %s"
+                            % (what, obj.name, want, renamed_and_deleted_text(m), fix),
                             can_keep_file_record, can_leave_out)
 
 
-def follow_deleted_bones(m, arm_obj, scale):
+def follow_deleted_bones(m, arm_obj, scale, bmap):
     """Each empty on a bone this export in place removed, parented to the bone that took its
-    record (`_accessory_bone`) and standing where the record is. The next export finds no
-    trace of the removed bone in the file."""
-    dbs, bmap = arm_obj.data.bones, bone_map(m, arm_obj)
+    record (`_accessory_bone`) and standing where the record is, and the vertex groups of
+    those bones (`follow_deleted_groups`). The next export finds no trace of the removed bone
+    in the file. `bmap` is {file name: armature name} of the bones written."""
+    dbs = arm_obj.data.bones
     for obj in arm_obj.children:
         if obj.type != "EMPTY" or obj.parent_type != "BONE" or obj.parent_bone in dbs:
             continue
-        name = _passed_to(m, bmap, obj.parent_bone)[0]
+        name = _passed_to(m, bmap, _deleted_parent(obj, m))[0]
         kept = name not in bmap
         if kept and (name == obj.parent_bone
                      or name not in getattr(m, "deleted_bones_kept", ())):
@@ -5989,6 +6178,9 @@ def follow_deleted_bones(m, arm_obj, scale):
             obj.matrix_parent_inverse = mathutils.Matrix.Translation(
                 (0.0, -dbs[bmap[name]].length, 0.0))
         obj.matrix_basis = at
+    follow_deleted_groups(arm_obj, {
+        name: bmap.get(left, left) for name, left in bones_left_for_deleted(m, bmap).items()
+        if name not in dbs}, {*(b.name for b in dbs), *getattr(m, "deleted_bones_kept", ())})
 
 
 def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()):
@@ -6052,11 +6244,10 @@ def hitbox_extent(obj, scale, m=None):
             half = [sum(abs(local[r][c]) for c in range(3)) / scale for r in range(3)]
     lo, hi = (tuple(a - b for a, b in zip(mid, half)),
               tuple(a + b for a, b in zip(mid, half)))
-    arm_obj = obj.parent
-    if (obj.parent_type == "BONE" and obj.parent_bone in getattr(m, "gone", {})
-            and obj.parent_bone not in arm_obj.data.bones):
+    bone = _deleted_parent(obj, m)
+    if bone is not None and bone in getattr(m, "gone", {}):
         return build_mod.box_in_space(
-            _passed_to(m, _surviving_bones(m, arm_obj), obj.parent_bone)[1], lo, hi)
+            _passed_to(m, _surviving_bones(m, obj.parent), bone)[1], lo, hi)
     return lo, hi
 
 
@@ -8090,15 +8281,19 @@ def _set_lid_flexes(raw, ids):
     struct.pack_into("<2i", raw, 0x74, *ids[6:])
 
 
-def _apply_eyeball(d, rec, obj, scale, out, bone=None):
+def _apply_eyeball(d, rec, obj, scale, out, bone=None, settle=None):
     """Rewrite one mstudioeyeball_t off its empty; 1 if any field moved. `bone`, where
     given, is the file bone index the empty is on, written to +0x04. `out["model"]`, where
-    given, is the donor `record_space` reads."""
+    given, is the donor `record_space` reads. `settle` is the no-donor export's
+    `_FileBones.settled`."""
     raw = rec.raw
     local = record_space(obj, out.get("model"), scale)
     org = tuple(local[r][3] / scale for r in range(3))
     up = tuple(local.col[1][:3])
     fw = tuple(local.col[2][:3])
+    if settle is not None:
+        got = settle(obj, org + up + fw)
+        org, up, fw = got[:3], got[3:6], got[6:]
     radius = eyeball_radius(obj, scale)
     iris = _eye_material(d, raw, 0x38, obj.get("vtmb_eyeball_iris"), out["materials"])
     glint = _eye_material(d, raw, 0x40, obj.get("vtmb_eyeball_glint"), out["materials"])
@@ -9024,7 +9219,7 @@ def _apply_knockbacks(rec, kbs, bones):
     and the engine walks it unconditionally.
 
     `bones` is `knockback_bones`: keyed by the name the file gave each bone, since that is
-    what the stash holds, and None where the scene deleted one.
+    what the stash holds.
     """
     if kbs is None:
         return 0
@@ -9045,15 +9240,18 @@ def _apply_knockbacks(rec, kbs, bones):
             ask("knockback_bone_not_in_file", rec.name,
                 "knockback %d of sequence %r drives bone %r, which the file has not got and "
                 "the scene did not delete. The stash names a bone by the name the file gave "
-                "it, so a stash written against another model reaches this"
+                "it, so a stash written against another model reaches this, and so does a bone "
+                "renamed and then deleted"
                 % (k, rec.name, name),
                 [("keep", "Keep the file's knockback bone",
                   "The record keeps the bone the file gives it, and its cycle end and "
                   "activities are written as the scene has them")])
-        # None is a bone the scene deleted, and the record has already been rebound to that
-        # bone's parent by `remove_bone` and reported, so the file's own index stands. Cycle
-        # end and the activity grid below are still written: those are the scene's whatever
-        # happened to the bone.
+        # `remove_bone` has passed on a record the file had on the deleted bone. One the scene
+        # put there stands elsewhere, its trail in the deleted bone's space.
+        if isinstance(at, tuple):
+            at, rest = at
+            if at is not None and struct.unpack_from("<i", dst.raw, 0x08)[0] != at:
+                build_mod._into_parent(dst.raw, rest, points=(0x0c, 0x18))
         if at is not None:
             if struct.unpack_from("<i", dst.raw, 0x08)[0] != at:
                 n += 1
@@ -11171,7 +11369,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     donor_pose = {b.name: b.posetobone for b in m.bones}
     removed, deleted_bones_kept = drop_missing_bones(d, m, arm_obj)
     if removed or deleted_bones_kept:
-        m = _EditedBones(m, d, deleted_bones_kept)
+        m = _EditedBones(m, d, deleted_bones_kept, *deleted_bone_names(
+            m, arm_obj, [x["name"] for x in removed] + deleted_bones_kept))
     # After the removal and before the rename: an index is stated against the bone list
     # that will be written, and a bone added here has no stash, so its file name is its
     # Blender name and `renamed_bones` has nothing to say about it.
@@ -11895,6 +12094,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         f.write(data)
     # After the .mdl, so a write that fails there leaves the donor's `.phy` as it was.
     phy_rewrite = write_phy(dest, phy_rewrite)
+    deleted_groups = groups_of_deleted_bones(
+        [scene_objs[k] for k in sorted(reskinned)] + [x["object"] for x in appended],
+        m, bone_map(m, arm_obj))
     # A save-as leaves the armature describing the donor, which has no such model.
     hulls_dropped = []
     if same_file(source, dest):
@@ -11908,7 +12110,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             stamp_answered_hulls(arm_obj)
         for o in hulls_dropped:
             o["vtmb_phy_left_out"] = True
-        follow_deleted_bones(m, arm_obj, scale)
+        follow_deleted_bones(m, arm_obj, scale, bone_map(m, arm_obj))
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
         stamp_appended(d, appended, arm_obj)
@@ -11951,7 +12153,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "vtx_foreign": (mismatched_vtx, [(os.path.basename(p), got, want)
                                              for _f, p, got, want in foreign])
             if foreign else None,
-            "renamed": renamed,
+            "renamed": renamed, "deleted_names": getattr(m, "deleted_names", {}),
+            "deleted_groups": deleted_groups,
             "model_name": model_name, "hull": hull, "cdtexture": cdtex,
             "surfaceprop": surfaceprop,
             "boxes": (d.refit_count, len(d.seqs)) if hull is not None and not typed_hull
