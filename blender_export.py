@@ -5070,8 +5070,10 @@ def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
             lo, hi = hitbox_extent(obj, scale, m)
             box = (bi, int(obj.get("vtmb_hitbox_group") or 0), lo + hi)
             # One edited box has the whole list written again, so the others keep the file's.
-            if (rec is not None and box[:2] == rec[:2]
-                    and all(_same(a, b) for a, b in zip(box[2], rec[2]))):
+            # A corner near 0 carries the rounding of the empty's centre and size, far from it.
+            if (rec is not None and box[:2] == rec[:2] and all(
+                    abs(a - b) <= ACC_EPS * max(1.0, abs(rec[2][k % 3]), abs(rec[2][k % 3 + 3]))
+                    for k, (a, b) in enumerate(zip(box[2], rec[2])))):
                 box = rec
             recs.append(box)
         out.append((names.get(k, "default"), recs))
