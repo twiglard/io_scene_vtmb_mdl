@@ -404,9 +404,8 @@ def _report_placed(op, moved, mesh=None):
         if name not in whole and "positions" not in mesh["fields"]:
             op.report({"WARNING"}, "%s is moved in Object mode, but Positions is not "
                                    "ticked, so the file keeps its old placement%s"
-                      % (name, ", with its normals turned as the object is, since Normals "
-                               "is ticked" if name in in_place and row["turned"]
-                         and has_normals else ""))
+                      % (name, ", and its normals and shape keys do not turn with "
+                               "the object" if row["turned"] and name in in_place else ""))
             continue
         if name not in whole and name not in in_place:
             op.report({"WARNING"}, "%s is moved in Object mode, but no vertex of it is "

@@ -1220,7 +1220,8 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     `identity_map` measures a duplicated vertex against. Yields one dict per object moved.
     A mirroring move, or a move of a mesh another object shares, asks whether to write the
     object at its mesh-local positions or to move a temporary copy of the mesh. `fields` is
-    what the export writes of a mesh, a mirror needing both positions and normals.
+    what the export writes of a mesh, a mirror needing both positions and normals. Without
+    positions every move is made on a copy, `_mesh_at_file_placement` reading the original.
     """
     inv = arm_obj.matrix_world.inverted()
     written = {o.as_pointer() for o in objs}
@@ -1259,6 +1260,8 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
                      "and the rest is written as the scene has it. The objects still share the "
                      "mesh in the scene" % (obj.name, ", ".join(users)))]) == "local":
                 continue
+            moved_as_copy.add(obj.as_pointer())
+        if "positions" not in fields:
             moved_as_copy.add(obj.as_pointer())
         lin = rel.to_3x3()
         s = rel.to_scale()
@@ -1319,9 +1322,11 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             if nor is not None and att is not None and len(att.data) * 3 == len(nor):
                 now = array.array("f", [0.0]) * len(nor)
                 att.data.foreach_get("vector", now)
-                # A stash that changed was restamped from the file, which holds the mesh placed.
+                # A stash that changed was restamped from the file, which holds the mesh placed
+                # where the object carries a placement.
                 att.data.foreach_set("vector", nor if now in (turned, nor)
-                                     else _turned_normals(back, now))
+                                     else _turned_normals(back, now) if PLACEMENT_KEY in obj
+                                     else now)
             now = obj.get("vtmb_orig_co")
             now = list(now) if now is not None else None
             if home is not None and now == moved:
@@ -1329,6 +1334,27 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             elif now is not None and now != home:
                 obj["vtmb_orig_co"] = _moved_points(back, now)
             me.update()
+
+
+@contextlib.contextmanager
+def _mesh_at_file_placement(obj, held):
+    """`obj` on a temporary copy of its scene mesh, moved as the file holds the model: by
+    `held`, the 4x4 row by row an earlier export stamped, or not at all where it is None."""
+    baked, obj.data = obj.data, _scene_mesh(obj).copy()
+    me = obj.data
+    try:
+        if held is not None:
+            rel = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
+            me.transform(rel, shape_keys=True)
+            stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
+            if stash:
+                me.attributes[NORMAL_ATTR].data.foreach_set(
+                    "vector", _turned_normals(rel, [c for n in stash for c in n]))
+            me.update()
+        yield
+    finally:
+        obj.data = baked
+        bpy.data.meshes.remove(me)
 
 
 def _move_since_file(obj, matrix, m, model):
@@ -1622,7 +1648,8 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
     if "positions" in wrote and (tags is not None or runs is None):
         obj["vtmb_orig_co"] = [c * unit for v in verts for c in v.pos]
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
-    if "normals" in wrote:
+    # A placement an earlier export wrote stands between the file's normals and the mesh's.
+    if "normals" in wrote and ("positions" in wrote or PLACEMENT_KEY not in obj):
         _set_points(me, NORMAL_ATTR, "vector", 3, own, [v.normal for v in verts])
     if mo.filetype == 0:
         _set_points(me, SKIN_ATTR, "color", 4, own, [[float(b) for b in v.bones] for v in verts])
@@ -3198,7 +3225,7 @@ def _stale_stamps_text(stale, source):
 
 
 def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
-                write_cloth=False):
+                write_cloth=False, held_of=None):
     """{(bodypart, model): vertices} for every model of `m` the scene supplies, plus the
     models it does not, the fields the file cannot carry, the objects holding a vertex whose
     fifth bone group no record can hold, the vertices whose normal moved by more than the
@@ -3211,7 +3238,8 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
     vertex, collects (bodypart, model, name) for each such model whose object is gone
     instead of naming it missing. `rebuild_all` sends every model the scene supplies down
     the rebuild path, for a `.vtx` written from nothing. `write_cloth` sends a quantised one
-    the scene marks as cloth there too."""
+    the scene marks as cloth there too. `held_of` is {(bodypart, model):
+    `_mesh_at_file_placement`'s `held`} for each moved model whose positions stay."""
     found = mesh_objects(m, source)
     ignored = ignored_stale_models(m, source)
     bone_index = {b.name: b.index for b in m.bones}
@@ -3258,7 +3286,9 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
             continue
         unsupported |= set(no)
         if ok:
-            edits[(bi, mi)], n, nb, nu = read_mesh(obj, mo, bone_index, ok)
+            with (_mesh_at_file_placement(obj, held_of[bi, mi])
+                  if (bi, mi) in (held_of or {}) else contextlib.nullcontext()):
+                edits[(bi, mi)], n, nb, nu = read_mesh(obj, mo, bone_index, ok)
             renormals += n
             blind_normals += nb
             unskinned += nu if skin_counted(mo) else 0
@@ -9596,6 +9626,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # Only with Positions ticked: without it the file keeps its old placement, box and all.
     boxes = {k: b for k, p in place_of.items() if "positions" in mesh_fields
              for b in [rebased_box(m.bodyparts[k[0]].models[k[1]], p)] if b is not None}
+    held_of = {} if "positions" in mesh_fields else {
+        k: None if p == placed.get(scene_objs[k].name) else list(scene_objs[k][PLACEMENT_KEY])
+        for k, p in place_of.items()}
     # Whatever the four checkboxes say. Triangles live in the .vtx alone, so a face
     # added, deleted or re-wound moves no .mdl byte and no checkbox names one -- and a
     # mesh the scene changed is rebuilt from the scene rather than from the file, which
@@ -9608,7 +9641,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["crowded"], mesh["blind_normals"], mesh["uv_spare"], donor_faces, \
         mesh["unskinned"], mesh["stray_groups"] = read_meshes(
             m, source, mesh_fields, boxes, blank, rebuild_all=rewrite,
-            write_cloth=write_cloth)
+            write_cloth=write_cloth, held_of=held_of)
     if anim_only:
         cells, rebuild = {}, {}
     if (mesh_fields and not cells and not rebuild and not mesh["missing"] and not blank
@@ -9646,7 +9679,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         rec = d.bodyparts[bi].kids[mi]
         mo = m.bodyparts[bi].models[mi]
         was_vb = rec.extra["verts"]
-        place = place_of.get((bi, mi))
+        place = place_of.get((bi, mi)) if "positions" in mesh_fields else None
         box = boxes.get((bi, mi))
         if box is not None:
             # In the moved box nothing moved, so the tangents need no turning either.
@@ -9795,9 +9828,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             obj = found.get((bi, mi))
             if obj is None or (bi, mi) in flexes_left_out | emptied | kept_models:
                 continue
-            k, r, skipped, why, two = shape_key_flexes(
-                d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0],
-                eye_drops.get((bi, mi), set()) | eyes_from_file.get((bi, mi), set()))
+            with (_mesh_at_file_placement(obj, held_of[bi, mi])
+                  if (bi, mi) in held_of and (bi, mi) in cells else contextlib.nullcontext()):
+                k, r, skipped, why, two = shape_key_flexes(
+                    d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0],
+                    eye_drops.get((bi, mi), set()) | eyes_from_file.get((bi, mi), set()))
             mesh["flex_carried"].extend(two["carried"])
             mesh["flex_gone"].extend((obj.name,) + g for g in two["gone"])
             if two["unkeyed"]:
