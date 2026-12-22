@@ -17,6 +17,7 @@ units of bone translation and `6.386e-04` units of vertex displacement at r=8 wo
 it converges rather than accumulating.
 """
 
+import math
 import os
 import struct
 import types
@@ -1005,6 +1006,62 @@ def fit_hitboxes(d, mesh_objs, bone_index, arm_obj, scale=1.0, floor=0.05,
     return len(boxes)
 
 
+class _FileBones(object):
+    """The import's file as `blender_export.record_space` reads it for a deleted bone.
+    `survivors` is `stash_bones`, `gone` {deleted bone: its parent} and `gone_rests` {deleted
+    bone: its rest there, a 3x4}, all by the file's names. `unread` is why the file could not
+    be read, "" where it was."""
+
+    def __init__(self, arm_obj, bone_index):
+        self.survivors = stash_bones(arm_obj, bone_index)
+        self.gone, self.gone_rests, self.unread = {}, {}, ""
+        source = str(arm_obj.get("vtmb_source") or "")
+        try:
+            bones = mdl_mod.Mdl(source).bones if source else []
+        except (OSError, ValueError, struct.error) as exc:
+            self.unread, bones = "%s: %s" % (source, exc), []
+        for b in bones:
+            if b.name not in self.survivors:
+                self.gone[b.name] = bones[b.parent].name if b.parent >= 0 else None
+                self.gone_rests[b.name] = mdl_mod.mat_from_quat_pos(b.quat, b.pos)
+
+    def passed_to(self, name):
+        """(the first bone above the deleted `name` that is written, by the file's name, its
+        index, the 3x4 from `name`'s space to its), or None."""
+        if name not in self.gone:
+            return None
+        top, at = export_mod._passed_to(self, self.survivors, name)
+        return None if top is None else (top, self.survivors[top], at)
+
+
+def _written_bone(d, bone_index, name):
+    """The written index of the bone a record on `name` goes to: its own, or the one a
+    deleted bone's records pass to. None where there is neither."""
+    if name in bone_index:
+        return bone_index[name]
+    file_bones = getattr(d, "file_bones", None)
+    got = file_bones.passed_to(name) if file_bones is not None else None
+    return None if got is None else got[1]
+
+
+def _unwritten_text(d, arm_obj, name):
+    """Why `_written_bone` has none for the bone `name`, to follow "is on "."""
+    if not name or name in arm_obj.data.bones:
+        return "bone %r, which is not being written" % (name or "<none>")
+    file_bones = getattr(d, "file_bones", None)
+    if file_bones is None:
+        return "bone %r, which the armature has not got" % name
+    if name in file_bones.gone:
+        why = "and so was every bone above it that could take its records"
+    elif file_bones.unread:
+        why = "and its place is only in the imported file, which cannot be read (%s)" % (
+            file_bones.unread)
+    else:
+        return ("bone %r, which is not being written: neither the armature nor the imported "
+                "file has a bone of that name" % name)
+    return "bone %r, which was deleted in the scene, %s" % (name, why)
+
+
 def scene_hitboxes(d, arm_obj, bone_index, scale=1.0):
     """Every hitbox set and box the scene carries, verbatim. Returns (boxes, sets).
 
@@ -1015,23 +1072,36 @@ def scene_hitboxes(d, arm_obj, bone_index, scale=1.0):
     Set names are the scene's, `default` being what 4444 of 4445 shipped models call theirs
     and `mingxiao.mdl` the one with seven.
 
-    An unresolvable bone is refused by name, the rule `add_attachments` already follows,
-    because silently dropping a box the user placed is the narrowing this replaces.
+    A box on a deleted bone passes to the bone above it as `mdl_build.remove_bone` has it,
+    and `d.boxes_grown` names each that takes more room there, `(name, bone, times the
+    volume)`. A bone neither written nor passed on is asked about by name, the rule
+    `add_attachments` already follows, because silently dropping a box the user placed is the
+    narrowing this replaces.
     """
     _attach, boxes, names = export_mod.accessory_objects(arm_obj)
+    file_bones = getattr(d, "file_bones", None)
+    d.boxes_grown = []
     ords = sorted(set(boxes) | set(names))
     nbox = 0
     for k in ords:
         recs = []
         for obj in boxes.get(k, ()):
             want = obj.parent_bone if obj.parent_type == "BONE" else ""
-            if want not in bone_index:
+            bone = _written_bone(d, bone_index, want)
+            if bone is None:
                 export_mod.ask("accessory_bone_not_written", obj.name,
-                               "hitbox %r is on bone %r, which is not being written"
-                               % (obj.name, want or "<none>"), [_leave_out_choice(obj)])
+                               "hitbox %r is on %s"
+                               % (obj.name, _unwritten_text(d, arm_obj, want)),
+                               [_leave_out_choice(obj)])
                 continue
-            lo, hi = export_mod.hitbox_extent(obj, scale)
-            recs.append((bone_index[want], int(obj.get("vtmb_hitbox_group") or 0), lo, hi))
+            lo, hi = export_mod.hitbox_extent(obj, scale, file_bones)
+            if want not in bone_index:
+                local = export_mod.bone_space(obj)
+                was = math.prod(2.0 * local.col[c].to_3d().length / scale for c in range(3))
+                times = math.prod(b - a for a, b in zip(lo, hi)) / (was or 1.0)
+                if times > 1.001:
+                    d.boxes_grown.append((obj.name, want, times))
+            recs.append((bone, int(obj.get("vtmb_hitbox_group") or 0), lo, hi))
         build_mod.add_hitbox(d, recs, names.get(k, "default"))
         nbox += len(recs)
     return nbox, len(ords)
@@ -1069,16 +1139,17 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         """The written index of the empty's bone, or None where the user answered to leave
         `what`, the volume it belongs to, out."""
         want = obj.parent_bone if obj.parent_type == "BONE" else ""
-        if want not in bone_index:
+        got = _written_bone(d, bone_index, want)
+        if got is None:
             export_mod.ask("cloth_volume_bone_not_written", obj.name,
-                           "cloth volume %r is on bone %r, which is not being written"
-                           % (obj.name, want or "<none>"),
+                           "cloth volume %r is on %s"
+                           % (obj.name, _unwritten_text(d, arm_obj, want)),
                            [("leave", "Leave it out",
                              "%s is left out of the file, and the rest is written as the "
                              "scene has it" % what)])
-            return None
-        return bone_index[want]
+        return got
 
+    file_bones = getattr(d, "file_bones", None)
     left = sum(k[0] not in at for k in list(caps) + list(sphs))
     blobs, n, two = {}, 0, []
     for key in sorted(k for k in caps if k[0] in at):
@@ -1098,8 +1169,8 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         if b0 != b1:
             two.append((key[0], key[1], ends[0].parent_bone, ends[1].parent_bone))
         rec = struct.pack("<2i7f", b0, b1, radius,
-                          *(export_mod.cloth_volume_centre(ends[0], scale)
-                            + export_mod.cloth_volume_centre(ends[1], scale)))
+                          *(export_mod.cloth_volume_centre(ends[0], scale, file_bones)
+                            + export_mod.cloth_volume_centre(ends[1], scale, file_bones)))
         blobs.setdefault((at[key[0]], "clothcollide"), []).append(rec)
         n += 1
     for key in sorted(k for k in sphs if k[0] in at):
@@ -1111,7 +1182,7 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         if radius is None:
             continue
         rec = struct.pack("<if3f", b, radius,
-                          *export_mod.cloth_volume_centre(obj, scale))
+                          *export_mod.cloth_volume_centre(obj, scale, file_bones))
         blobs.setdefault((at[key[0]], "clothsphere"), []).append(rec)
         n += 1
     for (bi, k), recs in blobs.items():
@@ -1122,22 +1193,25 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
 def add_attachments(d, arm_obj, bone_index, scale=1.0):
     """Every attachment empty in the scene, on the bone it is parented to. Returns the count.
 
-    Silently skipping one whose bone the authored skeleton does not carry would lose a mount
-    point the user placed, so an unresolvable bone is refused instead.
+    One on a deleted bone passes to the bone above it, where it was. Silently skipping one
+    whose bone the authored skeleton does not carry would lose a mount point the user placed,
+    so any other unresolvable bone is asked about.
     """
     n = 0
     for obj in export_mod.accessory_objects(arm_obj)[0]:
         want = obj.parent_bone if obj.parent_type == "BONE" else ""
-        if want not in bone_index:
+        bone = _written_bone(d, bone_index, want)
+        if bone is None:
             export_mod.ask("accessory_bone_not_written", obj.name,
-                           "attachment %r is on bone %r, which is not being written"
-                           % (obj.name, want or "<none>"), [_leave_out_choice(obj)])
+                           "attachment %r is on %s"
+                           % (obj.name, _unwritten_text(d, arm_obj, want)),
+                           [_leave_out_choice(obj)])
             continue
-        local = export_mod.bone_space(obj)
+        local = export_mod.record_space(obj, getattr(d, "file_bones", None), scale)
         rows = [[local[r][c] / (scale if c == 3 else 1.0) for c in range(4)]
                 for r in range(3)]
         build_mod.add_attachment(d, str(obj.get("vtmb_attachment") or obj.name),
-                                 bone_index[want], rows,
+                                 bone, rows,
                                  int(obj.get("vtmb_attachment_type") or 0))
         n += 1
     return n
@@ -1159,7 +1233,8 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=
     """
     out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
            "eye_empties": [], "eye_records": [], "lid_past_radius": [],
-           "eyeballs": 0, "unmeshed": [], "mouth": 0}
+           "eyeballs": 0, "unmeshed": [], "mouth": 0,
+           "model": getattr(d, "file_bones", None)}
     models = {}
     for bi, bp in enumerate(d.bodyparts):
         models.setdefault(_model_name(bp.kids[0]), bi)
@@ -1182,11 +1257,11 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=
                 out["eye_empties"].append((obj.name, _model_name(mr), i))
                 continue
             want = obj.parent_bone if obj.parent_type == "BONE" else ""
-            if want not in bone_index:
+            bone = _written_bone(d, bone_index, want)
+            if bone is None:
                 export_mod.ask("eyeball_bone_not_written", obj.name,
-                               "eyeball %r is on bone %r, which is not being written -- "
-                               "parent it to a bone of the armature"
-                               % (obj.name, want or "<none>"),
+                               "eyeball %r is on %s -- parent it to a bone of the armature"
+                               % (obj.name, _unwritten_text(d, arm_obj, want)),
                                [("leave", "Leave the eyeball out",
                                  "%s is not written, each mesh drawn as its eye is written "
                                  "as an ordinary mesh, and the rest as the scene has it"
@@ -1194,7 +1269,7 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=
                 left_out.add((bi, i))
                 continue
             rec = build_mod.Rec(bytearray(140))
-            struct.pack_into("<i", rec.raw, 0x04, bone_index[want])
+            struct.pack_into("<i", rec.raw, 0x04, bone)
             export_mod._apply_eyeball(d, rec, obj, scale, out)
             pos[i] = len(mr.extra["eyes"])
             mr.extra["eyes"].append(rec)
@@ -1245,8 +1320,9 @@ def scene_mouth(d, arm_obj, bone_index):
     """The one mstudiomouth_t off `vtmb_mouth`, or nothing where the armature has none.
 
     The bone is a Blender name where the panel's picker set it and the file's where the
-    import did, so both are tried. With no file to keep a value from, a field the stash
-    lacks asks rather than being guessed.
+    import did, so both are tried. On a deleted bone it passes to the bone above, its
+    direction with it. With no file to keep a value from, a field the stash lacks asks rather
+    than being guessed.
     """
     mouth = arm_obj.get("vtmb_mouth")
     if not mouth:
@@ -1265,9 +1341,13 @@ def scene_mouth(d, arm_obj, bone_index):
     bi = bone_index.get(bone)
     if bi is None:
         bi = stash_bones(arm_obj, bone_index).get(bone)
+    file_bones = getattr(d, "file_bones", None)
+    if bi is None and file_bones is not None and file_bones.passed_to(bone) is not None:
+        _top, bi, at = file_bones.passed_to(bone)
+        fwd = [sum(r[c] * float(fwd[c]) for c in range(3)) for r in at]
     if bi is None:
         export_mod.ask("mouth_bone_not_written", None,
-                       "the mouth is on bone %r, which is not being written" % bone,
+                       "the mouth is on %s" % _unwritten_text(d, arm_obj, bone),
                        [export_mod.leave_mouth_out_choice()])
         return 0
     raw = bytearray(20)
@@ -1306,17 +1386,18 @@ def add_springbones(d, arm_obj, bone_index):
         start = bone_index[pb.name]
         end = pb.get("vtmb_spring_end")
         endbone = -1
-        if end and end not in bone_index:
+        at = _written_bone(d, bone_index, end) if end else None
+        if end and at is None:
             export_mod.ask("spring_end_not_written", pb.name,
                            "spring bone chain %r ends at %r, which is not being written"
                            % (pb.name, end), [_leaf_choice(pb.name)])
         elif end:
-            up, steps = bone_index[end], 0
+            up, steps = at, 0
             while up >= 0 and up != start and steps <= len(d.bones):
                 up = struct.unpack_from("<i", d.bones[up].raw, 0x04)[0]
                 steps += 1
             if up == start:
-                endbone = bone_index[end]
+                endbone = at
             else:
                 export_mod.ask("spring_end_bone_not_below_start_without_donor", pb.name,
                                "spring bone chain %r ends at %r, which is not below its "
@@ -1604,6 +1685,9 @@ def scene_sequences(d, arm_obj, written, bone_index):
             raise Refused("sequence %r of %s stashes knockbacks with no raw record, which "
                           "an import before 2026-10-15 left. Re-import the model"
                           % (rec.name, arm_obj.name))
+        kbs = [_knockback_passed_on(d, kb) for kb in kbs]
+        if kbs:
+            tail["knockbacks"] = kbs
         unwritable = _unwritable_knockback(kbs, rec.name, bones)
         if unwritable is not None:
             site, text = unwritable
@@ -1623,6 +1707,20 @@ def scene_sequences(d, arm_obj, written, bone_index):
         export_mod._apply_seq_tail(rec, tail, labels, bones)
     for k, acts in export_mod._first_citers(d, {a: act for act, a in written}).items():
         export_mod._apply_seq_action(d.seqs[k], acts)
+    return out
+
+
+def _knockback_passed_on(d, kb):
+    """A stashed knockback as it is, or on a deleted bone a copy on the bone above it, its
+    trail's two points in that bone's space."""
+    file_bones = getattr(d, "file_bones", None)
+    got = file_bones.passed_to(str(kb.get("bone") or "")) if file_bones is not None else None
+    raw = bytearray(bytes.fromhex(str(kb.get("raw"))))
+    if got is None or len(raw) != mdl_mod.KNOCKBACK_STRIDE:
+        return kb
+    build_mod._into_parent(raw, got[2], points=(0x0c, 0x18))
+    out = {key: kb[key] for key in kb.keys()}
+    out["bone"], out["raw"] = got[0], raw.hex()
     return out
 
 
@@ -1687,6 +1785,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
     bone_index = add_bones(d, arm_obj, scale, surfaceprop)
     if not bone_index:
         raise Refused("the armature has no bones")
+    d.file_bones = _FileBones(arm_obj, bone_index)
     owners = []
     face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_bodyparts": set()}
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
@@ -1885,7 +1984,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "poseparams": len(d.poseparams),
             "includes": len(d.includes),
             "springs": len(d.springbones), "cloth_volumes": d.cloth_volumes,
-            "cloth_two_bone": d.cloth_two_bone,
+            "cloth_two_bone": d.cloth_two_bone, "boxes_grown": d.boxes_grown,
             "hitboxes": sum(len(r.kids) for r in d.hitboxsets),
             "faces": st["tris_out"], "verts": st["verts_out"],
             "model_verts": sum(len(x.extra.get("tangents") or b"") // 16

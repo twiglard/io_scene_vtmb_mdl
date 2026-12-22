@@ -3633,6 +3633,11 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                            "; %d naming a model this export does not write left out" % vleft))
         for two in r.get("cloth_two_bone") or ():
             self.report({"WARNING"}, _two_bone_capsule(*two))
+        for name, bone, times in r.get("boxes_grown") or ():
+            self.report({"WARNING"}, "%r was on bone %r, which was deleted. A hitbox has no "
+                                     "rotation, so it is now the smallest along its new "
+                                     "bone's axes that holds the old one, %.2f times the "
+                                     "volume" % (name, bone, times))
         nbox, nset = r.get("scene_hitboxes") or (0, 0)
         nfit = r.get("refit_hitboxes") or 0
         if nset:

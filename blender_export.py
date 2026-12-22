@@ -4817,6 +4817,13 @@ def _passed_to(m, bmap, name):
     return name, at
 
 
+def _surviving_bones(m, arm_obj):
+    """The file names of the bones a record can pass to: `bone_map`'s, or those the no-donor
+    export writes, which appends every copy of a bone and so has nothing to ask."""
+    names = getattr(m, "survivors", None)
+    return bone_map(m, arm_obj) if names is None else names
+
+
 def record_space(obj, m, scale):
     """`bone_space(obj)`, and for an empty on a bone this export removed, its matrix in the
     space of the bone its record passed to (`_passed_to`)."""
@@ -4824,7 +4831,7 @@ def record_space(obj, m, scale):
     if (obj.parent_type != "BONE" or obj.parent_bone in arm_obj.data.bones
             or obj.parent_bone not in getattr(m, "gone", {})):
         return local
-    at = _passed_to(m, bone_map(m, arm_obj), obj.parent_bone)[1]
+    at = _passed_to(m, _surviving_bones(m, arm_obj), obj.parent_bone)[1]
     return mathutils.Matrix([r[:3] + [r[3] * scale] for r in at]
                             + [[0.0, 0.0, 0.0, 1.0]]) @ local
 
@@ -5034,7 +5041,7 @@ def hitbox_extent(obj, scale, m=None):
     if (obj.parent_type == "BONE" and obj.parent_bone in getattr(m, "gone", {})
             and obj.parent_bone not in arm_obj.data.bones):
         return build_mod.box_in_space(
-            _passed_to(m, bone_map(m, arm_obj), obj.parent_bone)[1], lo, hi)
+            _passed_to(m, _surviving_bones(m, arm_obj), obj.parent_bone)[1], lo, hi)
     return lo, hi
 
 
