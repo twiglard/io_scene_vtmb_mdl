@@ -2265,12 +2265,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            mesh["flex_records"],
                            "" if mesh["flex_records"] == 1 else "s"))
         for name, n in mesh.get("flex_copies") or ():
-            self.report({"WARNING"},
+            self.report({"INFO"},
                         "%s: %d vert%s copied for faces on another material slot or at a new "
-                        "seam stay%s still while the file's morph targets move the original, so "
-                        "the surface splits there. Tick Shape keys as flexes to write the "
-                        "morphs on the copies too"
-                        % (name, n, "ex" if n == 1 else "ices", "s" if n == 1 else ""))
+                        "seam move%s with the file's morph targets as the original%s"
+                        % (name, n, "ex" if n == 1 else "ices", "s" if n == 1 else "",
+                           " does" if n == 1 else "s do"))
         if mesh["flex_skipped"]:
             self.report({"WARNING"},
                         "%d shape-key delta%s sat on a vertex the file has not got, so "

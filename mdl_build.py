@@ -3150,6 +3150,48 @@ def flexed_cloth_vertices(d, vtx):
             for gi, (stuck, moved) in counts.items() if stuck]
 
 
+def copy_flexes(d, bi, mi, origins, carry):
+    """Every flex record of an original given to the vertices the edit copied from it, those
+    with the same entry in `origins` and None in `carry`. Both are one list per mesh of the
+    model as written, `carry` None for a mesh numbered afresh, whose records are left alone.
+    Returns how many vertices got one."""
+    meshes = d.bodyparts[bi].kids[mi].kids
+    copies, got, new = {}, set(), []
+    for k, run in enumerate(origins):
+        for j, vi in enumerate(run if carry[k] is not None else ()):
+            if carry[k][j] is None:
+                copies.setdefault(vi, []).append((k, j))
+
+    def entries(fx):
+        w = 8 if struct.unpack_from("<i", fx.raw, 0x1c)[0] & 0xFFFF else 20
+        pay = fx.extra.get("payload") or b""
+        return {struct.unpack_from("<h", pay, at)[0]: pay[at:at + w]
+                for at in range(0, len(pay) - w + 1, w)}
+
+    # Read whole first: a copy's own record would otherwise be copied again.
+    for k, mesh in enumerate(meshes):
+        for fx in mesh.kids if carry[k] is not None else ():
+            for j, rec in entries(fx).items():
+                new += [(at, fx, rec) for at in copies.get(origins[k][j], ()) if at != (k, j)]
+    added = {}
+    for (k, j), fx, rec in new:
+        key = (k, bytes(fx.raw[:0x14]), bytes(fx.raw[0x1c:0x20]))
+        if key not in added:
+            to = next((x for x in meshes[k].kids if (bytes(x.raw[:0x14]), bytes(
+                x.raw[0x1c:0x20])) == key[1:]), None)
+            if to is None:
+                to = Rec(bytearray(fx.raw), None, None, {"payload": b""})
+                meshes[k].kids.append(to)
+            added[key] = (to, set(entries(to)))
+        to, has = added[key]
+        if j not in has:
+            to.extra["payload"] += struct.pack("<h", j) + rec[2:]
+            struct.pack_into("<i", to.raw, 0x14, len(to.extra["payload"]) // len(rec))
+            has.add(j)
+            got.add((k, j))
+    return len(got)
+
+
 def set_model_name(d, bi, mi, name):
     """`mstudiomodel_t.name`, `char name[128]` inline at +0x00 of the 224-byte record.
 

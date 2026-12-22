@@ -2929,16 +2929,6 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     return faces, unskinned, kept, edits
 
 
-def copies_without_flexes(d, bi, mi, edits):
-    """How many written vertices are a further copy of a scene vertex whose original the
-    file's flex records move, with no record moving the copy."""
-    moving = {at for _recs, total in build_mod.flex_groups(d, bi, mi).values() for at in total}
-    origins, carry = edits["origins"], edits["carry"]
-    flexed = {origins[k][j] for k, j in moving}
-    return sum(1 for k, run in enumerate(origins) for j, vi in enumerate(run)
-               if vi in flexed and (k, j) not in moving and carry[k][j] is None)
-
-
 def _carry_with_copies(mr, runs, carry, edits):
     """`carry` with each added vertex whose record is one of its mesh's that no original
     claims naming that record: a copy an earlier export wrote, which the scene has no tag
@@ -10047,9 +10037,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if "cloth_map" in edits:
             cloth_maps[(bi, mi)] = edits["cloth_map"]
         numbering[(bi, mi)] = (edits["origins"], edits["carry"], [x[1:3] for x in new])
-        still = 0 if write_flexes else copies_without_flexes(d, bi, mi, edits)
-        if still:
-            mesh["flex_copies"].append((obj.name, still))
+        if not write_flexes:
+            copied = build_mod.copy_flexes(d, bi, mi, edits["origins"], edits["carry"])
+            if copied:
+                mesh["flex_copies"].append((obj.name, copied))
         if edits["remake_cloth"]:
             remade_cloth.add((bi, mi))
         if "left_out" in edits:
