@@ -7989,7 +7989,8 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     `names` is {armature bone name: file bone name} over the bones being written. A hull
     on a bone the armature lost is left to `drop_solids`. A part that makes no convex piece
     asks to leave it out or keep the donor's `.phy`. Objects claiming one solid ask which to
-    write. A new hull on no bone or on a bone that has a solid asks, and leaving it out
+    write, or to add those on other bones as solids of their own. A new hull on no bone or
+    on a bone that has a solid asks, and leaving it out
     writes the rest. A dent asks, and {} is the user keeping the donor's `.phy`.
 
     A new hull where the solid's own hull was deleted takes that solid over: its values and
@@ -8030,6 +8031,18 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     for k, objs in sorted(claims.items()):
         if len(objs) > 1:
             names_k = [o.name for o, _ in objs]
+            own = low.get(solids[k].get("name", "").lower())
+            on_own = [o.name for o, fb in objs if fb is not None and fb == own]
+            add_others = []
+            if len(on_own) == 1 and all(fb is not None for _o, fb in objs):
+                add_others.append((
+                    "add_others", "Use %s and add %s" % (
+                        on_own[0], "the other" if len(objs) == 2 else "the others"),
+                    "%s, on the solid's bone, is written as solid %d. %s added as the solid of "
+                    "the bone it is on, as with vtmb_phy_solid cleared, and the rest is written "
+                    "as the scene has it"
+                    % (on_own[0], k, " and ".join(n for n in names_k if n != on_own[0])
+                       + (" is" if len(objs) == 2 else " are each"))))
             got = ask("hulls_claim_one_solid", str(k),
                       "%s all carry vtmb_phy_solid %d, the solid of %r, and the file holds one "
                       "solid for it. A Shift+D copy keeps the stamp: delete the copies, or "
@@ -8040,7 +8053,10 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                         "%s is written as solid %d, %s left out of the .phy, and the rest as "
                         "the scene has it" % (n, k, " and ".join(x for x in names_k if x != n)
                                               + (" is" if len(names_k) == 2 else " are")))
-                       for n in names_k[:3]])
+                       for n in names_k[:3]] + add_others)
+            if got == "add_others":
+                got = on_own[0]
+                new += [x for x in objs if x[0].name != got]
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
            "deleted": [], "limits": {}, "rebuilt": [], "edited": []}
