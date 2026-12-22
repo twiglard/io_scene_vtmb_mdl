@@ -3401,9 +3401,10 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                            + ("" if len(r["crowded"]) <= 3
                               else " and %d more mesh%s" % (len(r["crowded"]) - 3,
                                    "" if len(r["crowded"]) == 4 else "es"))))
-        for name, npin, nvert in r.get("cloths") or ():
-            self.report({"INFO"}, "%s: cloth over %d particles, %d of them pinned"
-                        % (name, nvert, npin))
+        for name, npin, npart, nrigid in r.get("cloths") or ():
+            self.report({"INFO"}, "%s: cloth over %d particles, %d of them pinned%s"
+                        % (name, npart, npin, "" if not nrigid else
+                           "; %d vertices connected to no pinned one stay rigid" % nrigid))
         for name, copies in r.get("seams") or ():
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "
                                   "per tangent handedness, so both sides light their bump "

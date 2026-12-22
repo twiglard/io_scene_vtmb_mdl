@@ -783,7 +783,7 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
             pinned = pin_first(obj, meshes[0][1], meshes[0][2], cloth[4], scale)
             if pinned is None:
                 cloth = None
-        # A cloth mesh keeps one vertex per particle, so it is never split.
+        # Only a bump map shows the split, and no shipped cloth mesh carries one.
         if cloth is None:
             copies = 0
             for k, (mi, verts, faces) in enumerate(meshes):
@@ -822,8 +822,19 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                 face["flex_records"] += nr
                 face["eye_meshes"] += eye_slots(obj, bi, [s for s, _v, _f in runs])
             if cloth is not None:
-                add_cloth(d, obj, cverts, cfaces, npin, cflip, corig)
-                cloths.append((obj.name, npin, len(cverts)))
+                places = set(tuple(round(c, 5) for c in v[0]) for v in cverts)
+                flexed = bool(d.bodyparts[bi].kids[0].kids[0].kids)
+                # A seam's copies have to share a particle, and a flexed triangle of pins
+                # alone has to stay unbound to keep its morphs. `add_cloth` does neither.
+                if len(places) < len(cverts) or (flexed and any(max(f) < npin
+                                                                for f in cfaces)):
+                    got = export_mod.author_cloth(d, bi, 0, obj, [corig], [cfaces], scale)
+                    if got is not None:
+                        cloths.append((obj.name, got["pinned"], got["particles"],
+                                       got["rigid"]))
+                else:
+                    add_cloth(d, obj, cverts, cfaces, npin, cflip, corig)
+                    cloths.append((obj.name, npin, len(cverts), 0))
     return list(d.faces), total_unskinned, total_kept, crowded, cloths, stray, seams
 
 

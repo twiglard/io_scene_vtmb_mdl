@@ -529,7 +529,8 @@ def scratch(mdl, faces, checksum=None, flavour="dx80"):
     `faces[bodypart][model][mesh]` is triangles as indices into that mesh's own vertices.
     In `.dx80.vtx` a mesh no flex moves keeps the one group `seed` gave it; a mesh a flex
     moves is dealt out by `_repartition`, since the engine morphs only a group flagged
-    `SG_IS_FLEXED` (`r_studiodraw.cpp:1437`). `st["flexed"]` counts those groups.
+    `SG_IS_FLEXED` (`r_studiodraw.cpp:1437`). `st["flexed"]` counts those groups. A cloth
+    mesh with a triangle the cloth binds no corner of is dealt out too.
 
     In `.dx7_2bone.vtx` every mesh but a cloth one is dealt out, fixed-function: a
     triangle whose corners bind more than two bones, or a vertex more than two, cannot be
@@ -550,7 +551,9 @@ def scratch(mdl, faces, checksum=None, flavour="dx80"):
                     tris = [tuple(t) for t in faces[i][j][k]]
                     dealt = [(mesh.groups[0], tris)]
                     cloth = bool(mesh.groups[0].flags & W.SG_IS_CLOTH)
-                    if tris and (src_mesh.flexes or (fixed and not cloth)):
+                    row = _cloth_row(src_mesh, 0) if cloth else ()
+                    unbound = cloth and any(not any(x in row for x in t) for t in tris)
+                    if tris and (src_mesh.flexes or (fixed and not cloth) or unbound):
                         dealt = _repartition(mesh, src_mesh, tris, verts, v, lod, fixed,
                                              False, i, j, k)
                         mesh.groups[:] = [g for g, _t in dealt]
