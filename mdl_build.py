@@ -3056,7 +3056,8 @@ def _skin_key(rec, at):
 
 
 def _carry_vertex_fields(pvb, old_vb, was, new_n, carry=None):
-    """Give each vertex an edit did not add its donor `bonecountcode` and tangent back.
+    """Give each vertex an edit did not add its donor `bonecountcode` and tangent back, and
+    its normal where the scene's is the same but for rounding.
 
     Only `code % 5` is read, and the high bits are never zero for a given count and mean
     something unread, so `mesh_write.count_code` keeps them and `_pack_verts` cannot --
@@ -3084,6 +3085,9 @@ def _carry_vertex_fields(pvb, old_vb, was, new_n, carry=None):
             pvb[at:at + 12] = old_vb[src:src + 12]
         else:
             pvb[at + 3] = (old_vb[src + 3] - old_vb[src + 3] % 5) + pvb[at + 3] % 5
+        if M.is_same_normal(struct.unpack_from("<3f", old_vb, src + 24),
+                            struct.unpack_from("<3f", pvb, at + 24)):
+            pvb[at + 24:at + 36] = old_vb[src + 24:src + 36]
 
 
 def _remap_flexes(mesh, carry, new_n):

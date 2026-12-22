@@ -104,7 +104,8 @@ def _encode(data, model, verts, fields, base):
         if model.filetype == 0:
             if "positions" in fields:
                 struct.pack_into("<3f", data, o + 12, *v.pos)
-            if "normals" in fields and v.normal is not None:
+            if ("normals" in fields and v.normal is not None and not
+                    M.is_same_normal(struct.unpack_from("<3f", data, o + 24), v.normal)):
                 struct.pack_into("<3f", data, o + 24, *v.normal)
             if "uvs" in fields and v.uv is not None:
                 struct.pack_into("<2f", data, o + 36, *v.uv)

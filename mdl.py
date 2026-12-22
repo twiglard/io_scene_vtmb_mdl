@@ -271,6 +271,12 @@ _VERTANIM1 = struct.Struct("<hHHBB")
 VERTEX_STRIDE = {0: 44, 1: 12, 2: 8}
 
 
+def is_same_normal(a, b):
+    """True when the normals differ by no more than turning a unit one there and back in
+    float32 leaves, so that the file's own bytes stay."""
+    return all(abs(x - y) <= 1e-6 for x, y in zip(a, b))
+
+
 def decode_vertices(filetype, d, base, n, quant_offset=None, quant_scale=None):
     """`n` vertices decoded out of a raw block, wherever it is held.
 
