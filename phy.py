@@ -1593,6 +1593,39 @@ def part_hull(points, faces=()):
     return tris, sorted(deep)
 
 
+# A triangle no higher than this part of the points' size has the plane its rounding gives it.
+NEEDLE_TOL = 1e-6
+
+
+def without_needles(points, tris):
+    """`convex_hull`'s `tris` over `points`, less the middle point of each triangle no higher
+    than `NEEDLE_TOL` of their size: that point is within the height of the triangle's longest
+    edge, so the hull of the others, closed as any, is as close to it. The game takes a
+    triangle's plane off its points, and such a one's can lie inches off the rest. `tris` as
+    given where the others make no hull."""
+    used = sorted({i for t in tris for i in t})
+    lim = NEEDLE_TOL * max(max(points[i][k] for i in used) - min(points[i][k] for i in used)
+                           for k in range(3))
+    while True:
+        thin = []
+        for t in tris:
+            a, b, c = (points[i] for i in t)
+            n = _cross(a, b, c)
+            # (length of the edge, the corner across it)
+            edge, far = max((math.dist(b, c), t[0]), (math.dist(c, a), t[1]),
+                            (math.dist(a, b), t[2]))
+            height = math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / edge
+            if height <= lim:
+                thin.append((height, far))
+        if not thin:
+            return tris
+        used.remove(min(thin)[1])
+        try:
+            tris = [tuple(used[i] for i in t) for t in convex_hull([points[i] for i in used])]
+        except PhyError:
+            return tris
+
+
 def text_values(data):
     """The text half's values: ([{key: value} per `solid` block, in order], {child ordinal:
     {key: value}} per `ragdollconstraint`, {key: value} of `editparams`), keys lowercased

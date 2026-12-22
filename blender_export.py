@@ -8434,7 +8434,8 @@ def hull_ledges(obj, scale, with_dents_filled=False, phy_choice=None, move=None)
             dents.append((n, len(deep)))
             if not with_dents_filled:
                 continue
-        ledges.append([tuple(pts[i] for i in t) for t in tris])
+        ledges.append([tuple(pts[i] for i in t)
+                       for t in phy_mod.without_needles(pts, tris)])
     if no_piece:
         nums = ", ".join(str(n) for n, _e in no_piece)
         choices = []
