@@ -475,6 +475,18 @@ _POSE_CHANNEL = re.compile(r'pose\.bones\["(?:[^"\\]|\\.)*"\]\.(?:%s)$' % "|".jo
 _POSED_EPS = 1e-3
 
 
+def action_frames(action):
+    """(first, last) frame of the action an export writes where Scene range is off."""
+    lo, hi = action.frame_range
+    return int(round(lo)), int(round(hi))
+
+
+def event_frame(action, cycle):
+    """The frame of the action at `cycle` of its written length."""
+    first, last = action_frames(action)
+    return first + int(round(cycle * max(1, last - first)))
+
+
 def _assigned_curves(ad):
     """The curves Blender evaluates for the assigned action, its slot's where it has slots."""
     if not hasattr(ad.action, "layers"):
@@ -3089,8 +3101,8 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                     continue
                 act = claim[0]
                 sampler.assign(act)
-                lo, hi = act.frame_range
-                frames = list(range(int(round(lo)), int(round(hi)) + 1))
+                first, last = action_frames(act)
+                frames = list(range(first, last + 1))
                 mode = root_motion_mode(act, root_motion)
                 if mode is None:
                     continue
@@ -8764,9 +8776,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for index, action in sorted(actions.items()):
             sampler.assign(action)
             anim = m.anims[index]
-            lo, hi = action.frame_range
-            a = int(round(lo)) if frame_start is None else frame_start
-            b = int(round(hi)) if frame_end is None else frame_end
+            first, last = action_frames(action)
+            a = first if frame_start is None else frame_start
+            b = last if frame_end is None else frame_end
             frames = list(range(a, b + 1))
             if not frames:
                 raise SceneRefused("%s: empty frame range" % action.name)
@@ -8807,9 +8819,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
         for action in add:
             sampler.assign(action)
-            lo, hi = action.frame_range
-            a = int(round(lo)) if frame_start is None else frame_start
-            b = int(round(hi)) if frame_end is None else frame_end
+            first, last = action_frames(action)
+            a = first if frame_start is None else frame_start
+            b = last if frame_end is None else frame_end
             frames = list(range(a, b + 1))
             if not frames:
                 raise SceneRefused("%s: empty frame range" % action.name)

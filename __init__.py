@@ -1728,9 +1728,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     box.label(text="that action came from no animation: tick Unmatched "
                                    "to append it", icon="ERROR")
                 else:
-                    lo, hi = act.frame_range
                     a, b = (context.scene.frame_start, context.scene.frame_end) \
-                        if self.use_range else (int(round(lo)), int(round(hi)))
+                        if self.use_range else blender_export.action_frames(act)
                     into = auto[1] if self.target == ACTIVE else self.target
                     _pair(box, "into", into if into == act.name
                           else "%s ← %s" % (into, act.name))

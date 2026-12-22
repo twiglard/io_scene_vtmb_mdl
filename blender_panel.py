@@ -3227,10 +3227,9 @@ def _sync_markers(act, events):
     """
     for mk in [m for m in act.pose_markers if m.name.startswith("event ")]:
         act.pose_markers.remove(mk)
-    span = max(1, int(act.get("vtmb_numframes") or 1) - 1)
     for e in events:
         mk = act.pose_markers.new("event %d" % int(e.get("event") or 0))
-        mk.frame = int(round(float(e.get("cycle") or 0.0) * span))
+        mk.frame = blender_export.event_frame(act, float(e.get("cycle") or 0.0))
 
 
 class VTMB_OT_add_event(bpy.types.Operator):
@@ -3266,8 +3265,9 @@ class VTMB_OT_add_event(bpy.types.Operator):
                                    "plus a terminator")
             return {"CANCELLED"}
         k, seq = _action_seq(arm_obj, act)
-        span = max(1, int(act.get("vtmb_numframes") or 1) - 1)
-        cycle = min(1.0, max(0.0, context.scene.frame_current / float(span)))
+        first, last = blender_export.action_frames(act)
+        cycle = min(1.0, max(0.0, (context.scene.frame_current - first)
+                             / float(max(1, last - first))))
         events = [dict(x) for x in seq.get("events") or ()]
         events.append({"cycle": cycle, "event": self.event_id, "type": 0,
                        "options": self.options})
@@ -3322,9 +3322,13 @@ def draw_action_events(lay, context, act):
         return
     _k, seq = _action_seq(arm_obj, act)
     events = list(seq.get("events") or ())
-    span = max(1, int(act.get("vtmb_numframes") or 1) - 1)
+    first, last = blender_export.action_frames(act)
+    was, now = act.get("vtmb_numframes"), last - first + 1
     if not events:
         lay.label(text="no events", icon="INFO")
+    elif was and int(was) != now:
+        lay.label(text="%d frames at import, %d now: each event keeps its share of the length"
+                       % (int(was), now), icon="INFO")
     box = lay.box() if events else None
     for i, e in enumerate(events):
         eid = int(e.get("event") or 0)
@@ -3332,7 +3336,7 @@ def draw_action_events(lay, context, act):
         row = box.row(align=True)
         named = EVENT_HANDLERS.get(eid)
         row.label(text="%d%s" % (eid, "  " + named if named else ""))
-        row.label(text="frame %d" % int(round(cycle * span)))
+        row.label(text="frame %d" % blender_export.event_frame(act, cycle))
         opt = str(e.get("options") or "")
         row.label(text=opt if opt else "-")
         row.operator("vtmb.remove_event", text="", icon="X").index = i

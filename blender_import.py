@@ -424,10 +424,9 @@ def _event_markers(m, made):
         act = by_index.get(s.blends[0][0])
         if act is None:
             continue
-        span = max(1, int(act.get("vtmb_numframes") or 1) - 1)
         for e in s.events:
             mk = act.pose_markers.new("event %d" % e.event)
-            mk.frame = int(round(e.cycle * span))
+            mk.frame = export_mod.event_frame(act, e.cycle)
             stamped += 1
     return stamped
 
