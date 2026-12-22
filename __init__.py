@@ -2296,20 +2296,15 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, why in mesh.get("not_appended") or ():
             self.report({"WARNING"}, "%s claims no model of %s and was not appended: %s"
                         % (name, os.path.basename(src), why))
-        if mesh["unskinned"]:
+        num_on_bone0 = mesh["unskinned"] - mesh.get("bound_to_neighbours", 0)
+        if num_on_bone0:
             self.report({"WARNING"}, "%d vertices are driven by no bone -- in no vertex "
                                      "group, in none above a zero weight, or in none that "
                                      "names a bone -- and were bound to bone 0, which "
                                      "drags them wherever it goes"
-                        % mesh["unskinned"])
-        for name, odd in mesh.get("stray_groups") or ():
-            self.report({"WARNING"}, "%s: %s name%s no bone, so %s bind%s nothing -- a "
-                                     "vertex whose only group it is goes to bone 0. A "
-                                     "bone name spelt wrong lands here"
-                        % (name, ", ".join(repr(g) for g in odd),
-                           "s" if len(odd) == 1 else "",
-                           "it" if len(odd) == 1 else "they",
-                           "s" if len(odd) == 1 else ""))
+                        % num_on_bone0)
+        for text in mesh.get("stray_text") or ():
+            self.report({"WARNING"}, text)
         if mesh.get("rebuilt_uvs"):
             self.report({"INFO"}, "%d UV%s came from Blender rather than the file, on the "
                                   "file's own vertex"
@@ -3794,18 +3789,13 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         for bodypart, model in r["models_without_mesh"]:
             self.report({"INFO"}, "model %r of bodypart %r is written with no mesh, so the "
                                   "models after it keep their numbers" % (model, bodypart))
-        if r["unskinned"]:
+        num_on_bone0 = r["unskinned"] - r["bound_to_neighbours"]
+        if num_on_bone0:
             self.report({"WARNING"}, "%d vertices belong to no bone and were pinned to "
                                      "bone 0, which drags them wherever it goes"
-                        % r["unskinned"])
-        for name, odd in r.get("stray_groups") or ():
-            self.report({"WARNING"}, "%s: %s name%s no bone, so %s bind%s nothing -- a "
-                                     "vertex whose only group it is goes to bone 0. A "
-                                     "bone name spelt wrong lands here"
-                        % (name, ", ".join(repr(g) for g in odd),
-                           "s" if len(odd) == 1 else "",
-                           "it" if len(odd) == 1 else "they",
-                           "s" if len(odd) == 1 else ""))
+                        % num_on_bone0)
+        for text in r.get("stray_text") or ():
+            self.report({"WARNING"}, text)
         if r["crowded"]:
             total = sum(k for _n, k in r["crowded"])
             self.report({"WARNING"}, "%d vertex%s carr%s a fifth vertex group, which no "

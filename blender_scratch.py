@@ -400,8 +400,11 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
     stash = _point_vectors(me, "vtmb_normal", 3)
     uvs = _point_vectors(me, "vtmb_uv", 2)
     parent = export_mod.parent_bone_index(obj, bone_index)
-    skins = [_skin(v, obj.vertex_groups, bone_index, parent) for v in me.vertices]
-    unskinned = sum(1 for s in skins if not s)
+    near = export_mod.stray_bindings(obj, bone_index)[1]
+    skins = [_skin(v, obj.vertex_groups, bone_index, near.get(v.index, parent))
+             for v in me.vertices]
+    unskinned = (sum(1 for s in skins if not s)
+                 + (sum(1 for b in near.values() if b is not None) if parent is None else 0))
 
     def rec(vi, n, u, w):
         co = me.vertices[vi].co
@@ -1211,9 +1214,10 @@ def fit_hitboxes(d, mesh_objs, bone_index, arm_obj, scale=1.0, floor=0.05,
     lo, hi = {}, {}
     for obj in mesh_objs:
         parent = export_mod.parent_bone_index(obj, bone_index)
+        near = export_mod.stray_bindings(obj, bone_index)[1]
         for v in obj.data.vertices:
             p = (v.co[0] / scale, v.co[1] / scale, v.co[2] / scale)
-            for bi, w in _skin(v, obj.vertex_groups, bone_index, parent):
+            for bi, w in _skin(v, obj.vertex_groups, bone_index, near.get(v.index, parent)):
                 if w < floor:
                     continue
                 m = inv[bi]
@@ -2104,6 +2108,11 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_models": set()}
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
         d, arm_obj, mesh_objs, bone_index, scale, owners, face)
+    odd_groups = [(dict(stray)[o.name], o) for o in mesh_objs if o.name in dict(stray)]
+    face["stray_text"] = [export_mod.stray_groups_text(o.name, odd, o, bone_index)
+                          for odd, o in odd_groups]
+    face["bound_to_neighbours"] = sum(export_mod.num_bound_to_neighbours(o, bone_index)
+                                      for _odd, o in odd_groups)
     face["meshless"] = meshless_model(d, no_mesh or face.pop("all_meshes_left_out", False))
     if face["meshless"]:
         faces = list(d.faces)
@@ -2306,7 +2315,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "unskinned": unskinned, "dropped": dict(d.dropped),
             "cloths": cloths, "cloth_flexed": build_mod.flexed_cloth_vertices(
                 d, export_mod.vtx_mod.Vtx(path, vtx)),
-            "stray_groups": stray,
+            "stray_groups": stray, "stray_text": face["stray_text"],
+            "bound_to_neighbours": face["bound_to_neighbours"],
             "scene_hitboxes": hbox[0:2], "refit_hitboxes": hbox[2],
             "lods": st["lods"], "meshless": face["meshless"],
             "models_without_mesh": face.get("models_without_mesh") or [],

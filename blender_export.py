@@ -2605,8 +2605,8 @@ def _one_skin(v, groups, bone_index, stash, parent=None):
     record whichever path takes it, and the count is reported rather than left to be
     found in game.
 
-    `parent` is the bone the object is parented to in Object mode, which takes a vertex no
-    group binds.
+    `parent` is the bone that takes a vertex no group binds: the one the object is parented
+    to in Object mode, or one of `stray_bindings`.
     """
     pairs = sorted(((g.weight, -bone_index[groups[g.group].name])
                     for g in v.groups if groups[g.group].name in bone_index),
@@ -2710,6 +2710,96 @@ def stray_groups(obj, bone_index):
                   and groups[i].name not in claimed)
 
 
+def stray_bindings(obj, bone_index):
+    """(how many vertices one of `stray_groups` takes weight from, {vertex left with none:
+    the bone index it goes to instead}).
+
+    That is the bone the object is parented to, else the heaviest bone of the vertices next
+    to it, taken from the nearest bound ones inwards, else None. Vertices at one position
+    count as one, since the import splits the mesh along its UV seams.
+    """
+    names = set(stray_groups(obj, bone_index))
+    if not names:
+        return 0, {}
+    groups, me = obj.vertex_groups, obj.data
+    stray = {g.index for g in groups if g.name in names}
+    bones = {g.index: bone_index[g.name] for g in groups if g.name in bone_index}
+    at = [tuple(round(c, 4) for c in v.co) for v in me.vertices]
+    num_weighted, unbound, near = 0, [], {}
+    for v in me.vertices:
+        held = collections.Counter()
+        for g in v.groups:
+            if g.group in bones and g.weight > 0.0:
+                held[bones[g.group]] += g.weight
+        is_stray = any(g.group in stray and g.weight > 0.0 for g in v.groups)
+        num_weighted += is_stray
+        if held:
+            near.setdefault(at[v.index], collections.Counter()).update(held)
+        elif is_stray:
+            unbound.append(v.index)
+    parent = parent_bone_index(obj, bone_index)
+    if parent is not None or not unbound:
+        return num_weighted, dict.fromkeys(unbound, parent)
+
+    def heaviest(held):
+        return min(held, key=lambda b: (-round(held[b], 5), b))
+
+    next_to = {}
+    for e in me.edges:
+        a, b = (at[i] for i in e.vertices)
+        next_to.setdefault(a, set()).add(b)
+        next_to.setdefault(b, set()).add(a)
+    bound = {p: heaviest(held) for p, held in near.items()}
+    left = {at[i] for i in unbound} - set(near)
+    while left:
+        ring = {}
+        for p in left:
+            held = collections.Counter()
+            for q in next_to.get(p, ()):
+                held.update(near.get(q, {}))
+            if held:
+                ring[p] = heaviest(held)
+        if not ring:
+            break
+        bound.update(ring)
+        near.update((p, {b: 1.0}) for p, b in ring.items())
+        left -= set(ring)
+    return num_weighted, {i: bound.get(at[i]) for i in unbound}
+
+
+def num_bound_to_neighbours(obj, bone_index):
+    """How many vertices `stray_bindings` puts on the bone of the vertices next to them."""
+    if parent_bone_index(obj, bone_index) is not None:
+        return 0
+    return sum(1 for k in stray_bindings(obj, bone_index)[1].values() if k is not None)
+
+
+def stray_groups_text(name, odd, obj, bone_index):
+    """What a report says of the `stray_groups` `odd` of one written object."""
+    num_weighted, bound = stray_bindings(obj, bone_index)
+    called = {k: n for n, k in bone_index.items()}
+    parent = parent_bone_index(obj, bone_index)
+    near = collections.Counter(k for k in bound.values() if k is not None).most_common()
+    num_on_bone0 = sum(1 for k in bound.values() if k is None)
+    goes = []
+    if parent is not None and bound:
+        goes.append("all go to %r, the bone the object is parented to" % called[parent])
+    elif near:
+        goes.append("%d go to the bone of the vertices next to them, %s%s"
+                    % (len(bound) - num_on_bone0,
+                       ", ".join("%r (%d)" % (called[k], n) for k, n in near[:4]),
+                       "" if len(near) <= 4 else " and %d more bones" % (len(near) - 4)))
+    if num_on_bone0:
+        goes.append("%d, next to no vertex on a bone, go to bone 0, %r"
+                    % (num_on_bone0, called.get(0)))
+    return ("%s: %s name%s no bone, so %d vert%s the weight held there%s. A bone name spelt "
+            "wrong lands here"
+            % (name, ", ".join(repr(g) for g in odd), "s" if len(odd) == 1 else "",
+               num_weighted, "ex loses" if num_weighted == 1 else "ices lose",
+               ". Of the %d with no other weight, %s" % (len(bound), "; ".join(goes))
+               if bound else ""))
+
+
 def read_mesh(obj, model, bone_index, fields):
     """One `mdl.Vertex` per file vertex, in file order, inverting what the importer did,
     plus the normals taken from Blender, the ones in the band where the two cannot be told
@@ -2749,6 +2839,7 @@ def read_mesh(obj, model, bone_index, fields):
         skin = list(zip(sw, sb, [int(x[0]) for x in sn])) if sb and sw and sn else None
     out = []
     parent = parent_bone_index(obj, bone_index)
+    near = stray_bindings(obj, bone_index)[1] if "weights" in fields else {}
     for i, v in enumerate(me.vertices):
         x = mdl_mod.Vertex()
         x.pos = tuple(v.co)
@@ -2757,8 +2848,8 @@ def read_mesh(obj, model, bone_index, fields):
         x.normal = normals[i]
         x.uv = (uvs[i][0], 1.0 - uvs[i][1]) if uvs[i] else None
         x.weights, x.bones, x.numbones, lost = _one_skin(
-            v, obj.vertex_groups, bone_index, skin[i] if skin else None, parent)
-        unskinned += lost
+            v, obj.vertex_groups, bone_index, skin[i] if skin else None, near.get(i, parent))
+        unskinned += lost or (parent is None and near.get(i) is not None)
         out.append(x)
     return out, edited, blind, unskinned
 
@@ -3992,9 +4083,11 @@ def _num_reweighted(obj, mo, donor, m, arm_obj):
     if mo.filetype in mdl_mod.QUANT_MAX:
         return off_bone0(obj, mo, bone_index)
     parent, n = parent_bone_index(obj, bone_index), 0
+    near = stray_bindings(obj, bone_index)[1]
     for v, x in zip(obj.data.vertices, donor):
         weights, bones, _count, is_unbound = _one_skin(
-            v, obj.vertex_groups, bone_index, (x.weights, x.bones, x.numbones), parent)
+            v, obj.vertex_groups, bone_index, (x.weights, x.bones, x.numbones),
+            near.get(v.index, parent))
         n += is_unbound or _skinning(weights, bones) != _skinning(x.weights, x.bones)
     return n
 
@@ -11362,7 +11455,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "cloth_promoted": [], "cloth_rigid": [], "left_out_on_rebuild": [],
             "flexes": 0, "flex_records": 0, "flex_skipped": 0, "flex_refused": [],
             "flex_carried": [], "flex_gone": [], "flex_unkeyed": [],
-            "stray_groups": [], "dequantised": [], "rebased": [], "unstamped": [],
+            "stray_groups": [], "stray_text": [], "bound_to_neighbours": 0,
+            "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
             "left_out_meshes": [], "edits_left_out": []}
     revised, meshes_to_redeal = {}, set()
@@ -11479,6 +11573,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if family is None:
         family = int(arm_obj.get("vtmb_skin_family") or 0)
     shown = {} if anim_only else _shown_skin_refs(d, m, source)
+    # The models whose weights are the scene's: a rebuild writes them whatever is ticked.
+    reskinned = set(cells) if "weights" in mesh_fields else set()
     for (bi, mi), obj in sorted(rebuild.items()):
         mo = m.bodyparts[bi].models[mi]
         was = mo.numvertices
@@ -11517,6 +11613,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         now = sum(struct.unpack_from("<i", x.raw, 0x08)[0]
                   for x in d.bodyparts[bi].kids[mi].kids)
         mesh["rebuilt"].append((obj.name, was, now))
+        reskinned.add((bi, mi))
         mesh["unskinned"] += unskinned if skin_counted(mo) else 0
         mesh["renumbered"] += 0 if kept else 1
         # Same meaning as the in-place path's, so they share the report line.
@@ -11596,6 +11693,15 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for name in eyes["materials"]:
             if name not in scene["added_materials"]:
                 scene["added_materials"].append(name)
+    odd_groups, mesh["stray_groups"] = dict(mesh["stray_groups"]), []
+    for bi, mi in sorted(reskinned):
+        obj = scene_objs[bi, mi]
+        if obj.name in odd_groups:
+            odd = odd_groups[obj.name]
+            mesh["stray_groups"].append((obj.name, odd))
+            mesh["stray_text"].append(stray_groups_text(obj.name, odd, obj, bone_index))
+            if skin_counted(m.bodyparts[bi].models[mi]):
+                mesh["bound_to_neighbours"] += num_bound_to_neighbours(obj, bone_index)
     models = {x["name"] + ".smd": x["object"] for x in appended}
     for (bi, mi), obj in mesh_objects(m, source).items():
         models.setdefault(m.bodyparts[bi].models[mi].name, obj)
@@ -11613,6 +11719,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         odd = stray_groups(x["object"], bone_index)
         if odd:
             mesh["stray_groups"].append((x["name"], odd))
+            mesh["stray_text"].append(stray_groups_text(x["name"], odd, x["object"], bone_index))
+            mesh["bound_to_neighbours"] += num_bound_to_neighbours(x["object"], bone_index)
 
     # Before the flexes, since add_flex stops first on a mesh past 32767 vertices.
     emptied = models_past_vertex_limit(d) | stale_emptied | faceless_emptied
