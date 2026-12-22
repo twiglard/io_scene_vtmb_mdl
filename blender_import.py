@@ -1246,20 +1246,39 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
 PIN_GROUP = "vtmb_pinned"
 
 
-def _stamp_sigma(obj, c, verts, fallback):
-    """Each group-0 spring's own sigma on the mesh edge that carries it, `fallback` on the
-    rest. Answers how many springs no edge reaches."""
+def _stamp_sigma(obj, c, verts, fallback, stamps):
+    """Each group-0 spring's own sigma on the mesh edges that carry it, one per side of a
+    two-sided sheet, and `fallback` on the rest. Answers how many springs `edge_keys` finds
+    no edge for. `stamps` is `cloth_particle_stamps`'."""
     me = obj.data
     at = {cloth_mod.pair(*tuple(e.vertices)): e.index for e in me.edges}
     keys, missed = cloth_mod.edge_keys(c.pv, c.springs, c.ns0,
                                        [v.pos for v in verts], set(at))
-    buf = [float(fallback)] * len(me.edges)
+    sigmas = {cloth_mod.pair(s[0] + 1, s[1] + 1): (s[2] - s[3]) / 2.0
+              for s in c.springs[:c.ns0]}
+    buf = [float(sigmas.get(cloth_mod.pair(*[stamps[v] for v in e.vertices]), fallback))
+           for e in me.edges]
     for q, k in keys.items():
         w0, w1 = c.springs[q][2], c.springs[q][3]
         buf[at[k]] = (w0 - w1) / 2.0
     att = me.attributes.new("vtmb_cloth_sigma", "FLOAT", "EDGE")
     att.data.foreach_set("value", buf)
     return len(missed)
+
+
+def cloth_particle_stamps(model, nvert):
+    """Per vertex of the model, 1 + the particle of the cloth `_stamp_cloth` reads that moves
+    it, or 0. The vertex a pin that moves nothing stands on has that pin's number too."""
+    out = [0] * nvert
+    for c in [c for c in model.cloths if c.row == 0][:1]:
+        for p, v in enumerate(c.pv):
+            if v < nvert:
+                out[v] = p + 1
+        for e in model.meshes:
+            for v, (col, p, _flip) in (e.clothbind[0] if e.clothbind else {}).items():
+                if col == c.col:
+                    out[e.vertexoffset + v] = p + 1
+    return out
 
 
 def _stamp_cloth(obj, model, verts):
@@ -1298,7 +1317,7 @@ def _stamp_cloth(obj, model, verts):
         # Every mesh edge gets a value, so the attribute alone describes the object and a
         # spring an edit adds has a number to take. The object key of the same name stays
         # what the panel writes, and setting it there is what flattens the object.
-        miss = _stamp_sigma(obj, c, verts, r.sigma)
+        miss = _stamp_sigma(obj, c, verts, r.sigma, cloth_particle_stamps(model, len(verts)))
         if miss:
             out.append("%s: %d of %d group-0 springs run between two vertices the mesh has "
                        "no edge between, so their sigma stays out of the scene and a "
@@ -1342,6 +1361,8 @@ def _stamp_cloth(obj, model, verts):
         att = obj.data.attributes.new("vtmb_cloth_flip", "BOOLEAN", "POINT")
         att.data.foreach_set("value", [bool(flipped.get(i))
                                        for i in range(len(obj.data.vertices))])
+        att = obj.data.attributes.new("vtmb_cloth_particle", "INT", "POINT")
+        att.data.foreach_set("value", cloth_particle_stamps(model, nvert))
     return out
 
 

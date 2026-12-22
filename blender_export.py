@@ -2064,6 +2064,10 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
     obj["vtmb_filetype"] = mo.filetype
     if not first:
         return None
+    if mo.cloths:
+        from . import blender_import
+        _set_points(me, "vtmb_cloth_particle", "value", 1, own,
+                    [[x] for x in blender_import.cloth_particle_stamps(mo, len(verts))])
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
     # A placement an earlier export wrote stands between the file's normals and the mesh's.
     if "normals" in wrote and ("positions" in wrote or PLACEMENT_KEY not in obj):
@@ -5891,7 +5895,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     `origins` is the Blender vertex of each written vertex and `tris` the drawn triangles,
     mesh-local, both one list per written mesh. Vertices at one position share a particle,
     as on every shipped object, so the model's own vertices keep their order. A part of the
-    mesh connected to no pinned vertex takes owner 0xff and is drawn rigidly.
+    mesh connected to no pinned vertex takes owner 0xff and is drawn rigidly. On an imported
+    cloth the particles are the file's, as `stamped_particles` has them.
 
     {particles, pinned, rigid, meshes, flips}, `rigid` counting that part's vertices, `meshes`
     the bound ones and `flips` the bit per Blender vertex of a two-sided sheet, whose sides
@@ -5905,13 +5910,31 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     preset, sigma, slack, cscale, group = params
     vertex = [vi for run in origins for vi in run]
     co = [tuple(c / scale for c in v.co) for v in obj.data.vertices]
+    stamps = scratch_mod.stamped_particles(obj)
+
+    def key_of(vi):
+        # Five decimals, as `pin_first` reads the pin group's positions.
+        place = tuple(round(c, 5) for c in co[vi])
+        stamp = stamps and stamps[vi]
+        return place if stamp is None else stamp or ("rigid",) + place
+
     at = {}
-    # Five decimals, as `pin_first` reads the pin group's positions.
-    of = [at.setdefault(tuple(round(c, 5) for c in co[vi]), len(at)) for vi in vertex]
+    of = [at.setdefault(key_of(vi), len(at)) for vi in vertex]
+    vg = obj.vertex_groups.get(group)
+    members = set(v.index for v in obj.data.vertices
+                  if vg is not None and any(g.group == vg.index for g in v.groups))
+    pinned = set(at.get(key_of(vi)) for vi in members)
     corners, base = [], 0
     for run, mesh_tris in zip(origins, tris):
         corners += [tuple(base + j for j in t) for t in mesh_tris]
         base += len(run)
+    if stamps:
+        # On all 58 shipped models with a .dx80.vtx, a face is the cloth's when each corner is
+        # a particle that is free or shares a face with a free one.
+        rigid = set(p for k, p in at.items() if isinstance(k, tuple) and k[0] == "rigid")
+        corners = [t for t in corners if not any(of[j] in rigid for j in t)]
+        moved = set(of[j] for t in corners if any(of[j] not in pinned for j in t) for j in t)
+        corners = [t for t in corners if all(of[j] in moved for j in t)]
     drawn = corners
     corners = _sides_split_alike(obj.data, corners, vertex, of)
     flips = scratch_mod.flip_flags(obj, vertex)
@@ -5927,6 +5950,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     # The shipped face list holds the copy of a two-sided face whose corners are flipped.
     for seen in windings.values():
         seen.sort(key=turned.get, reverse=True)
+        if turned[seen[0]] > turned[seen[-1]]:
+            del seen[1:]
     kept = _faces_wound_alike(windings)
     listed, sides = set(kept.values()), {True: set(), False: set()}
     for t in corners:
@@ -5941,33 +5966,35 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     elif whole:
         flips = [flips] * len(vertex)
 
-    vg = obj.vertex_groups.get(group)
-    members = set(v.index for v in obj.data.vertices
-                  if vg is not None and any(g.group == vg.index for g in v.groups))
-    pinned = set(at.get(tuple(round(c, 5) for c in co[vi])) for vi in members)
     faces = list(kept.values())
     used = set(p for f in faces for p in f)
     reached = cloth_mod.bfs(cloth_mod.adjacency(cloth_mod.tri_edges(faces), len(at)),
                             sorted(pinned & used))
+    stamp_of = {p: k for k, p in at.items() if isinstance(k, int)}
+    if reached:
+        # 1496 of the shipped pins stand beside no free particle, so no face has them.
+        reached.update((p, 0) for p in stamp_of if p in pinned)
     # By distance from the pins, as every shipped particle array is ordered.
-    parts = sorted(reached or used, key=lambda p: (reached.get(p, 0), p))
+    parts = sorted(reached or used, key=lambda p: (reached.get(p, 0), p not in stamp_of,
+                                                   stamp_of.get(p, p)))
     index = {p: i for i, p in enumerate(parts)}
-    keys = list(at)
-    got = scratch_mod.pin_first(obj, [(keys[p],) for p in parts],
+    # A pin anchors on a member of the group, which is where `cloth_pin_set` looks for it.
+    anchor = {}
+    for j, p in enumerate(of):
+        if p not in anchor or vertex[j] in members and vertex[anchor[p]] not in members:
+            anchor[p] = j
+    got = scratch_mod.pin_first(obj, [(co[vertex[anchor[p]]],) for p in parts],
                                 [tuple(index[p] for p in f) for f in faces if f[0] in index],
                                 group, scale)
     if got is None:
         return None
     _verts, faces, npin, order = got
     index = {parts[o]: i for i, o in enumerate(order)}
-    pv = [None] * len(index)
-    for j, p in enumerate(of):
-        q = index.get(p)
-        # A pin anchors on a member of the group, which is where `cloth_pin_set` looks for it.
-        if q is not None and (pv[q] is None or (vertex[j] in members
-                                                and vertex[pv[q]] not in members)):
-            pv[q] = j
+    pv = [anchor[parts[o]] for o in order]
     per_edge = None if sigma is not None else scratch_mod.sigma_edges(obj, vertex, corners)
+    if stamps and per_edge:
+        # 1 on every shipped bend spring, which no mesh edge has the sigma of.
+        sigma = 1.0
     c = cloth_mod.generate([co[vertex[j]] for j in pv], faces, npin, pv=pv, preset=preset,
                            sigma=sigma, slack=slack, scale=cscale,
                            sigma0=per_edge and {

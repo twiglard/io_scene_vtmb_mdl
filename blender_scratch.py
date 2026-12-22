@@ -17,6 +17,7 @@ units of bone translation and `6.386e-04` units of vertex displacement at r=8 wo
 it converges rather than accumulating.
 """
 
+import collections
 import math
 import os
 import re
@@ -674,6 +675,24 @@ def flip_flags(obj, origins):
     return [bool(per_vertex[vi]) for vi in origins]
 
 
+def stamped_particles(obj):
+    """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
+    and None for one an edit added. None for a mesh no import with cloth made."""
+    stamps = _point_ints(obj.data, "vtmb_cloth_particle")
+    tags, home = _point_ints(obj.data, "vtmb_orig"), obj.get("vtmb_orig_co")
+    if stamps is None or tags is None or home is None:
+        return stamps
+    claims = collections.Counter(tags)
+
+    def is_original(v, o):
+        return o >= 0 and (claims[o] == 1 or (o + 1) * 3 <= len(home) and max(
+            abs(a - b) for a, b in zip(v.co, home[o * 3:o * 3 + 3])) <= HOME_TOL)
+
+    # An added vertex has the mean of its neighbours' numbers, which names another particle.
+    return [s if not s or is_original(v, o) else None
+            for v, o, s in zip(obj.data.vertices, tags, stamps)]
+
+
 def sigma_edges(obj, origins, faces):
     """{ascending output particle pair: the sigma its Blender edge holds}, or None.
 
@@ -852,19 +871,29 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                 slot_of[name] = build_mod.add_material(d, name)
             meshes.append((slot_of[name], verts, faces))
         cloth = cloth_params(obj)
-        if cloth is not None and len(meshes) != 1:
-            export_mod.ask("cloth_with_several_materials", obj.name,
-                           "%s is marked as cloth and uses %d materials -- a cloth object "
-                           "spans one model's whole particle array, so the mesh has to be "
-                           "one material" % (obj.name, len(meshes)),
-                           [_ordinary_mesh_choice(obj)])
+        is_stamped = obj.data.attributes.get("vtmb_cloth_particle") is not None
+        # Only an import stamps the flips, bar the export that generated the cloth.
+        if (cloth is not None and len(meshes) != 1 and not is_stamped
+                and obj.data.attributes.get("vtmb_cloth_flip") is not None
+                and not obj.get("vtmb_cloth_generated")
+                and export_mod.ask(
+                    "cloth_with_several_materials", obj.name,
+                    "%s uses %d materials and was imported with cloth by an older version of "
+                    "the addon, which did not record which vertices the cloth moves. Importing "
+                    "the model again records them" % (obj.name, len(meshes)),
+                    [_ordinary_mesh_choice(obj),
+                     ("connected", "Write every part joined to a pin as cloth",
+                      "every face of %s that other faces join to a pinned vertex is written as "
+                      "cloth, which on a character can be the whole body, and the rest as the "
+                      "scene has it" % obj.name)]) == "ordinary"):
             cloth = None
-        if cloth is not None:
+        has_shared_particles = cloth is not None and (len(meshes) != 1 or is_stamped)
+        if cloth is not None and not has_shared_particles:
             pinned = pin_first(obj, meshes[0][1], meshes[0][2], cloth[4], scale)
             if pinned is None:
                 cloth = None
         # Only a bump map shows the split, and no shipped cloth mesh carries one.
-        if cloth is None:
+        if cloth is None or has_shared_particles:
             copies = 0
             for k, (mi, verts, faces) in enumerate(meshes):
                 verts, faces, src = build_mod.split_handedness(verts, faces)
@@ -873,7 +902,7 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                 copies += len(src)
             if copies:
                 seams.append((obj.name, copies))
-        if cloth is not None:
+        if cloth is not None and not has_shared_particles:
             slot = meshes[0][0]
             cverts, cfaces, npin, order = pinned
             corig = [origins[0][o] for o in order]
@@ -896,12 +925,17 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                     face["emptied_bodyparts"].add(bi)
                 continue
             if face is not None:
-                nk, nr = add_mesh_flexes(d, obj, bi, origins if cloth is None else [corig],
-                                         scale)
+                nk, nr = add_mesh_flexes(d, obj, bi, origins if cloth is None
+                                         or has_shared_particles else [corig], scale)
                 face["flexes"] += nk
                 face["flex_records"] += nr
                 face["eye_meshes"] += eye_slots(obj, bi, [s for s, _v, _f in runs])
-            if cloth is not None:
+            if has_shared_particles:
+                got = export_mod.author_cloth(d, bi, 0, obj, origins,
+                                              [faces for _m, _v, faces in meshes], scale)
+                if got is not None:
+                    cloths.append((obj.name, got["pinned"], got["particles"], got["rigid"]))
+            elif cloth is not None:
                 places = set(tuple(round(c, 5) for c in v[0]) for v in cverts)
                 # A pin beside no free particle is unbound on all 1496 shipped ones.
                 moved = set(p for f in cfaces if max(f) >= npin for p in f)
