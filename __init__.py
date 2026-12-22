@@ -1279,6 +1279,13 @@ class VTMB_OT_mismatched_vtx(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _report_flexed_cloth(op, r):
+    for model, stuck, moved in r.get("cloth_flexed") or ():
+        op.report({"WARNING"}, "model %s: %d of the %d vertices its shape keys move are drawn "
+                               "in cloth triangles, so the game doesn't morph them"
+                  % (model, stuck, moved))
+
+
 class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
     bl_idname = "export_scene.vtmb_mdl"
     bl_label = "Export VTMB Model " + VERSION
@@ -2477,6 +2484,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, why in r.get("cloth_not_added") or []:
             self.report({"WARNING"}, "%s: the Cloth box is on and no cloth is written, since "
                                      "%s" % (name, why))
+        _report_flexed_cloth(self, r)
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
             moved = [w for w in ("sigma" if e["sigma"] else None,
@@ -3552,6 +3560,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"INFO"}, "%s: cloth over %d particles, %d of them pinned%s"
                         % (name, npart, npin, "" if not nrigid else
                            "; %d vertices connected to no pinned one stay rigid" % nrigid))
+        _report_flexed_cloth(self, r)
         for name, copies in r.get("seams") or ():
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "
                                   "per tangent handedness, so both sides light their bump "

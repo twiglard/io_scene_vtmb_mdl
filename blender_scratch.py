@@ -1850,7 +1850,9 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
                                for bp in d.bodyparts for x in bp.kids),
             "kept": kept, "crowded": crowded,
             "unskinned": unskinned, "dropped": dict(d.dropped),
-            "cloths": cloths, "stray_groups": stray,
+            "cloths": cloths, "cloth_flexed": build_mod.flexed_cloth_vertices(
+                d, export_mod.vtx_mod.Vtx(path, vtx)),
+            "stray_groups": stray,
             "scene_hitboxes": hbox[0:2], "refit_hitboxes": hbox[2],
             "lods": st["lods"], "meshless": face["meshless"], "seams": face["seams"],
             "skin_families": face["skin_families"]}

@@ -7237,6 +7237,18 @@ def donor_vtx(source, flavour="dx80"):
     return _found_vtx.get((_source_key(source), flavour), beside)
 
 
+def flexed_cloth_vertices(d, dest, data):
+    """`build_mod.flexed_cloth_vertices` off the .vtx of `dest`, whose .mdl is `data`."""
+    path = vtx_path(dest)
+    if (not os.path.exists(path)
+            or not any(mr.extra.get("cloth") for bp in d.bodyparts for mr in bp.kids)):
+        return []
+    reader = vtx_mod.Vtx(path)
+    if reader.checksum & 0xffffffff != struct.unpack_from("<I", data, 8)[0]:
+        return []
+    return build_mod.flexed_cloth_vertices(d, reader)
+
+
 def find_donor_vtx(source, content):
     """Looks up each flavour with no .vtx beside `source` the way the import does, on every
     content root and in its packs. A packed one is copied to a temporary file."""
@@ -9646,6 +9658,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                       if (revised or removed or added_bones or cloth_removed or drops
                           or meshes_to_redeal) else []),
             "cloth": cloth, "cloth_edits": cloth_was, "cloth_removed": cloth_removed,
+            "cloth_flexed": flexed_cloth_vertices(d, dest, data),
             "cloth_added": [(x["name"], x["model"], x["particles"], x["pinned"], x["rigid"])
                             for x in cloth_added], "cloth_not_added": cloth_not_added,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
