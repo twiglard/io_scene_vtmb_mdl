@@ -2796,9 +2796,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "blocks still state" % ", ".join(root))
         gone = r["dropped"]
         sl = r["scene"].get("seqlist") or {}
-        listed = (len(sl.get("added") or ()) + len(sl.get("removed") or ())
-                  + int(sl.get("reordered") or 0))
-        moved = int(sl.get("appended") or 0) + len(gone["seqs"]) + listed
+        changes = ["%d %s" % (n, what) for n, what in (
+            (int(sl.get("appended") or 0) + len(sl.get("added") or ()), "added"),
+            (len(gone["seqs"]) + len(sl.get("removed") or ()), "removed"),
+            (int(sl.get("reordered") or 0), "in another position")) if n]
         events = {str(s.get("label") or ""): ([dict(e) for e in s.get("events") or ()],
                                               list(s.get("event_range") or ()))
                   for s in obj.get("vtmb_sequences") or ()}
@@ -2848,14 +2849,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "panels reach the earlier sequence of each"
                         % (len(sl["twice"]), "" if len(sl["twice"]) == 1 else "s",
                            ", ".join(sl["twice"][:4])))
-        if moved and not stamped:
+        if changes and not stamped:
             # The stash describes the armature's own model, which this export left alone,
-            # so what it moved is reachable only by importing what it wrote.
+            # so what it changed is reachable only by importing what it wrote.
             self.report({"WARNING"},
-                        "%d sequence%s moved and this armature's sequence list describes "
-                        "%s, which is what the export read. Import the written file to "
-                        "edit the sequences it holds"
-                        % (moved, "" if moved == 1 else "s", os.path.basename(src)))
+                        "the written file's sequences: %s. This armature's sequence list "
+                        "describes %s, which is what the export read. Import the written file "
+                        "to edit the sequences it holds"
+                        % (", ".join(changes), os.path.basename(src)))
         if gone["anim"]:
             self.report({"WARNING"}, "removed animation %s%s. Its action is still in the "
                                      "blend and will be offered as an append"

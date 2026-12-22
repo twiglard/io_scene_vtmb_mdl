@@ -8315,15 +8315,17 @@ def _seq_action_value(rec, acts, key, have, conv):
         if v is not None and conv(v) != have:
             got.setdefault(conv(v), []).append(act.name)
     if len(got) > 1:
+        field, text = {"vtmb_seq_flags": ("the sequence flags", "0x%04x")}.get(
+            key, ("the activity", "%r"))
         ids = {"%s=%s" % (key, v): v for v in list(got)[:3]}
         pick = ask("actions_set_sequence_field_apart", "%s/%s" % (rec.name, key),
                    "sequence %r is the first to cite %s, which set %s to %s; a sequence "
                    "holds one" % (rec.name, ", ".join(sorted(n for names in got.values()
                                                              for n in names)),
-                                  key, " and ".join(repr(v) for v in got)),
-                   [(i, "Write %r" % v,
-                     "Sequence %r is written with %s %r, as %s set it, and the rest as the "
-                     "scene has it" % (rec.name, key, v, ", ".join(got[v])))
+                                  field, " and ".join(text % v for v in got)),
+                   [(i, "Write %s" % (text % v),
+                     "Sequence %r is written with %s %s, as %s set it, and the rest as the "
+                     "scene has it" % (rec.name, field, text % v, ", ".join(got[v])))
                     for i, v in ids.items()])
         return ids[pick]
     return next(iter(got), have)
