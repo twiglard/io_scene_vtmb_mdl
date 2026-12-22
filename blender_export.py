@@ -8481,6 +8481,9 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             new.append((o, fb))
         else:
             claims.setdefault(k, []).append((o, fb))
+    prop = (len(solids) == 1 and low.get(solids[0].get("name", "").lower()) is None
+            and solids[0].get("name", "").lower() not in
+            {b.lower() for b in getattr(m, "gone", ())})
     for k, objs in sorted(claims.items()):
         if len(objs) > 1:
             names_k = [o.name for o, _ in objs]
@@ -8516,10 +8519,13 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
 
             got = ask("hulls_claim_one_solid", str(k),
                       "%s all carry vtmb_phy_solid %d, the solid of %r, and the file holds one "
-                      "solid for it. A Shift+D copy keeps the stamp: delete the copies, or "
-                      "clear vtmb_phy_solid on them to add each as a solid of its own. Nothing "
-                      "was written" % (", ".join(repr(n) for n in names_k), k,
-                                       solids[k].get("name", "")),
+                      "solid for it. A Shift+D copy keeps the stamp: delete the copies, or %s. "
+                      "Nothing was written"
+                      % (", ".join(repr(n) for n in names_k), k, solids[k].get("name", ""),
+                         "join them into one object (Ctrl+J), each loose part a piece of the "
+                         "prop's body" if prop else
+                         "parent each to a bone with no hull (Ctrl+P > Bone) and clear its "
+                         "vtmb_phy_solid to add it as that bone's solid"),
                       [(o.name, "Use %s" % o.name, pick_text(o.name, fb))
                        for o, fb in objs[:3]] + add_others)
             if got == "add_others":
