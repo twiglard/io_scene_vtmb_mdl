@@ -90,6 +90,9 @@ COUNT_ATTR = "vtmb_numbones"
 DIGEST_KEY = "vtmb_mdl_sha256"
 # The 4x4, row by row, an in-place export wrote the object's model into the file through.
 PLACEMENT_KEY = "vtmb_placement"
+# `_restore_applied_normals`' counts, on a mesh whose restore no export has reported yet. An
+# export that stops at a question has already restored the normals.
+RESTORED_KEY = "vtmb_restored_normals"
 ROOT_MOTION_MODES = ("keep", "extract", "none", "in_place")
 PER_ACTION = "per_action"
 MODE_ATTR = "vtmb_root_motion_mode"
@@ -128,9 +131,6 @@ picked_model_objects = set()
 _scene_mesh_by_object = {}
 # {object pointer: `slot_faces` of its mesh} from before `placed` moved the mesh.
 _slot_faces_by_object = {}
-# {object name: `_restore_applied_normals`' counts} for each mesh whose custom normals it set. An
-# answered question reruns the export, so they stay here until one reports them.
-restored_normals = {}
 
 
 def _scene_mesh(obj):
@@ -1558,7 +1558,7 @@ def _take_applied_transform(obj):
         att.data.foreach_get("vector", nor)
         counts = _restore_applied_normals(obj, move, nor)
         if counts is not None:
-            restored_normals[obj.name] = counts
+            me[RESTORED_KEY] = counts
         att.data.foreach_set("vector", _turned_normals(move, nor))
     for o in [obj] + _mesh_sharers(obj):
         if o.get("vtmb_orig_co") is None:

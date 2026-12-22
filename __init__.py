@@ -391,17 +391,11 @@ def _report_other_characters(op, acts, donor=False):
                      "Assign one to this armature or add it as an NLA strip to write it"))
 
 
-def _report_placed(op, moved, mesh=None):
-    """Say of each object `placed` baked what the file holds of its move. `mesh` is the donor
-    path's report, and None on the no-donor path, which writes every field of every object.
-
-    A rebuilt model is written at the scene's positions, and an unedited normal turned with
-    the object, whatever is ticked."""
-    rebuilt = {row[0] for row in mesh["rebuilt"]} if mesh else set()
-    in_place = set(mesh["in_place"]) if mesh else set()
-    whole = {row["object"] for row in moved} if mesh is None else \
-        rebuilt | {row["name"] for row in mesh.get("appended") or ()}
-    for name, (num_restored, num_kept) in blender_export.restored_normals.items():
+def _report_restored_normals(op, objs):
+    """Report the exported `objs` whose custom normals a mirror or a scale of the mesh bent."""
+    for obj in objs:
+        name = obj.name
+        num_restored, num_kept = obj.data.pop(blender_export.RESTORED_KEY, (0, 0))
         if num_restored:
             op.report({"INFO"}, "A mirror or a non-uniform scale of the mesh, made with "
                                 "Object > Apply or in Edit mode, bent the custom normals of %s, "
@@ -415,7 +409,18 @@ def _report_placed(op, moved, mesh=None):
                                    "that is wrong, undo the mirror or scale and leave it on the "
                                    "object, a negative scale for a mirror"
                       % (num_kept, name))
-    blender_export.restored_normals.clear()
+
+
+def _report_placed(op, moved, mesh=None):
+    """Say of each object `placed` baked what the file holds of its move. `mesh` is the donor
+    path's report, and None on the no-donor path, which writes every field of every object.
+
+    A rebuilt model is written at the scene's positions, and an unedited normal turned with
+    the object, whatever is ticked."""
+    rebuilt = {row[0] for row in mesh["rebuilt"]} if mesh else set()
+    in_place = set(mesh["in_place"]) if mesh else set()
+    whole = {row["object"] for row in moved} if mesh is None else \
+        rebuilt | {row["name"] for row in mesh.get("appended") or ()}
     for row in moved:
         name = row["object"]
         has_normals = name in whole or "normals" in mesh["fields"]
@@ -2121,6 +2126,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 _report_skipped(self, [a for a in blender_export.skipped_actions(obj, src)
                                        if a not in written], src)
         mesh = r["mesh"]
+        _report_restored_normals(self, objs)
         _report_placed(self, moved, mesh)
         if mesh.get("blanked"):
             self.report({"INFO"}, "%d model%s of %s written with no vertex, the object "
@@ -3677,6 +3683,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"))
         _report_unwritable(self, r.get("unwritable"))
+        _report_restored_normals(self, meshes)
         _report_placed(self, moved)
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:
