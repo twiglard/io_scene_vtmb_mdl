@@ -4872,6 +4872,23 @@ def _accessory_bone(obj, m, arm_obj, bmap, what, can_keep_file_record=False,
                             can_keep_file_record, can_leave_out)
 
 
+def follow_deleted_bones(m, arm_obj):
+    """Each empty on a bone this export in place removed, parented to the bone that took its
+    record (`_accessory_bone`), with its `matrix_basis`, which the record holds, kept. The
+    next export finds no trace of the removed bone in the file."""
+    dbs, bmap, gone = arm_obj.data.bones, bone_map(m, arm_obj), getattr(m, "gone", {})
+    for obj in arm_obj.children:
+        name = obj.parent_bone
+        if obj.type != "EMPTY" or obj.parent_type != "BONE" or name in dbs:
+            continue
+        while name in gone and name not in bmap:
+            name = gone[name]
+        if name in bmap:
+            obj.parent_bone = bmap[name]
+            obj.matrix_parent_inverse = mathutils.Matrix.Translation(
+                (0.0, -dbs[bmap[name]].length, 0.0))
+
+
 def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()):
     """[(name, type, bone, 12 floats)] out of the scene, in bone space (`bone_space`).
 
@@ -10405,6 +10422,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 arm_obj["vtmb_phy_solids"] = 1
         if hulls or built is not None:
             stamp_left_out_hulls(arm_obj)
+        follow_deleted_bones(m, arm_obj)
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
         stamp_appended(d, appended, arm_obj)
