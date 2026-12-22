@@ -610,6 +610,30 @@ def _restamp_spring_ends(obj, written, src, scene):
             blender_export.SpringChain(obj.pose.bones[name], nth)["vtmb_spring_end"] = end
 
 
+def _restamp_event_ranges(obj, written, src, ranges, before):
+    """Keep in `vtmb_sequences` which of its action's frames each written animation holds,
+    where Scene range chose them. `before` is {label: (events, range)} from before a new
+    stash was read off the file, whose events are placed in the range."""
+    if not blender_export.same_file(written, src):
+        return
+    for seq in obj.get("vtmb_sequences") or ():
+        label = str(seq.get("label") or "")
+        events, was = before.get(label) or ((), None)
+        chosen = ranges.get(label, was)
+        if chosen:
+            seq["event_range"] = chosen
+            seq["events"] = events
+        elif "event_range" in seq:
+            del seq["event_range"]
+
+
+def _report_events_outside(op, names):
+    if names:
+        op.report({"WARNING"}, "not written, outside the scene range: %s%s"
+                  % (", ".join(names[:3]),
+                     "" if len(names) <= 3 else " and %d more" % (len(names) - 3)))
+
+
 def _restamp_springbones(obj, written, src, scene):
     """Write each surviving chain's `vtmb_spring_index` again when the export moved how
     many spring bone chains the file has.
@@ -2747,8 +2771,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         listed = (len(sl.get("added") or ()) + len(sl.get("removed") or ())
                   + int(sl.get("reordered") or 0))
         moved = len(r["added"]) + len(gone["seqs"]) + listed
+        events = {str(s.get("label") or ""): ([dict(e) for e in s.get("events") or ()],
+                                              list(s.get("event_range") or ()))
+                  for s in obj.get("vtmb_sequences") or ()}
         stamped = _restamp_sequences(obj, self.filepath, src, r["added"],
                                      gone["seqs"], sl)
+        _restamp_event_ranges(obj, self.filepath, src, sl.get("event_ranges") or {}, events)
+        _report_events_outside(self, sl.get("events_outside"))
         if sl.get("removed"):
             renamed = sl.get("scene_label") or {}
             self.report({"INFO"}, "removed %d sequence%s: %s"
@@ -3706,6 +3735,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"WARNING"}, "dropped %s"
                         % ", ".join("%s x%d" % (k, v)
                                     for k, v in sorted(r["dropped"].items())))
+        _report_events_outside(self, r.get("events_outside"))
         if r.get("seqs_skipped"):
             self.report({"WARNING"}, "%d of the %d imported sequences cite an animation no "
                                      "action being written carries and were left out: %s"

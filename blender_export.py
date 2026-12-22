@@ -519,6 +519,31 @@ def event_frame(action, cycle):
     return first + int(round(cycle * max(1, last - first)))
 
 
+def events_over(action, events, first, last):
+    """`events`, whose cycles are of `action`, for an animation of its frames `first` to
+    `last`, and those the range leaves out."""
+    start, end = action_frames(action)
+    if events is None or (start, end) == (first, last):
+        return events, []
+    out, outside = [], []
+    for e in events:
+        at = start + float(e.get("cycle") or 0.0) * max(1, end - start)
+        if not first - 1e-3 <= at <= last + 1e-3:
+            outside.append(e)
+            continue
+        e = {k: e[k] for k in e.keys()}
+        e["cycle"] = min(1.0, max(0.0, (at - first) / float(max(1, last - first))))
+        out.append(e)
+    return out, outside
+
+
+def outside_event_names(rec, action, outside):
+    """One text per event `events_over` left out of the sequence `rec`."""
+    return ["event %d of %s at frame %d" % (int(e.get("event") or 0), rec.name,
+                                            event_frame(action, float(e.get("cycle") or 0.0)))
+            for e in outside]
+
+
 def played_slots(ad):
     """{action: the slot of it the armature plays}, the assigned action's before a strip's."""
     if ad is None or not hasattr(ad, "action_slot"):
@@ -7704,7 +7729,7 @@ def seq_tombstones(arm_obj):
     return out
 
 
-def apply_sequences(d, m, arm_obj, anim_names, actions=None):
+def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None):
     """Label, activity, group size and the blend grid out of `arm_obj["vtmb_sequences"]`.
 
     Matched by position: the stash is written in file order. A file carrying more than the
@@ -7735,12 +7760,16 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
     names no record the file still has, or one an earlier entry names, asks to keep the
     file's order.
 
+    `spans` is {animation index: (first, last)}, the action's frames each animation written
+    by this export holds. One an export in place wrote before has them in its sequence's
+    `event_range`, where they are not all of the action's.
+
     Returns (what moved, those cells, what the list edits did).
     """
     stash = list(arm_obj.get("vtmb_sequences") or ())
     moves = {"added": [], "removed": [], "reordered": 0, "orphans": [],
              "autolayers_lost": [], "dangling": [], "missing": [], "twice": [],
-             "scene_label": {}}
+             "scene_label": {}, "event_ranges": {}, "events_outside": []}
     index = {n: k for k, n in enumerate(anim_names)}
     seen, carried_twice = set(), set()
     for name in anim_names:
@@ -7936,7 +7965,16 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None):
                 if struct.unpack_from("<h", rec.raw, at)[0] != a:
                     n += 1
                 struct.pack_into("<h", rec.raw, at, a)
-        n += _apply_events(rec, s.get("events"))
+        events = s.get("events")
+        a = struct.unpack_from("<h", rec.raw, mdl_mod.SEQ_ANIM)[0]
+        act, span = (actions or {}).get(a), (spans or {}).get(a)
+        if events and act is not None and (span or s.get("event_range")):
+            if span:
+                moves["event_ranges"][rec.name] = (
+                    None if span == action_frames(act) else list(span))
+            events, outside = events_over(act, events, *(span or s["event_range"]))
+            moves["events_outside"] += outside_event_names(rec, act, outside)
+        n += _apply_events(rec, events)
         n += _apply_params(rec, s.get("params"), pp, rec.name)
         n += _apply_seq_tail(rec, s, labels, bones)
     # After the grid, not inside the loop: which animation a sequence names is what picks
@@ -10320,7 +10358,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if paths_mod.engine_paths(want) != paths_mod.engine_paths(d.cdtextures):
             cdtex = (list(d.cdtextures), build_mod.set_cdtextures(d, want))
 
-    edits, wrote, pending, unfitted, unkeepable = {}, [], [], [], []
+    edits, wrote, pending, unfitted, unkeepable, spans = {}, [], [], [], [], {}
     with ActionSampler(context, arm_obj) as sampler:
         for index, action in sorted(actions.items()):
             if not sampler.assign(action):
@@ -10345,6 +10383,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             edits[index] = {"poses": poses, "movements": movements,
                             "fps": fps if fps else stored_rate(action),
                             "flags": action.get("vtmb_flags")}
+            spans[index] = (a, b)
             wrote.append((index, anim.name, action.name, len(frames),
                           len(anim.movements if movements is None else movements)))
 
@@ -10492,7 +10531,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     pending_renames = [(d.anims[i], anim_names[i], n) for i, n in sorted(renames.items())]
     scene["sequences"], scene["blends_out_of_range"], scene["seqlist"] = apply_sequences(
         d, m, arm_obj, anim_names,
-        sequence_actions(anim_names, source, arm_obj, actions))
+        sequence_actions(anim_names, source, arm_obj, actions), spans)
 
     added = []
     for action, poses, movements, nframes in pending:

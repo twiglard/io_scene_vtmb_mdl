@@ -1514,7 +1514,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
 
     Every action becomes an animation; the sequences come after, out of
     `scene_sequences`, and an action no imported sequence cites gets one of its own."""
-    moved, unfitted, unkeepable, written = 0, [], [], []
+    moved, unfitted, unkeepable, written, spans = 0, [], [], [], {}
     with export_mod.ActionSampler(context, arm_obj) as sampler:
         for act in _ordered(actions):
             mode = export_mod.root_motion_mode(act, root_motion, donor=False,
@@ -1539,11 +1539,13 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
                 unkeepable.append(act.name)
             fps = export_mod.stored_rate(act) or export_mod.scene_rate(context.scene)
             flags = int(act.get("vtmb_flags", 0))
-            written.append((act, build_mod.add_animation(d, act.name, poses, fps, flags,
-                                                         movements)))
+            a = build_mod.add_animation(d, act.name, poses, fps, flags, movements)
+            written.append((act, a))
+            first = context.scene.frame_start if use_range else export_mod.action_frames(act)[0]
+            spans[a] = (first, first + len(poses) - 1)
     d.unkeyed_pose, d.moving_object = sampler.unkeyed_pose, sampler.moving_object
     d.unwritable = sampler.unwritable
-    seqs = scene_sequences(d, arm_obj, written, bone_index or {})
+    seqs = scene_sequences(d, arm_obj, written, bone_index or {}, spans)
     cited = set()
     for rec in d.seqs:
         cited.update(build_mod._seq_anims(rec.raw))
@@ -1700,7 +1702,7 @@ def plan_sequences(arm_obj, written):
     return out, skipped
 
 
-def scene_sequences(d, arm_obj, written, bone_index):
+def scene_sequences(d, arm_obj, written, bone_index, spans=None):
     """`arm["vtmb_sequences"]` written as the file's own sequences, in the stash's order.
 
     `written` is [(action, animation index)]. The label, activity, blend grid, events,
@@ -1710,11 +1712,14 @@ def scene_sequences(d, arm_obj, written, bone_index):
     stashed. A record with none is one an import before 2026-10-15 stashed, and raises
     Refused: its 170 bytes with no scene field are not in the scene.
 
-    Returns {"imported", "written", "skipped"}.
+    `spans` is {animation index: (first, last)}, the frames of its action each holds.
+
+    Returns {"imported", "written", "skipped", "events_outside"}.
     """
     stash = list(arm_obj.get("vtmb_sequences") or ())
     plan, skipped = plan_sequences(arm_obj, written)
-    out = {"imported": len(stash), "written": len(plan), "skipped": skipped}
+    out = {"imported": len(stash), "written": len(plan), "skipped": skipped,
+           "events_outside": []}
     if not plan:
         return out
     for s, grid in plan:
@@ -1733,7 +1738,8 @@ def scene_sequences(d, arm_obj, written, bone_index):
         labels.setdefault(str(s.get("label") or ""), first + k)
     bones = stash_bones(arm_obj, bone_index)
     pp = [r.name or "" for r in d.poseparams]
-    for k, (s, _grid) in enumerate(plan):
+    actions = {a: act for act, a in written}
+    for k, (s, grid) in enumerate(plan):
         rec = d.seqs[first + k]
         tail = {key: s[key] for key in s.keys()}
         kbs = list(s.get("knockbacks") or ())
@@ -1758,10 +1764,14 @@ def scene_sequences(d, arm_obj, written, bone_index):
                                            *_KNOCKBACK_NAMES),
                               None, None, {"names": [None] * 16})
                 for kb in kbs]
-        export_mod._apply_events(rec, s.get("events"))
+        events, a = s.get("events"), grid[0][0]
+        if events and a in actions and spans:
+            events, outside = export_mod.events_over(actions[a], events, *spans[a])
+            out["events_outside"] += export_mod.outside_event_names(rec, actions[a], outside)
+        export_mod._apply_events(rec, events)
         export_mod._apply_params(rec, s.get("params"), pp, rec.name)
         export_mod._apply_seq_tail(rec, tail, labels, bones)
-    for k, acts in export_mod._first_citers(d, {a: act for act, a in written}).items():
+    for k, acts in export_mod._first_citers(d, actions).items():
         export_mod._apply_seq_action(d.seqs[k], acts)
     return out
 
@@ -2037,7 +2047,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "anims": len(d.anims), "seqs": len(d.seqs),
             # Skipped: labels no written action reaches.
             "seqs_imported": seqs["imported"], "seqs_from_stash": seqs["written"],
-            "seqs_skipped": seqs["skipped"],
+            "seqs_skipped": seqs["skipped"], "events_outside": seqs["events_outside"],
             "poseparams": len(d.poseparams),
             "includes": len(d.includes),
             "springs": len(d.springbones), "springs_written": d.springs_written,
