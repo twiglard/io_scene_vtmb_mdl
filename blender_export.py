@@ -2239,10 +2239,14 @@ def read_mesh(obj, model, bone_index, fields):
     if "uvs" in fields:
         uv_layer = uv_layer_of(obj)[0]
         if uv_layer is None:
-            ask("no_uv_layer", obj.name, "%s has no UV layer, and UVs is ticked" % obj.name,
-                [("keep", "Keep the file's UVs",
-                  "%s's UVs are written as the file has them, and its other ticked fields "
-                  "as the scene has them" % obj.name)])
+            from .blender_scratch import zero_uvs_choice
+            if ask("no_uv_layer", obj.name,
+                   "%s has no UV layer, and UVs is ticked" % obj.name,
+                   [("keep", "Keep the file's UVs",
+                     "%s's UVs are written as the file has them, and its other ticked fields "
+                     "as the scene has them" % obj.name), zero_uvs_choice(obj)]) == "zero":
+                uvs = [vs[0] if vs else None
+                       for vs in _per_vertex(me, n, lambda _loop: (0.0, 0.0))]
         else:
             uvs = _one_uv(me, n, uv_layer)
     if "normals" in fields:
