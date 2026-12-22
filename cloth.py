@@ -603,9 +603,10 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
     pinned prefix a prefix: particles [0, numfixed) are pinned and nothing else marks a pin,
     so dropping from inside that range leaves the survivors pinned-first. The free ones are
     written by distance from the pins, which the edit may have changed, and in the order of
-    `keep` where two are as far. With `added` they stay in the order of `keep`. A part of the
-    face list with no pin left is not written, its bound vertices are left out of the binding
-    and `counts["unpinned"]` says how many.
+    `keep` where two are as far. With `added` they stay in the order of `keep` while each
+    face's first corner is then as near a pin as its others. A part of the face list with no
+    pin left is not written, its bound vertices are left out of the binding and
+    `counts["unpinned"]` says how many.
     `pv_new` and `pos` are the new model-local vertex and the rest position of each, and
     `bound` is (mesh, new vertex, donor particle, flip, donor normal index) for every bound
     vertex the edit left, in mesh-then-vertex order.
@@ -660,7 +661,8 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
     ring = bfs(adjacency(tri_edges(faces), len(pos)), range(npin))
     loose = set(i for f in faces for i in f if i not in ring)
     order = [i for i in range(len(pos)) if i not in loose]
-    if not added:
+    if not added or any(ring[min(f)] > min(ring[i] for i in f) for f in faces
+                        if f[0] in ring):
         # By distance from the pins, as every shipped particle array is ordered.
         order.sort(key=lambda i: ring.get(i, len(pos)))
     at = dict((o, i) for i, o in enumerate(order))
