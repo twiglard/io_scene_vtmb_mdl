@@ -5443,7 +5443,8 @@ def needs_new_particles(obj, pv):
 def drop_generated_cloth(d, m, source, cloth_was, written):
     """Takes out each cloth object an export generated whose pin group has changed, and its
     entry out of `cloth_was`. ({(bodypart, model)} for `add_scene_cloth` to make again,
-    {(bodypart, model, mesh)} it bound). Only models in `written` have the triangles for it.
+    {(bodypart, model, mesh)} it bound). Only models in `written` have the triangles for it,
+    and one written with the file's mesh keeps its cloth.
 
     `cloth_repin` can pin only the file's own particles, and a part no pin reached before
     has none."""
@@ -5451,7 +5452,7 @@ def drop_generated_cloth(d, m, source, cloth_was, written):
     for e in list(cloth_was):
         obj = found.get(e["key"])
         if (obj is None or not obj.get("vtmb_cloth_generated") or e["scene"] is None
-                or e["key"] not in written):
+                or e["kept"] or e["key"] not in written):
             continue
         extra = d.bodyparts[e["key"][0]].kids[e["key"][1]].extra
         cl, vertex = extra["cloth"], e["scene"][0]
