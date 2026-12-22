@@ -2764,6 +2764,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "remove an eyeball. Re-import the model to remove one "
                                      "by deleting its empty and its eye's faces"
                         % (i, model, i))
+        for model, i in scene.get("eye_records_answered") or ():
+            self.report({"INFO"}, "eyeball %d of model %r is written as the file has it, as "
+                                  "answered" % (i, model))
         for model, i in scene.get("eyes_removed") or ():
             self.report({"INFO"}, "eyeball %d of model %r removed, its empty and its eye's "
                                   "faces both gone; any later eyeball of the model moves "

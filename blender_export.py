@@ -5276,7 +5276,8 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
     file, the eyeballs whose `vtmb_eyeball_radius` says something neither the sphere nor
     the file says, the eyeballs holding lid flexes without aim points or the other way
     round, the empties no record took as (name, model, index), the records no empty
-    claimed as (model, index), which keep the donor's bytes, the records appended as
+    claimed as (model, index), which keep the donor's bytes, with the ones the user answered
+    to keep in `eye_records_answered` instead, the records appended as
     (name, model, index, position, some mesh draws it), and the meshes whose eye fields
     were rewritten. `eyes_added_to_kept` holds the names of those on a model in `kept`.
 
@@ -5301,9 +5302,9 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
     Asks about every lid target component at or past its eyeball's radius.
     """
     out = {"changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
-           "eye_empties": [], "eye_records": [], "lid_past_radius": [],
-           "eyes_added": [], "eye_meshes": 0, "mouth_added": False, "eyes_removed": [],
-           "mouth_removed": False, "eye_gone": {}}
+           "eye_empties": [], "eye_records": [], "eye_records_answered": [],
+           "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "mouth_added": False,
+           "eyes_removed": [], "mouth_removed": False, "eye_gone": {}}
     stray = stray_eyeballs(m, arm_obj)
     if stray:
         ask("eyeball_empty_unparented", None,
@@ -5333,7 +5334,8 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
             keep = []
             for i, rec, obj in _eye_pairs(recs, named or eyes.get("") or []):
                 if obj is None and (not removal or (model.name, i) in eyes_kept_from_file):
-                    out["eye_records"].append((model.name, i))
+                    out["eye_records" if (model.name, i) not in eyes_kept_from_file else
+                        "eye_records_answered"].append((model.name, i))
                     keep.append((i, rec, None))
                     continue
                 if obj is None and i in have:
@@ -5346,7 +5348,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
                         [("keep", "Keep the file's eyeball record",
                           "Eyeball %d is written as the file has it, as if its empty were "
                           "still there" % i)])
-                    out["eye_records"].append((model.name, i))
+                    out["eye_records_answered"].append((model.name, i))
                     keep.append((i, rec, None))
                     continue
                 # 4 of the 602 shipped records are drawn by no mesh, so only one the donor
@@ -8479,6 +8481,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scene["eye_lid_targets"] = face["lid_targets"]
         scene["eye_empties"] = face["eye_empties"]
         scene["eye_records"] = face["eye_records"]
+        scene["eye_records_answered"] = face["eye_records_answered"]
         scene["eyes_removed"] = face["eyes_removed"]
         # After the mesh pass above rather than beside it: an eyeball is the one thing that
         # names a material the meshes do not, and the `.vmt` and `.tth` writers read this list.
@@ -8724,7 +8727,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mr.extra["eyes"] = []
         emptied_names.add(_model_name(mr))
     scene["eyes_added"] = [x for x in scene["eyes_added"] if x[1] not in emptied_names]
-    scene["eye_records"] = [x for x in scene["eye_records"] if x[0] not in emptied_names]
+    for key in ("eye_records", "eye_records_answered"):
+        scene[key] = [x for x in scene.get(key) or () if x[0] not in emptied_names]
     appended = [x for x in appended if (x["bodypart"], 0) not in emptied]
     if write_flexes:
         # After the geometry, because add_flex bounds every key against the mesh's
