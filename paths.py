@@ -169,6 +169,16 @@ def vmt_pairs(blob):
                              for i in range(0, len(body), 2)]
 
 
+def vmt_with_basetexture(blob, base):
+    """The text of a .vmt, its $basetexture set to `base` unless that is None."""
+    lines = blob.decode("latin1").splitlines()
+    for i, line in enumerate(lines):
+        toks = _vmt_tokens(line.encode("latin1"))
+        if base is not None and toks and toks[0].strip().lower() == "$basetexture":
+            lines[i] = '    "$basetexture" "%s"' % base
+    return "\n".join(lines) + "\n"
+
+
 def vmt_value(blob, *keys):
     """The value a .vmt assigns to the first of `keys` it carries, or None.
 

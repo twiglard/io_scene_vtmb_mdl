@@ -11030,7 +11030,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
              "stale": 0,
              "accessories": 0, "hitboxsets": 0,
              "rebased": 0, "requantised": [], "root_turned": [], "reparented": [],
-             "added_materials": [], "eye_record_materials": [], "skin_families": 0,
+             "renamed_materials": [], "added_materials": [], "eye_record_materials": [], "skin_families": 0,
              "slots_moved": 0, "slots_gone": [],
              "renamed_anims": [],
              "seqlist": {},
@@ -11088,6 +11088,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             named.update(skin_renames(d, arm_obj, set(named)))
         for ref, name in sorted(named.items()):
             if 0 <= ref < len(d.textures) and d.textures[ref].name != name:
+                scene["renamed_materials"].append((d.textures[ref].name, name))
                 d.textures[ref].name = name
                 scene["materials"] += 1
         sp = apply_springbones(d, m, arm_obj)
