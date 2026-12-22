@@ -3504,17 +3504,21 @@ def sync_armature_events(arm_obj):
 
 @bpy.app.handlers.persistent
 def sync_edited_events(_scene, depsgraph):
-    """Move the event markers of an action whose keys were edited."""
-    if not depsgraph.id_type_updated("ACTION"):
+    """Move the event markers of an action whose keys were edited, or that an object now
+    plays and that was edited while none did."""
+    if not (depsgraph.id_type_updated("ACTION") or depsgraph.id_type_updated("OBJECT")):
         return
     # A transform moves the markers itself as it ends where Sync Markers is on.
     if any(op.bl_idname.startswith("TRANSFORM_OT_")
            for win in bpy.context.window_manager.windows for op in win.modal_operators):
         return
+    acts = []
     for u in depsgraph.updates:
-        if not isinstance(u.id, bpy.types.Action):
-            continue
-        act = u.id.original
+        if isinstance(u.id, bpy.types.Action):
+            acts.append(u.id.original)
+        elif isinstance(u.id, bpy.types.Object) and u.id.type == "ARMATURE":
+            acts += blender_export.armature_actions(u.id.original)[:1]
+    for act in dict.fromkeys(acts):
         marks = _markers(act)
         if not marks or list(act.get(EVENT_FRAMES) or ()) == (
                 list(blender_export.action_frames(act)) + [mk.frame for mk in marks]):
