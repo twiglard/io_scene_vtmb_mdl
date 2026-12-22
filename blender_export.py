@@ -9159,7 +9159,9 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
     the hull objects. Raises
     `SceneRefused` on an import that did not give every solid its object, so no hull can be
     matched to its solid. {} where the user kept the donor's `.phy`, which is also the only
-    answer when the import made the hulls and every one is gone."""
+    answer when the import made the hulls and every one is gone. With no hull object and
+    every solid's bone deleted no `.phy` can be written, and that answer raises
+    `_HullsNotWritten`."""
     objs = hull_objects(arm_obj)
     try:
         _where, data = donor_phy(source, content)
@@ -9167,6 +9169,22 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
         data = None
     if data is None:
         return None
+    if not objs:
+        try:
+            # A lone solid named for no bone is a prop's; several are what an export in place
+            # that wrote no `.phy` left beside the model.
+            labels, low = phy_mod.solid_names(data), {b.name.lower() for b in m.bones}
+            phy_mod.drop_solids(data, list(getattr(m, "gone", ())) + [
+                n for n in labels if len(labels) > 1 and n.lower() not in low], moves)
+        except phy_mod.NoSolidLeft:
+            ask("no_hull_and_no_solid_left", None,
+                "the armature has no collision hull object, and every bone that a solid of the "
+                "file's .phy is named for was deleted, so no solid is left to write. Hull from "
+                "weights makes a hull on a bone that is left. Nothing was written",
+                [_no_phy_choice()])
+            raise _HullsNotWritten from None
+        except phy_mod.PhyError:
+            pass
     if not objs and arm_obj.get("vtmb_phy_solids"):
         ask("all_hull_objects_deleted", None,
             "every collision hull object the import made is gone, and a .phy of no solid "
@@ -10282,10 +10300,13 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     hulls_alone = False
     moves = phy_moves(d, m, donor_pose)
     if not anim_only:
-        hulls = scene_hulls(arm_obj, m, source, content, scale, d, moves)
-        # A donor with no `.phy`, or with none of its solids left: the hull objects are the
-        # whole of it (the user, 2026-10-29).
-        hulls_alone = hulls is None and bool(hull_objects(arm_obj))
+        try:
+            hulls = scene_hulls(arm_obj, m, source, content, scale, d, moves)
+            # A donor with no `.phy`, or with none of its solids left: the hull objects are
+            # the whole of it (the user, 2026-10-29).
+            hulls_alone = hulls is None and bool(hull_objects(arm_obj))
+        except _HullsNotWritten:
+            hulls_alone = True
         if hulls_alone:
             built = hulls_phy(arm_obj, d, scale, os.path.splitext(os.path.basename(dest))[0],
                               source, content)
