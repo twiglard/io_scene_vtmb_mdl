@@ -601,7 +601,9 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
 
     `keep` is the surviving donor particles in the file's own order, which is what keeps the
     pinned prefix a prefix: particles [0, numfixed) are pinned and nothing else marks a pin,
-    so dropping from inside that range leaves the survivors pinned-first with no reordering.
+    so dropping from inside that range leaves the survivors pinned-first. The free ones are
+    written by distance from the pins, which the edit may have changed, and in the order of
+    `keep` where two are as far. With `added` they stay in the order of `keep`.
     `pv_new` and `pos` are the new model-local vertex and the rest position of each, and
     `bound` is (mesh, new vertex, donor particle, flip, donor normal index) for every bound
     vertex the edit left, in mesh-then-vertex order.
@@ -642,6 +644,14 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
     faces = [tuple(pmap[p] for p in f[2:5]) for f in obj["faces"]
              if all(p in pmap for p in f[2:5])]
     kept = len(faces)
+    if not added:
+        # By distance from the pins, as every shipped particle array is ordered.
+        ring = bfs(adjacency(tri_edges(faces), len(keep)), range(npin))
+        order = sorted(range(len(keep)), key=lambda i: ring.get(i, len(keep)))
+        at = dict((o, i) for i, o in enumerate(order))
+        pmap = dict((p, at[i]) for p, i in pmap.items())
+        faces = [tuple(at[i] for i in f) for f in faces]
+        pv_new, pos = [pv_new[o] for o in order], [pos[o] for o in order]
     if added:
         want = set(frozenset(f) for f in added["faces"])
         faces = [f for f in faces if frozenset(f) in want]

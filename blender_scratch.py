@@ -865,10 +865,11 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                 flexed = bool(d.bodyparts[bi].kids[0].kids[0].kids)
                 reached = cloth_mod.bfs(cloth_mod.adjacency(cloth_mod.tri_edges(cfaces),
                                                             len(cverts)), range(npin))
-                # A seam's copies have to share a particle. A part connected to no pin, and
-                # a flexed triangle of pins alone, which would lose its morphs, have to stay
-                # unbound. `add_cloth` does none of these.
+                rings = [reached.get(p, 0) for p in range(len(cverts))]
+                # `add_cloth` can't share a particle between a seam's copies, leave a vertex
+                # unbound or order the particles by distance from the pins.
                 if (len(places) < len(cverts) or len(reached) < len(cverts)
+                        or rings != sorted(rings)
                         or flexed and any(max(f) < npin for f in cfaces)):
                     got = export_mod.author_cloth(d, bi, 0, obj, [corig], [cfaces], scale)
                     if got is not None:
