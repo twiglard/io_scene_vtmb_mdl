@@ -836,6 +836,7 @@ def _question(op, context, exc):
     if context.window is None or bpy.app.background:
         op.report({"ERROR"}, "refused: %s" % exc)
         return {"CANCELLED"}
+    print("The export asks: %s" % exc)
     values = _op_values(op)
     values["answers"] = json.dumps(dict(blender_export.answers))
     values["forget_answers"] = False
@@ -848,6 +849,10 @@ def _question(op, context, exc):
         got = bpy.ops.vtmb.export_question("INVOKE_DEFAULT", token=token, lines=str(exc))
     # FINISHED only when a script answered the box in advance (`skip_dialogs`).
     return {"FINISHED"} if "FINISHED" in got else {"CANCELLED"}
+
+
+# Text lines and choices together that keep a box within 1000 pixels of window height.
+_QUESTION_ROWS = 23
 
 
 class VTMB_OT_export_question(bpy.types.Operator):
@@ -874,13 +879,16 @@ class VTMB_OT_export_question(bpy.types.Operator):
 
     def draw(self, context):
         col = self.layout.column()
-        words, line = self.lines.split(), ""
-        for w in words:
-            if len(line) + len(w) > 90:
-                col.label(text=line)
-                line = ""
-            line = (line + " " + w).strip()
-        if line:
+        rows = [""]
+        for w in self.lines.split():
+            if len(rows[-1]) + len(w) > 90:
+                rows.append("")
+            rows[-1] = (rows[-1] + " " + w).strip()
+        fit = max(6, _QUESTION_ROWS - len(_question_items))
+        if len(rows) > fit:
+            rows[fit - 1:] = ["%d more lines are left out: the full text is in Window > Toggle "
+                              "System Console" % (len(rows) - fit + 1)]
+        for line in rows:
             col.label(text=line)
         col.separator()
         col.prop(self, "choice", expand=True)
