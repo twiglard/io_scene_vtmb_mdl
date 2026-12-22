@@ -44,6 +44,8 @@ STRIP_IS_TRILIST = 0x01
 STRIP_IS_TRISTRIP = 0x02
 
 SHORT_MAX = 0x7fff
+# numIndices is a short and a triangle takes three. Vertices and strips never outnumber indices.
+MAX_TRIANGLES_PER_STRIP_GROUP = SHORT_MAX // 3
 
 
 def _bone_map_table():

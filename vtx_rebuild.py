@@ -370,7 +370,7 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
                             local = dict((o, m) for m, o in enumerate(orig))
                             cells.append((g, orig, [tuple(local[x] for x in t)
                                                     for t in mine]))
-                    _fill(v, src_mesh, verts, cells, st, fixed_function)
+                    _fill(v, mesh, src_mesh, verts, cells, st, fixed_function)
                 if gone:
                     lod.meshes[:] = [e for k, e in enumerate(lod.meshes) if k not in gone]
     # A bodypart past the donor's is one `mdl_build.add_model` appended, given one LOD.
@@ -391,7 +391,7 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
                     orig = sorted(set(x for t in mine for x in t))
                     local = dict((o, n) for n, o in enumerate(orig))
                     cells.append((g, orig, [tuple(local[x] for x in t) for t in mine]))
-                _fill(v, src_mesh, verts, cells, st, fixed_function)
+                _fill(v, mesh, src_mesh, verts, cells, st, fixed_function)
             bp.models.append(W.Model([lod]))
         v.bodyparts.append(bp)
     return v.to_bytes(), st
@@ -410,27 +410,44 @@ def _binds_off_bone0(src_mesh, orig_ids, verts):
     return False
 
 
-def _fill(v, src_mesh, verts, cells, st, fixed_function=False):
-    """Each strip group of `cells` rebuilt from its (group, vertex ids, triangles).
+def _fill(v, mesh, src_mesh, verts, cells, st, fixed_function=False):
+    """Each strip group of `cells`, which `mesh` holds, rebuilt from its (group, vertex ids,
+    triangles).
 
     A 2-byte group's strips carry no bone state change, and every shipped one binds bone 0
     alone -- 6503 groups over the `.dx80.vtx` files, none binding another bone -- so a group
     whose vertices now bind another bone becomes 12-byte boned, as all 773 shipped
     multi-bone filetype-0 models store theirs. `st["boned"]` counts them.
+
+    A group past `W.MAX_TRIANGLES_PER_STRIP_GROUP` triangles becomes several of its flags,
+    inserted after it in `mesh`. StudioRender draws each alone (2003 `r_studio.cpp:455`).
     """
     for grp, orig, tris in cells:
         if (not grp.flags & W.SG_VERTS_ARE_BONED
                 and _binds_off_bone0(src_mesh, orig, verts)):
             grp.flags = (grp.flags & ~W.SG_VERTS_ARE_PLAIN) | W.SG_VERTS_ARE_BONED
             st["boned"] += 1
-        vb = (vertex_bones(src_mesh, orig, verts)
-              if grp.flags & W.SG_VERTS_ARE_BONED else None)
-        W.rebuild_group(grp, orig, tris, vb, max_bones=v.maxbones_strip,
-                        max_per_vert=v.maxbones_vert, fixed_function=fixed_function)
-        st["tris_out"] += len(grp.indices) // 3
-        st["verts_out"] += grp.numverts
-        st["strips"] += len(grp.strips)
-        st["groups"] += 1
+        parts = [(grp, orig, tris)]
+        if len(tris) > W.MAX_TRIANGLES_PER_STRIP_GROUP:
+            parts = []
+            for s in range(0, len(tris), W.MAX_TRIANGLES_PER_STRIP_GROUP):
+                run = tris[s:s + W.MAX_TRIANGLES_PER_STRIP_GROUP]
+                ids = sorted(set(x for t in run for x in t))
+                local = dict((o, n) for n, o in enumerate(ids))
+                g = W.Group(grp.flags, grp.unk07) if parts else grp
+                parts.append((g, [orig[x] for x in ids],
+                              [tuple(local[x] for x in t) for t in run]))
+            at = mesh.groups.index(grp) + 1
+            mesh.groups[at:at] = [g for g, _ids, _t in parts[1:]]
+        for g, ids, run in parts:
+            vb = (vertex_bones(src_mesh, ids, verts)
+                  if g.flags & W.SG_VERTS_ARE_BONED else None)
+            W.rebuild_group(g, ids, run, vb, max_bones=v.maxbones_strip,
+                            max_per_vert=v.maxbones_vert, fixed_function=fixed_function)
+            st["tris_out"] += len(g.indices) // 3
+            st["verts_out"] += g.numverts
+            st["strips"] += len(g.strips)
+            st["groups"] += 1
 
 
 # The header's (vertCacheSize, maxBonesPerStrip, maxBonesPerTri, maxBonesPerVert) per
@@ -544,7 +561,7 @@ def scratch(mdl, faces, checksum=None, flavour="dx80"):
                         orig = sorted(set(x for t in mine for x in t))
                         local = dict((o, n) for n, o in enumerate(orig))
                         cells.append((g, orig, [tuple(local[x] for x in t) for t in mine]))
-                    _fill(v, src_mesh, verts, cells, st, fixed)
+                    _fill(v, mesh, src_mesh, verts, cells, st, fixed)
     return v.to_bytes(), st
 
 
