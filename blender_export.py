@@ -8174,6 +8174,9 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     for b in m.bones:
         low.setdefault(b.name.lower(), b.name)
     claims, new, gone_bone = {}, [], set()
+    prop = (len(solids) == 1 and low.get(solids[0].get("name", "").lower()) is None
+            and solids[0].get("name", "").lower() not in
+            {b.lower() for b in getattr(m, "gone", ())})
     for o in hull_objects(arm_obj):
         fb = None
         if o.parent_type == "BONE":
@@ -8203,26 +8206,38 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                     "as the scene has it"
                     % (on_own[0], k, " and ".join(n for n in names_k if n != on_own[0])
                        + (" is" if len(objs) == 2 else " are each"))))
+
+            def pick_text(name, fb):
+                label = solids[k].get("name", "")
+                if prop or fb == own:
+                    said = "%s is written as solid %d" % (name, k)
+                elif fb is None or any(at == fb and low.get(
+                        solids[j].get("name", "").lower()) == fb
+                        for j in claims if j != k for _o, at in claims[j]):
+                    said = ("%s is on %s, so another question leaves it out too, and solid %d, "
+                            "%r, is dropped" % (name, "no bone" if fb is None else
+                                                "bone %r, which has a solid" % fb, k, label))
+                else:
+                    said = ("%s is added as the solid of its bone %r, and solid %d, %r, is "
+                            "dropped" % (name, fb, k, label))
+                left = [x for x in names_k if x != name]
+                return ("%s. %s left out of the .phy, and the rest is written as the scene has "
+                        "it" % (said, " and ".join(left) + (" is" if len(left) == 1 else " are")))
+
             got = ask("hulls_claim_one_solid", str(k),
                       "%s all carry vtmb_phy_solid %d, the solid of %r, and the file holds one "
                       "solid for it. A Shift+D copy keeps the stamp: delete the copies, or "
                       "clear vtmb_phy_solid on them to add each as a solid of its own. Nothing "
                       "was written" % (", ".join(repr(n) for n in names_k), k,
                                        solids[k].get("name", "")),
-                      [(n, "Use %s" % n,
-                        "%s is written as solid %d, %s left out of the .phy, and the rest as "
-                        "the scene has it" % (n, k, " and ".join(x for x in names_k if x != n)
-                                              + (" is" if len(names_k) == 2 else " are")))
-                       for n in names_k[:3]] + add_others)
+                      [(o.name, "Use %s" % o.name, pick_text(o.name, fb))
+                       for o, fb in objs[:3]] + add_others)
             if got == "add_others":
                 got = on_own[0]
                 new += [x for x in objs if x[0].name != got]
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
            "deleted": [], "limits": {}, "rebuilt": [], "edited": []}
-    prop = (len(solids) == 1 and low.get(solids[0].get("name", "").lower()) is None
-            and solids[0].get("name", "").lower() not in
-            {b.lower() for b in getattr(m, "gone", ())})
     if prop and new and 0 not in claims:
         names_k = [o.name for o, _ in new]
         got = names_k[0] if len(new) == 1 else ask(
