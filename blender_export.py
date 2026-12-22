@@ -1154,7 +1154,6 @@ def append_models(d, objs, bone_index, family, added, scale=1.0):
         try:
             runs, unskinned, _k, why, _e, origins = scratch_mod.split_mesh(
                 obj, bone_index, scale, carry=carry)
-            cloth = scratch_mod.cloth_params(obj) is not None
         except scratch_mod.Refused as e:
             skipped.append((obj.name, str(e)))
             continue
@@ -1174,8 +1173,6 @@ def append_models(d, objs, bone_index, family, added, scale=1.0):
         if keys is not None and len(keys.key_blocks) > 1:
             n = len(keys.key_blocks) - 1
             unwritten.append("%d shape key%s" % (n, "" if n == 1 else "s"))
-        if cloth:
-            unwritten.append("its cloth")
         rows.append({"object": obj, "name": obj.name, "bodypart": bi, "slots": slots,
                      "partition": why is None, "verts": sum(len(v) for _r, v, _t in meshes),
                      "tris": sum(len(t) for _r, _v, t in meshes),
@@ -2128,7 +2125,7 @@ def kept_models_missing_an_eye(d, m, arm_obj, source, fields, write_cloth, place
 
 
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
-                 donor_tris=None, place=None, empty=()):
+                 donor_tris=None, place=None, empty=(), remake_cloth=False):
     """One model's geometry replaced from the scene, its per-mesh triangles and its edits.
 
     Refuses a renumbering the file cannot absorb rather than dropping what it would break:
@@ -2160,6 +2157,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     `empty` names file meshes written with no vertex, for the caller to drop. None where the
     user kept the file's mesh. Where the user answered Rebuild, `edits["left_out"]` is
     (what the model was written without, the question's text, whether its flexes went).
+
+    `remake_cloth` lets a model that lost its numbering lose, unasked, the cloth an export
+    generated from this object, `edits["remake_cloth"]` telling the caller to make it again.
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -2172,6 +2172,11 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         obj, bone_index, 1.0, fields, carry, empty)
     mr = d.bodyparts[bi].kids[mi]
     drop_cloth = drop_flexes = False
+    # A cloth object `author_cloth` made from this mesh can be made from it again.
+    remake = bool(remake_cloth and not kept and mr.extra.get("cloth")
+                  and obj.get("vtmb_cloth_generated") and obj.get("vtmb_cloth"))
+    if remake:
+        mr.extra["cloth"] = None
     asked = None
     if not kept:
         carries = []
@@ -2239,6 +2244,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         carry=carry if kept else None, flips=flips, place=place)
     edits["flex_dropped"], edits["flex_emptied"] = flex
     edits["origins"], edits["carry"] = origins, carry
+    edits["remake_cloth"] = remake
     if lost:
         edits["left_out"] = (lost, asked, drop_flexes)
     if d.bodyparts[bi].kids[mi].extra.get("cloth"):
@@ -2651,7 +2657,8 @@ def _stale_stamps_text(stale, source):
             % (os.path.basename(source), said))
 
 
-def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False):
+def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
+                write_cloth=False):
     """{(bodypart, model): vertices} for every model of `m` the scene supplies, plus the
     models it does not, the fields the file cannot carry, the objects holding a vertex whose
     fifth bone group no record can hold, the vertices whose normal moved by more than the
@@ -2663,7 +2670,8 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False):
     `blank`, a list where the scene's import made an object for every model with a
     vertex, collects (bodypart, model, name) for each such model whose object is gone
     instead of naming it missing. `rebuild_all` sends every model the scene supplies down
-    the rebuild path, for a `.vtx` written from nothing."""
+    the rebuild path, for a `.vtx` written from nothing. `write_cloth` sends a quantised one
+    the scene marks as cloth there too."""
     found = mesh_objects(m, source)
     ignored = ignored_stale_models(m, source)
     bone_index = {b.name: b.index for b in m.bones}
@@ -2698,7 +2706,9 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False):
         odd = stray_groups(obj, bone_index)
         if odd:
             stray.append((obj.name, odd))
+        # StudioRender 0x2c01aba2 draws no cloth on a model of filetype 1 or 2.
         if (rebuild_all
+                or (write_cloth and mo.filetype in mdl_mod.QUANT_MAX and needs_cloth(mo, obj))
                 or _must_rebuild(obj, mo, ok, donor_faces.get((bi, mi)),
                                  (boxes or {}).get((bi, mi)), donor_meshes.get((bi, mi)))
                 or ("weights" in fields and off_bone0(obj, mo, bone_index))):
@@ -4416,8 +4426,202 @@ def cloth_pin_set(obj, pv, npart):
         anchors.setdefault(pv[q], q)
     members = set(v.index for v in obj.data.vertices
                   if any(g.group == vg.index for g in v.groups))
+    # A seam's other copies of a pinned anchor stand where it does and pin nothing more.
+    place = {v: tuple(round(c, 5) for c in obj.data.vertices[v].co) for v in members}
+    at = set(place[v] for v in members if v in anchors)
     return (set(anchors[v] for v in members if v in anchors),
-            sorted(members - set(anchors)))
+            sorted(v for v in members - set(anchors) if place[v] not in at))
+
+
+def _faces_wound_alike(windings):
+    """One winding per triangle, of the one or two `windings` holds for it, chosen so that
+    neighbouring triangles agree. A sheet drawn from both sides holds two."""
+    by_edge, out = {}, {}
+    for s in windings:
+        for v in s:
+            by_edge.setdefault(s - {v}, []).append(s)
+    for start in sorted(windings, key=lambda s: len(windings[s])):
+        if start in out:
+            continue
+        out[start] = windings[start][0]
+        stack = [start]
+        while stack:
+            f = out[stack.pop()]
+            for i in range(3):
+                a, b = f[i], f[(i + 1) % 3]
+                for s in by_edge[frozenset((a, b))]:
+                    if s in out:
+                        continue
+                    out[s] = next((w for w in windings[s]
+                                   if (b, a) in zip(w, w[1:] + w[:1])), windings[s][0])
+                    stack.append(s)
+    return out
+
+
+def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
+    """The cloth object the scene's Cloth box asks for, put on a written model that has none.
+
+    `origins` is the Blender vertex of each written vertex and `tris` the drawn triangles,
+    mesh-local, both one list per written mesh. Vertices at one position share a particle,
+    as on every shipped object, so the model's own vertices keep their order. A part of the
+    mesh connected to no pinned vertex takes owner 0xff and is drawn rigidly.
+
+    {particles, pinned, rigid, meshes, flips}, `rigid` counting that part's vertices, `meshes`
+    the bound ones and `flips` the bit per Blender vertex of a two-sided sheet, whose sides
+    take opposite ones whatever Flip normals says. None where the user answered to write an
+    ordinary mesh.
+    """
+    from . import blender_scratch as scratch_mod
+    params = scratch_mod.cloth_params(obj)
+    if params is None:
+        return None
+    preset, sigma, slack, cscale, group = params
+    vertex = [vi for run in origins for vi in run]
+    co = [tuple(c / scale for c in v.co) for v in obj.data.vertices]
+    at = {}
+    # Five decimals, as `pin_first` reads the pin group's positions.
+    of = [at.setdefault(tuple(round(c, 5) for c in co[vi]), len(at)) for vi in vertex]
+    corners, base = [], 0
+    for run, mesh_tris in zip(origins, tris):
+        corners += [tuple(base + j for j in t) for t in mesh_tris]
+        base += len(run)
+    flips = scratch_mod.flip_flags(obj, vertex)
+    whole = isinstance(flips, bool)
+    windings, turned = {}, {}
+    for t in corners:
+        f = vtxr_mod._canon(of[j] for j in t)
+        if len(set(f)) == 3:
+            turned[f] = max(turned.get(f, 0), 0 if whole else sum(flips[j] for j in t))
+            seen = windings.setdefault(frozenset(f), [])
+            if f not in seen:
+                seen.append(f)
+    # The shipped face list holds the copy of a two-sided face whose corners are flipped.
+    for seen in windings.values():
+        seen.sort(key=turned.get, reverse=True)
+    kept = _faces_wound_alike(windings)
+    two_sided = whole and any(len(seen) > 1 for seen in windings.values())
+    if two_sided:
+        listed = set(kept.values())
+        front = set(j for t in corners for j in t
+                    if vtxr_mod._canon(of[x] for x in t) in listed)
+        flips = [j in front for j in range(len(vertex))]
+    elif whole:
+        flips = [flips] * len(vertex)
+
+    vg = obj.vertex_groups.get(group)
+    members = set(v.index for v in obj.data.vertices
+                  if vg is not None and any(g.group == vg.index for g in v.groups))
+    pinned = set(at.get(tuple(round(c, 5) for c in co[vi])) for vi in members)
+    faces = list(kept.values())
+    used = set(p for f in faces for p in f)
+    reached = cloth_mod.bfs(cloth_mod.adjacency(cloth_mod.tri_edges(faces), len(at)),
+                            sorted(pinned & used))
+    # By distance from the pins, as every shipped particle array is ordered.
+    parts = sorted(reached or used, key=lambda p: (reached.get(p, 0), p))
+    index = {p: i for i, p in enumerate(parts)}
+    keys = list(at)
+    got = scratch_mod.pin_first(obj, [(keys[p],) for p in parts],
+                                [tuple(index[p] for p in f) for f in faces if f[0] in index],
+                                group, scale)
+    if got is None:
+        return None
+    _verts, faces, npin, order = got
+    index = {parts[o]: i for i, o in enumerate(order)}
+    pv = [None] * len(index)
+    for j, p in enumerate(of):
+        q = index.get(p)
+        # A pin anchors on a member of the group, which is where `cloth_pin_set` looks for it.
+        if q is not None and (pv[q] is None or (vertex[j] in members
+                                                and vertex[pv[q]] not in members)):
+            pv[q] = j
+    per_edge = None if sigma is not None else scratch_mod.sigma_edges(obj, vertex, corners)
+    c = cloth_mod.generate([co[vertex[j]] for j in pv], faces, npin, pv=pv, preset=preset,
+                           sigma=sigma, slack=slack, scale=cscale,
+                           sigma0=per_edge and {
+                               cloth_mod.pair(index[of[a]], index[of[b]]): s
+                               for (a, b), s in per_edge.items()
+                               if of[a] in index and of[b] in index})
+    # A pin beside no free particle stays unbound, as on the shipped objects, so a triangle
+    # of pins alone keeps its strip group and the morphs that group draws.
+    moved = set(p for f in faces if max(f) >= npin for p in f)
+    bind, base = {}, 0
+    for k, run in enumerate(origins):
+        here = [index.get(p) for p in of[base:base + len(run)]]
+        here = [q if q in moved else None for q in here]
+        if any(q is not None for q in here):
+            bind[k] = [None if q is None else (q, flips[base + j], q)
+                       for j, q in enumerate(here)]
+        base += len(run)
+    d.bodyparts[bi].kids[mi].extra["cloth"] = cloth_mod.region(
+        cloth_mod.pack(c), c.numparticles, bind)
+    return {"particles": c.numparticles, "pinned": npin, "meshes": sorted(bind),
+            "rigid": sum(1 for j in set(j for t in corners for j in t) if of[j] not in index),
+            "flips": dict(zip(vertex, flips)) if two_sided else None}
+
+
+def needs_cloth(mo, obj):
+    """Whether the Cloth box is ticked on the object of a file model that has no cloth."""
+    return not mo.cloths and bool(obj.get("vtmb_cloth"))
+
+
+def add_scene_cloth(d, m, source, numbering, revised, donor_faces, drops, appended, scale,
+                    remade, kept_models):
+    """`author_cloth` over every model the file gives no cloth, every one of `remade` and
+    every appended one, after `drop_meshes`. ([{object, name, model, redeal, ...}],
+    [(object name, why it got none)]), `redeal` naming the bound meshes by the donor's
+    numbering. A model in `kept_models` has the file's mesh, so it gets none either."""
+    jobs, left = [], []
+    for (bi, mi), obj in sorted(model_objects_with_stale(m, source).items()):
+        mo = m.bodyparts[bi].models[mi]
+        kept = [k for k in range(len(mo.meshes)) if k not in drops.get((bi, mi), ())]
+        if not (needs_cloth(mo, obj) or (bi, mi) in remade) or not kept:
+            continue
+        if (bi, mi) in kept_models:
+            left.append((obj.name, "the model is written as the file has it, which has none"))
+            continue
+        if (bi, mi) in numbering:
+            origins = [numbering[(bi, mi)][0][k] for k in kept]
+            tris = [revised[(bi, mi, k)] for k in kept]
+        elif len(obj.data.vertices) != mo.numvertices or mo.filetype in mdl_mod.QUANT_MAX:
+            left.append((obj.name, "the file's own mesh was written in place of the scene's"))
+            continue
+        else:
+            spans = [(mo.meshes[k].vertexoffset, mo.meshes[k].numvertices) for k in kept]
+            origins = [range(o, o + n) for o, n in spans]
+            drawn = list(donor_faces[(bi, mi)].elements()) if (bi, mi) in donor_faces else []
+            tris = [[tuple(c - o for c in t) for t in drawn if o <= t[0] < o + n]
+                    for o, n in spans]
+        if not any(tris):
+            left.append((obj.name, "no .dx80.vtx of this model says which triangles it draws"))
+            continue
+        jobs.append((bi, mi, obj, mo.name, origins, tris, kept, 1.0))
+    for x in appended:
+        bi, runs = x["bodypart"], range(len(x["origins"]))
+        jobs.append((bi, 0, x["object"], x["object"].name + ".smd", x["origins"],
+                     [revised[(bi, 0, k)] for k in runs], runs, scale))
+    out = []
+    for bi, mi, obj, model, origins, tris, kept, unit in jobs:
+        got = author_cloth(d, bi, mi, obj, origins, tris, unit)
+        if got is not None:
+            out.append(dict(got, object=obj, name=obj.name, model=model,
+                            redeal=set((bi, mi, kept[k]) for k in got["meshes"])))
+    return out, left
+
+
+def stamp_added_cloth(added):
+    """What an import stamps beside a cloth object: the addon version, which says how to read
+    the pin group, and `vtmb_cloth_flip` per vertex on a two-sided sheet. With them
+    `vtmb_cloth_generated`, for `rebuild_cell`."""
+    from . import blender_import
+    for x in added:
+        x["object"]["vtmb_addon_version"] = blender_import._addon_version()
+        x["object"]["vtmb_cloth_generated"] = 1
+        if x["flips"] is None:
+            continue
+        me = x["object"].data
+        att = me.attributes.new("vtmb_cloth_flip", "BOOLEAN", "POINT")
+        att.data.foreach_set("value", [x["flips"].get(vi, False)
+                                       for vi in range(len(me.vertices))])
 
 
 def cloth_pin_why(obj, cl, pinned, npart):
@@ -4468,6 +4672,17 @@ def cloth_scene(m, mo, me, cmap=None):
     return vertex, rest, rest_b, offsets
 
 
+def model_objects_with_stale(m, source):
+    """`mesh_objects`, plus the object of each model whose object is ignored for its stale
+    stamps. The Cloth box is a setting of the object, so it counts for these too."""
+    found = mesh_objects(m, source)
+    stale = {k: _one_model(objs) for k, objs in _model_claims(m, source).items()
+             if k not in found}
+    found.update((k, o) for k, o in stale.items()
+                 if o is not None and o.as_pointer() in _ignored_stale_objects)
+    return found
+
+
 def remove_cloth(d, m, source):
     """Takes the cloth object off every model whose scene object has the Cloth box unticked.
 
@@ -4484,11 +4699,7 @@ def remove_cloth(d, m, source):
 
     Answers one (object, model, objects, rows, meshes) per model whose cloth went.
     """
-    found = mesh_objects(m, source)
-    stale = {k: _one_model(objs) for k, objs in _model_claims(m, source).items()
-             if k not in found}
-    found.update((k, o) for k, o in stale.items()
-                 if o is not None and o.as_pointer() in _ignored_stale_objects)
+    found = model_objects_with_stale(m, source)
     out = []
     for bi, mi, _bp, mo in mesh_mod.models_of(m):
         rec = d.bodyparts[bi].kids[mi]
@@ -8231,7 +8442,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     cells, rebuild, mesh["missing"], mesh["unsupported"], mesh["normals"], \
         mesh["crowded"], mesh["blind_normals"], mesh["uv_spare"], donor_faces, \
         mesh["unskinned"], mesh["stray_groups"] = read_meshes(
-            m, source, mesh_fields, boxes, blank, rebuild_all=rewrite)
+            m, source, mesh_fields, boxes, blank, rebuild_all=rewrite,
+            write_cloth=write_cloth)
     if anim_only:
         cells, rebuild = {}, {}
     if (mesh_fields and not cells and not rebuild and not mesh["missing"] and not blank
@@ -8294,7 +8506,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["tangents"] += t
     mesh["models"] = len(cells)
     bone_index = {b.name: b.index for b in m.bones}
-    cloth_maps, numbering, flexes_left_out = {}, {}, set()
+    cloth_maps, numbering, flexes_left_out, remade_cloth = {}, {}, set(), set()
     for (bi, mi), obj in sorted(rebuild.items()):
         mo = m.bodyparts[bi].models[mi]
         was = mo.numvertices
@@ -8307,7 +8519,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         rebuilt = rebuild_cell(
             d, obj, bi, mi, bone_index, mesh_fields,
             list(tri.elements()) if tri else None, place=placed.get(obj.name),
-            empty=eye_drops.get((bi, mi), ()))
+            empty=eye_drops.get((bi, mi), ()), remake_cloth=write_cloth)
         if rebuilt is None:
             kept_models.add((bi, mi))
             continue
@@ -8333,6 +8545,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if "cloth_map" in edits:
             cloth_maps[(bi, mi)] = edits["cloth_map"]
         numbering[(bi, mi)] = (edits["origins"], edits["carry"])
+        if edits["remake_cloth"]:
+            remade_cloth.add((bi, mi))
         if "left_out" in edits:
             lost, asked, flexes_gone = edits["left_out"]
             mesh["left_out_on_rebuild"].append((obj.name, lost, asked))
@@ -8421,6 +8635,17 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     for (bi, mi), ks in sorted(drops.items()):
         build_mod.drop_meshes(d, bi, mi, ks)
+    # After the drops, so the binding counts each model's meshes as they are written.
+    cloth_added, cloth_not_added = add_scene_cloth(
+        d, m, source, numbering, revised, donor_faces, drops, appended,
+        scale, remade_cloth, kept_models) if write_cloth else ([], [])
+    for x in cloth_added:
+        meshes_to_redeal |= x["redeal"]
+    if not write_cloth and not anim_only:
+        ticked = [o for (bi, mi), o in sorted(model_objects_with_stale(m, source).items())
+                  if needs_cloth(m.bodyparts[bi].models[mi], o)]
+        cloth_not_added = [(o.name, "Cloth from the scene is off") for o in ticked
+                           + [x["object"] for x in appended if x["object"].get("vtmb_cloth")]]
     # Before `before_write`, which writes `.vmt` files: a dent refuses with nothing on disk.
     if anim_only:
         hulls = built = collision = None
@@ -8489,6 +8714,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
         stamp_appended(d, appended, arm_obj)
+        stamp_added_cloth(cloth_added)
+        # Written without its cloth as answered: a box left ticked would add one next time.
+        for (bi, mi), o in mesh_objects(m, source).items():
+            if (m.bodyparts[bi].models[mi].cloths and o.get("vtmb_cloth")
+                    and not d.bodyparts[bi].kids[mi].extra.get("cloth")):
+                o["vtmb_cloth"] = 0
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale)
     mesh["appended"] = [dict((k, v) for k, v in x.items()
@@ -8522,6 +8753,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                       if (revised or removed or added_bones or cloth_removed or drops
                           or meshes_to_redeal) else []),
             "cloth": cloth, "cloth_edits": cloth_was, "cloth_removed": cloth_removed,
+            "cloth_added": [(x["name"], x["model"], x["particles"], x["pinned"], x["rigid"])
+                            for x in cloth_added], "cloth_not_added": cloth_not_added,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "phy": phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,
                               content)}

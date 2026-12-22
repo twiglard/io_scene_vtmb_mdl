@@ -4339,7 +4339,8 @@ def register_props():
             set=(lambda k: lambda self, v: _store(self, k, v))(key)))
     bpy.types.Object.vtmb_cloth_on = bpy.props.BoolProperty(
         name="Cloth", description="Export this mesh as a cloth object -- the model's "
-                                  "whole particle array, so it must use one material. "
+                                  "whole particle array. An export without a donor writes "
+                                  "it only for a mesh of one material. "
                                   "Unticked on a model imported with cloth, the export "
                                   "removes that model's cloth object from the file",
         get=lambda self: _cloth_get(self, CLOTH),

@@ -1333,7 +1333,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         name="Cloth from the scene", default=True,
         description="Refit each cloth object to the scene before writing: the stiffness, "
                     "slack and gravity on the VTMB cloth panel, and the rest length of "
-                    "every spring against where its vertex now sits. Off leaves the "
+                    "every spring against where its vertex now sits. A model of the file "
+                    "without cloth whose Cloth box is ticked gets one. Off leaves the "
                     "file's own cloth object alone, which after a geometry edit simulates "
                     "the garment the model used to be; either way the report says what "
                     "the scene asked for. Nothing is written where the scene and the file "
@@ -2368,6 +2369,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (name, model, nobj, "" if nobj == 1 else "s",
                            rows, "" if rows == 1 else "s", nmesh,
                            "" if nmesh == 1 else "es"))
+        for name, model, npart, npin, nrigid in r.get("cloth_added") or []:
+            self.report({"INFO"}, "%s: cloth over %d particles, %d of them pinned, added to "
+                                  "model %s%s"
+                        % (name, npart, npin, model, "" if not nrigid else
+                           "; %d vertices connected to no pinned one stay rigid" % nrigid))
+        for name, why in r.get("cloth_not_added") or []:
+            self.report({"WARNING"}, "%s: the Cloth box is on and no cloth is written, since "
+                                     "%s" % (name, why))
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
             moved = [w for w in ("stiffness" if e["sigma"] else None,

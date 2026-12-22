@@ -571,6 +571,12 @@ def pin_first(obj, verts, faces, group, scale=1.0):
     order = ([i for i in range(len(verts)) if key[i]]
              + [i for i in range(len(verts)) if not key[i]])
     npin = sum(key)
+    if not npin:
+        export_mod.ask("cloth_pin_group_empty", obj.name,
+                       "%s's vertex group %r holds no vertex a triangle draws, so every "
+                       "particle would be free and the object would fall away"
+                       % (obj.name, group), [_ordinary_mesh_choice(obj)])
+        return None
     if npin == len(verts):
         export_mod.ask("cloth_pins_every_particle", obj.name,
                        "%s pins every one of its %d particles, so nothing would move"
