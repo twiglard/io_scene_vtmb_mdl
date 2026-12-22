@@ -380,12 +380,15 @@ def _report_skipped(op, acts, src):
                  + ("" if len(acts) <= 3 else " and %d more" % (len(acts) - 3))))
 
 
-def _report_other_characters(op, acts):
+def _report_other_characters(op, acts, donor=False):
     if acts:
-        op.report({"WARNING"}, "not written, actions of another character: %s%s. Assign one to "
-                               "this armature or add it as an NLA strip to write it"
+        op.report({"WARNING"}, "not written, actions of another character: %s%s. %s"
                   % (", ".join(a.name for a in acts[:3]),
-                     "" if len(acts) <= 3 else " and %d more" % (len(acts) - 3)))
+                     "" if len(acts) <= 3 else " and %d more" % (len(acts) - 3),
+                     "Every matching action writes one this armature plays, assigned or as an "
+                     "NLA strip. The active action writes one after Copy into this model, in "
+                     "Object Data > VTMB animations" if donor else
+                     "Assign one to this armature or add it as an NLA strip to write it"))
 
 
 def _report_placed(op, moved, mesh=None):
@@ -446,18 +449,15 @@ def _report_placed(op, moved, mesh=None):
 
 
 def _report_unfitted(op, names):
-    """Actions asking the engine to carry them whose keys do not travel.
-
-    An import with Root motion off never puts the travel in the scene, so nothing can fit
-    a block from it and the animation loses the one it came with.
-    """
+    """Name the actions `blender_export.lost_travel` answers for."""
     if not names:
         return
     op.report({"WARNING"},
-              "%d action%s ask the engine to carry the character, and their keys do not "
-              "travel, so no movement block was written: %s. That is what an import with "
-              "Root motion off leaves behind -- the travel never reached the scene"
-              % (len(names), "" if len(names) == 1 else "s", ", ".join(names[:3])
+              "%s the engine to carry the character, and the keys do not travel, so no "
+              "movement block was written: %s. The import had Root motion off, which leaves "
+              "the travel out of the scene"
+              % ("1 action asks" if len(names) == 1 else "%d actions ask" % len(names),
+                 ", ".join(names[:3])
                  + ("" if len(names) <= 3 else " and %d more" % (len(names) - 3))))
 
 
@@ -1976,7 +1976,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     _report_other_characters(self, [
                         a for a in blender_export.named_for_another_file(
                             [x.name for x in m.anims], src, obj)
-                        if not blender_export.is_imported_for(a, obj)])
+                        if not blender_export.is_imported_for(a, obj)], donor=True)
             else:
                 if _appends_active(self, act, adds) \
                         or blender_export.from_another_file(act, src):

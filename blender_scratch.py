@@ -1534,7 +1534,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
                     moved += bool(mvs)
                     if export_mod.lost_travel(act, mvs):
                         unfitted.append(act.name)
-            elif mode == "keep" and export_mod.lost_travel(act, movements):
+            elif mode == "keep" and act.get("vtmb_movements"):
                 # Only a forced "keep" reaches this: a stamped one became "extract" above.
                 unkeepable.append(act.name)
             fps = export_mod.stored_rate(act) or export_mod.scene_rate(context.scene)

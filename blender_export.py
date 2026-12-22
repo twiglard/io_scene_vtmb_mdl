@@ -308,13 +308,10 @@ def root_motion_mode(action, chosen, donor=True, default="keep"):
 
 
 def lost_travel(action, movements):
-    """True where an action asked the engine to carry it and the keys did not travel.
-
-    `fit_movements` returns nothing for a path that does not move, so an action imported
-    with Root motion off -- the travel never reached the scene -- writes no block at all.
-    Worth a report rather than silence, since the animation it came from had one.
-    """
-    return not movements and bool(action.get("vtmb_movements"))
+    """True where an animation's blocks are lost because an import with Root motion off left
+    the travel out of the keys. One imported with it on has whatever travel there was."""
+    return (not movements and bool(action.get("vtmb_movements"))
+            and not action.get("vtmb_root_motion", True))
 
 
 def _rows(mat, scale):
@@ -557,7 +554,8 @@ def played_slots(ad):
 
 
 def _assigned_curves(ad):
-    """The curves Blender evaluates for the assigned action, its slot's where it has slots."""
+    """The curves Blender evaluates for the action of the animation data or NLA strip `ad`,
+    its slot's where it has slots."""
     if not hasattr(ad.action, "layers"):
         return list(ad.action.fcurves)
     return [fc for layer in ad.action.layers for strip in layer.strips
@@ -602,10 +600,16 @@ def _channel(obj, path):
 
 
 def _posed_channels(arm_obj):
-    """[(bone, data path)] of each transform a bone holds away from rest, but for a driven
-    one."""
+    """[(bone, data path)] of each transform a bone holds away from rest, but for one that a
+    driver or an NLA strip sets."""
     ad, out = arm_obj.animation_data, []
-    driven = {fc.data_path for fc in ad.drivers} if ad is not None else ()
+    driven = {fc.data_path for fc in ad.drivers} if ad is not None else set()
+    if ad is not None and ad.use_nla:
+        solo = [tr for tr in ad.nla_tracks if tr.is_solo]
+        for tr in solo or [tr for tr in ad.nla_tracks if not tr.mute]:
+            for s in tr.strips:
+                if s.action and not s.mute:
+                    driven.update(fc.data_path for fc in _assigned_curves(s))
     for pb in arm_obj.pose.bones:
         loc, rot, scale = pb.matrix_basis.decompose()
         turned = {"QUATERNION": "rotation_quaternion",
@@ -726,8 +730,8 @@ class ActionSampler:
             "alone" % name,
             [("write", "Write the motion",
               "Each root bone also takes the object's movement and rotation since the first "
-              "frame written, and the action's Root motion says whether the engine or the "
-              "skeleton carries it%s"
+              "frame written. The export's Root motion, or the action's own where that is "
+              "set to Each action's own, says whether the engine or the skeleton carries it%s"
               % (". The object's scale is not written" if scales else "")),
              ("leave", "Leave it out",
               "The bones are written as they move within the object, and the report names "
@@ -4095,7 +4099,7 @@ def split_unwritten(unwritten, adding):
 def unwritten_line(anim, act, kept):
     """One row of `match_indices`' second return, in the dialog's own arrow idiom."""
     if kept is not None:
-        return "%s ← %s (not %s)" % (anim, kept, act)
+        return "%s (%s is written over animation %s)" % (act, kept, anim)
     if anim is None:
         return "%s → nothing" % act
     return "%s ← nothing (%s and others claim it)" % (anim, act)
@@ -10413,7 +10417,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                     unfitted.append(action.name)
             elif mode == "in_place":
                 _mv, poses = write_mod.extract_root_motion(m, poses)
-            elif mode == "keep" and lost_travel(action, movements):
+            elif mode == "keep" and action.get("vtmb_movements"):
                 # Only a forced "keep" reaches this: a stamped one became "extract" above.
                 unkeepable.append(action.name)
             pending.append((action, poses, tuple(movements), len(frames)))

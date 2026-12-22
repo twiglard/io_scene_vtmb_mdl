@@ -3078,8 +3078,36 @@ class VTMB_PT_armature(bpy.types.Panel):
                                "edited, which sets all three")
 
 
+_FILE_RATES = {}
+
+
+def _file_rate(action):
+    """The frame rate of the animation `action` replaces in its armature's file, which an
+    export into that file keeps where the action has no rate of its own. Else None."""
+    obj = bpy.context.object
+    arms = [o for o in bpy.data.objects if o.type == "ARMATURE"
+            and (o == obj or action in blender_export.armature_actions(o))]
+    for arm_obj in sorted(arms, key=lambda o: o != obj):
+        path = str(arm_obj.get("vtmb_source") or "")
+        try:
+            key = (path, os.path.getmtime(path))
+            if key not in _FILE_RATES:
+                m = mdl_mod.Mdl(path)
+                _FILE_RATES.clear()
+                _FILE_RATES[key] = [(a.name, a.fps) for a in m.anims]
+        except (OSError, ValueError, struct.error):
+            continue
+        rates = _FILE_RATES[key]
+        found = blender_export.match_indices([n for n, _r in rates], path, arm_obj)[0]
+        for i, act in found.items():
+            if act == action:
+                return rates[i][1]
+    return None
+
+
 def _frame_rate_get(action):
-    return blender_export.stored_rate(action) or blender_export.scene_rate(bpy.context.scene)
+    return (blender_export.stored_rate(action) or _file_rate(action)
+            or blender_export.scene_rate(bpy.context.scene))
 
 
 def _frame_rate_set(action, value):
@@ -3107,7 +3135,8 @@ def draw_action_fields(lay, act, arm_obj=None):
     col = lay.column(align=True)
     col.prop(act, "vtmb_frame_rate")
     if act.get("vtmb_fps") is None:
-        col.label(text="    → the scene's rate, or the file's for an animation it replaces")
+        col.label(text="    → the file's rate. An export with no donor writes the scene's"
+                  if _file_rate(act) else "    → the scene's rate")
 
     col = lay.column(align=True)
     col.prop(act, "vtmb_loops")
