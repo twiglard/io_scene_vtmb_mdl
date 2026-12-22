@@ -3732,6 +3732,9 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"WARNING"}, "the armature owns no mesh, so one bodypart holding "
                                      "one model of no mesh was written, as null.mdl ships: "
                                      "the engine draws nothing of it")
+        for bodypart, model in r["models_without_mesh"]:
+            self.report({"INFO"}, "model %r of bodypart %r is written with no mesh, so the "
+                                  "models after it keep their numbers" % (model, bodypart))
         if r["unskinned"]:
             self.report({"WARNING"}, "%d vertices belong to no bone and were pinned to "
                                      "bone 0, which drags them wherever it goes"

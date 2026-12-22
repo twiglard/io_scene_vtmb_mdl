@@ -888,8 +888,8 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0):
     return nkeys, nrec
 
 
-def eye_slots(obj, bi, slots):
-    """[(bodypart, mesh, eyeball index, object, material)] per slot the import stamped as an
+def eye_slots(obj, bi, mi, slots):
+    """[((bodypart, model), mesh, eyeball index, object, material)] per slot the import stamped as an
     eye and the export wrote. `slots` is the material slot of each written mesh, in order."""
     moves = export_mod.slot_moves(obj)[0]
     mats = obj.data.materials
@@ -898,26 +898,108 @@ def eye_slots(obj, bi, slots):
         here = int(slot) if moves is None else moves.get(int(slot))
         if here in slots:
             mat = mats[here].name if here < len(mats) and mats[here] else obj.name
-            out.append((bi, slots.index(here), int(param), obj.name, mat))
+            out.append(((bi, mi), slots.index(here), int(param), obj.name, mat))
     return out
 
 
-def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
-    """One bodypart per object, holding one model whose meshes are its material slots.
+def _imported_model_names(arm_obj):
+    """[[model name, ...] per bodypart] of the file the armature was imported from, or None.
+    An import by an older addon version stamped none, and its file is read again."""
+    stamp = arm_obj.get("vtmb_bodyparts")
+    if stamp is not None:
+        return [[str(n) for n in row["models"]] for row in stamp]
+    try:
+        return [[mo.name for mo in bp.models]
+                for bp in mdl_mod.Mdl(arm_obj["vtmb_source"]).bodyparts]
+    except (KeyError, IndexError, OSError, TypeError, ValueError, struct.error):
+        return None
+
+
+def scene_bodyparts(arm_obj, mesh_objs):
+    """[[(model name, object or None), ...] per bodypart to write]: the imported file's in its
+    order, None for a model the scene has no object of, then one per other object.
+
+    The engine draws one model of each bodypart, so two models of one bodypart written as two
+    bodyparts would both be drawn. A copy of an imported object gets a bodypart of its own.
+    Where the file's models are not known, objects of one file whose bodyparts have the same
+    name share one.
+    """
+    claims, out = {}, []
+    for obj in mesh_objs:
+        if obj.get("vtmb_index") is not None:
+            claims.setdefault(int(obj["vtmb_index"]), []).append(obj)
+    owner = {gi: export_mod._one_model(objs) or objs[0] for gi, objs in claims.items()}
+    names = _imported_model_names(arm_obj)
+    if names is not None:
+        gi = 0
+        for row in names:
+            models = []
+            for name in row:
+                obj = owner.get(gi)
+                gi += 1
+                # A mesh of another file moved onto this armature has that file's number.
+                if obj is not None and obj.get("vtmb_model") != name:
+                    obj = None
+                models.append((name, obj))
+            out.append(models)
+    elif arm_obj.get("vtmb_source") is not None:
+        groups = {}
+        for _gi, obj in sorted(owner.items()):
+            key = (obj.get("vtmb_bodypart"), obj.get(export_mod.DIGEST_KEY))
+            groups.setdefault(key, []).append((obj.get("vtmb_model"), obj))
+        out = list(groups.values())
+    out = [models for models in out if any(obj is not None for _n, obj in models)]
+    taken = {obj for models in out for _n, obj in models}
+    return out + [[(obj.get("vtmb_model"), obj)] for obj in mesh_objs if obj not in taken]
+
+
+def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
+    """One model per object, whose meshes are its material slots, in the bodyparts
+    `scene_bodyparts` gives. A model with no mesh to write is written with none where its
+    bodypart has another, so the ones after it keep their numbers.
 
     A bodypart is a variant selector -- the engine draws one of its models, chosen by
     `m_nBody` -- so a bodypart per material would declare that many bodygroups. 4381 of
     the 4464 shipped files carry exactly one bodypart; the material unit is the mesh.
 
     `face`, where given, collects `flexes` and `flex_records` from the shape keys and
-    `eye_meshes` from `eye_slots`, for `scene_face` to point at its records. It gets
+    `eye_meshes` from `eye_slots`, for `scene_face` to point at its records, and
+    `models_without_mesh`, the (bodypart, model) names written with none. It gets
     `all_meshes_left_out` where an answer that says so left out the last mesh to write.
     """
+    rows = [(i, name, obj) for i, models in enumerate(scene_bodyparts(arm_obj, mesh_objs))
+            for name, obj in models]
+    bodypart_names, written, meshless = {}, set(), []
+    for i, _name, obj in rows:
+        if obj is not None:
+            bodypart_names.setdefault(i, obj.get("vtmb_bodypart") or obj.name)
+
+    def add_model(i, model, meshes):
+        """The (bodypart, model) index in `d` of `model`, of bodypart `i` of `rows`."""
+        bi = build_mod.add_model(d, meshes, bodypart_names[i], model, i not in written)
+        written.add(i)
+        return bi, len(d.bodyparts[bi].kids) - 1
+
+    def add_meshless(i):
+        for model in meshless:
+            add_model(i, model, [])
+            if model and face is not None:
+                face.setdefault("models_without_mesh", []).append((bodypart_names[i], model))
+        meshless.clear()
+
     slot_of = {}
     total_unskinned = total_kept = 0
     crowded, cloths, stray, seams = [], [], [], []
-    for at, obj in enumerate(mesh_objs):
-        is_only = not d.bodyparts and not any(o.data.polygons for o in mesh_objs[at + 1:])
+    for at, (part, stamped_name, obj) in enumerate(rows):
+        if at and rows[at - 1][0] != part:
+            if rows[at - 1][0] in written:
+                add_meshless(rows[at - 1][0])
+            meshless.clear()
+        if obj is None:
+            meshless.append(stamped_name)
+            continue
+        is_only = not d.bodyparts and not any(o is not None and o.data.polygons
+                                              for _i, _n, o in rows[at + 1:])
         left_out = False
         if not obj.data.polygons:
             export_mod.ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name,
@@ -930,6 +1012,7 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
         if left_out:
             if is_only and face is not None:
                 face["all_meshes_left_out"] = True
+            meshless.append(stamped_name)
             continue
         runs, unskinned, kept, _why, _edits, origins = split_mesh(
             obj, bone_index, scale, missing_uv=(0.0, 0.0))
@@ -993,23 +1076,22 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
             empty = nv > build_mod.MAXSTUDIOVERTS
             if empty:
                 export_mod.ask_to_empty_model(model, nv)
-            bi = build_mod.add_model(d, [] if empty else meshes,
-                                     bodypart=obj.get("vtmb_bodypart") or obj.name,
-                                     model=model)
+            add_meshless(part)
+            bi, mi = add_model(part, model, [] if empty else meshes)
             if owners is not None:
-                owners.append((bi, obj))
+                owners.append((bi, mi, obj))
             if empty:
                 if face is not None:
-                    face["emptied_bodyparts"].add(bi)
+                    face["emptied_models"].add((bi, mi))
                 continue
             if face is not None:
                 nk, nr = add_mesh_flexes(d, obj, bi, origins if cloth is None
-                                         or has_shared_particles else [corig], scale)
+                                         or has_shared_particles else [corig], scale, mi)
                 face["flexes"] += nk
                 face["flex_records"] += nr
-                face["eye_meshes"] += eye_slots(obj, bi, [s for s, _v, _f in runs])
+                face["eye_meshes"] += eye_slots(obj, bi, mi, [s for s, _v, _f in runs])
             if has_shared_particles:
-                got = export_mod.author_cloth(d, bi, 0, obj, origins,
+                got = export_mod.author_cloth(d, bi, mi, obj, origins,
                                               [faces for _m, _v, faces in meshes], scale)
                 if got is not None:
                     cloths.append((obj.name, got["pinned"], got["particles"], got["rigid"]))
@@ -1024,13 +1106,15 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                 # unbound or order the particles by distance from the pins.
                 if (len(places) < len(cverts) or len(reached) < len(cverts)
                         or rings != sorted(rings) or len(moved) < len(cverts)):
-                    got = export_mod.author_cloth(d, bi, 0, obj, [corig], [cfaces], scale)
+                    got = export_mod.author_cloth(d, bi, mi, obj, [corig], [cfaces], scale)
                     if got is not None:
                         cloths.append((obj.name, got["pinned"], got["particles"],
                                        got["rigid"]))
                 else:
                     add_cloth(d, obj, cverts, cfaces, npin, cflip, corig)
                     cloths.append((obj.name, npin, len(cverts), 0))
+    if rows and rows[-1][0] in written:
+        add_meshless(rows[-1][0])
     return list(d.faces), total_unskinned, total_kept, crowded, cloths, stray, seams
 
 
@@ -1262,17 +1346,20 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
     imported object, a volume's model number is the written file's.
 
     Where one lands decides nothing the engine does: the gather at 0x2c014a00 collects the
-    selected submodel of every bodypart into one list, and each bodypart here has one.
+    selected submodel of every bodypart into one list.
     """
     at = {}
-    for bi, obj in owners:
+    models = [mr for bp in d.bodyparts for mr in bp.kids]
+    written = [(sum(len(bp.kids) for bp in d.bodyparts[:bi]) + mi, obj)
+               for bi, mi, obj in owners]
+    for gi, obj in written:
         if obj.get("vtmb_index") is not None:
-            at.setdefault(int(obj["vtmb_index"]), bi)
+            at.setdefault(int(obj["vtmb_index"]), gi)
     if not at:
-        at = {bi: bi for bi, _obj in owners}
+        at = {gi: gi for gi, _obj in written}
     past = 1 + max([int(o.get("vtmb_cloth_volume_model") or 0)
                     for o in arm_obj.children_recursive] + list(at), default=0)
-    unnumbered = {obj.name: past + bi for bi, obj in owners if obj.get("vtmb_index") is None}
+    unnumbered = {obj.name: past + gi for gi, obj in written if obj.get("vtmb_index") is None}
     at.update((n, n - past) for n in unnumbered.values())
     caps, sphs = export_mod.cloth_volume_objects(arm_obj, unnumbered)
     export_mod.ask_to_leave_out_volumes(caps, sphs, at.__contains__,
@@ -1328,8 +1415,8 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
                           *export_mod.cloth_volume_centre(obj, scale, file_bones))
         blobs.setdefault((at[key[0]], "clothsphere"), []).append(rec)
         n += 1
-    for (bi, k), recs in blobs.items():
-        d.bodyparts[bi].kids[0].extra[k] = b"".join(recs)
+    for (gi, k), recs in blobs.items():
+        models[gi].extra[k] = b"".join(recs)
     return n, left, two
 
 
@@ -1364,9 +1451,9 @@ def _model_name(mr):
     return bytes(mr.raw[:128]).split(b"\0")[0].decode("latin1")
 
 
-def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=()):
+def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=()):
     """The eyeball records and the mouth, written from the scene onto the models written.
-    No eyeball goes onto a bodypart of `emptied_bodyparts`, whose model has no vertex.
+    No eyeball goes onto one of `emptied_models`, which have no vertex.
 
     Answers `apply_face`'s keys, its `eye_empties` naming an empty no record took -- a
     copy sharing an index, or one whose model is not written -- plus `eyeballs`, `mouth`,
@@ -1380,22 +1467,23 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=
            "model": getattr(d, "file_bones", None)}
     models = {}
     for bi, bp in enumerate(d.bodyparts):
-        models.setdefault(_model_name(bp.kids[0]), bi)
+        for mi, mr in enumerate(bp.kids):
+            models.setdefault(_model_name(mr), (bi, mi))
     per = {}
     for model, objs in export_mod.eyeball_objects(arm_obj).items():
-        bi = models.get(model) if model else 0
-        if bi in emptied_bodyparts:
+        key = models.get(model) if model else (0, 0)
+        if key in emptied_models:
             continue
-        if bi is None:
+        if key is None:
             out["eye_empties"] += [(o.name, model, int(o["vtmb_eyeball"])) for o in objs]
             continue
-        per.setdefault(bi, []).extend((int(o["vtmb_eyeball"]), not model, o.name, o)
-                                      for o in objs)
+        per.setdefault(key, []).extend((int(o["vtmb_eyeball"]), not model, o.name, o)
+                                       for o in objs)
     at, left_out = {}, set()
-    for bi in sorted(per):
-        mr = d.bodyparts[bi].kids[0]
-        pos = at[bi] = {}
-        for i, _added, _name, obj in sorted(per[bi], key=lambda x: x[:3]):
+    for key in sorted(per):
+        mr = d.bodyparts[key[0]].kids[key[1]]
+        pos = at[key] = {}
+        for i, _added, _name, obj in sorted(per[key], key=lambda x: x[:3]):
             if i in pos:
                 out["eye_empties"].append((obj.name, _model_name(mr), i))
                 continue
@@ -1409,7 +1497,7 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=
                                  "%s is not written, each mesh drawn as its eye is written "
                                  "as an ordinary mesh, and the rest as the scene has it"
                                  % obj.name)])
-                left_out.add((bi, i))
+                left_out.add((key, i))
                 continue
             rec = build_mod.Rec(bytearray(140))
             struct.pack_into("<i", rec.raw, 0x04, bone)
@@ -1419,9 +1507,9 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=
             out["eyeballs"] += 1
     export_mod._lid_targets_refused(out["lid_past_radius"])
     eyed = set()
-    for bi, k, param, name, mat in eye_meshes:
-        j = at.get(bi, {}).get(param)
-        if j is None and (bi, param) in left_out:
+    for key, k, param, name, mat in eye_meshes:
+        j = at.get(key, {}).get(param)
+        if j is None and (key, param) in left_out:
             continue
         if j is None:
             export_mod.ask("eye_material_without_eyeball", "%s/%s" % (name, mat),
@@ -1433,10 +1521,10 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_bodyparts=
                              "%s's mesh of material %r is written as a mesh that is no eye, "
                              "and the rest as the scene has it" % (name, mat))])
             continue
-        struct.pack_into("<2i", d.bodyparts[bi].kids[0].kids[k].raw, 0x18, 1, j)
-        eyed.add((bi, j))
-    out["unmeshed"] = [(_model_name(d.bodyparts[bi].kids[0]), j) for bi in sorted(at)
-                       for j in range(len(at[bi])) if (bi, j) not in eyed]
+        struct.pack_into("<2i", d.bodyparts[key[0]].kids[key[1]].kids[k].raw, 0x18, 1, j)
+        eyed.add((key, j))
+    out["unmeshed"] = [(_model_name(d.bodyparts[bi].kids[mi]), j) for bi, mi in sorted(at)
+                       for j in range(len(at[bi, mi])) if ((bi, mi), j) not in eyed]
     out["mouth"] = scene_mouth(d, arm_obj, bone_index)
     return out
 
@@ -2001,9 +2089,9 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
         raise Refused("the armature has no bones")
     d.file_bones = _FileBones(arm_obj, bone_index)
     owners = []
-    face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_bodyparts": set()}
+    face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_models": set()}
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
-        d, mesh_objs, bone_index, scale, owners, face)
+        d, arm_obj, mesh_objs, bone_index, scale, owners, face)
     face["meshless"] = meshless_model(d, no_mesh or face.pop("all_meshes_left_out", False))
     if face["meshless"]:
         faces = list(d.faces)
@@ -2016,7 +2104,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
     face["controllers"], face["rules"], face["rule_flexdescs"] = export_mod.apply_flex(
         d, None, arm_obj)
     face.update(scene_face(d, arm_obj, face.pop("eye_meshes"), bone_index, scale,
-                           face.pop("emptied_bodyparts")))
+                           face.pop("emptied_models")))
     export_mod.face_flexes_refused(d)
     # The scene is the authority: a box or a set the user placed is written whatever the
     # option says, and the refit fills in only a scene that carries neither.
@@ -2208,5 +2296,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
                 d, export_mod.vtx_mod.Vtx(path, vtx)),
             "stray_groups": stray,
             "scene_hitboxes": hbox[0:2], "refit_hitboxes": hbox[2],
-            "lods": st["lods"], "meshless": face["meshless"], "seams": face["seams"],
+            "lods": st["lods"], "meshless": face["meshless"],
+            "models_without_mesh": face.get("models_without_mesh") or [],
+            "seams": face["seams"],
             "skin_families": face["skin_families"]}

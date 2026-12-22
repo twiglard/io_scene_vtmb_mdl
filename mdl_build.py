@@ -3115,8 +3115,9 @@ def add_mesh_to_model(d, bi, mi, material, verts, faces):
     return len(mr.kids) - 1
 
 
-def add_model(d, meshes, bodypart="studio", model="model"):
-    """One bodypart holding one model whose meshes share a vertex array.
+def add_model(d, meshes, bodypart="studio", model="model", is_new_bodypart=True):
+    """One bodypart holding one model whose meshes share a vertex array, or without
+    `is_new_bodypart` one more model of the last bodypart. Returns the bodypart's index.
 
     `meshes` is [(material, verts, faces), ...]; `verts` is
     [(pos, normal, uv, [(bone, weight), ...]), ...] and `faces` triples of indices into
@@ -3143,6 +3144,10 @@ def add_model(d, meshes, bodypart="studio", model="model"):
 
     mo = Rec(moraw, None, recs,
              {"verts": bytes(vb), "tangents": bytes(tb), "eyes": []})
+    if not is_new_bodypart:
+        d.bodyparts[-1].kids.append(mo)
+        d.faces[-1].append(face_lists)
+        return len(d.bodyparts) - 1
     bp = Rec(bytearray(16), bodypart, [mo])
     # The product of the earlier bodyparts' model counts, as on 4540 of 4540 shipped ones.
     base = 1

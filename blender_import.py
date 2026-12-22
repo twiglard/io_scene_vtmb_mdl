@@ -301,6 +301,9 @@ def build_armature(context, m, name, scale, root_motion=True):
     arm_obj["vtmb_source"] = m.path
     arm_obj[IMPORT] = uuid.uuid4().hex
     arm_obj["vtmb_surfaceprop"] = m.surfaceprop
+    # The models with no mesh included, which become no object.
+    arm_obj["vtmb_bodyparts"] = [{"name": bp.name, "models": [mo.name for mo in bp.models]}
+                                 for bp in m.bodyparts]
     arm_obj["vtmb_includes"] = list(m.includes)
     # Per-model and not per-material, so nothing else in the scene can carry it back out.
     arm_obj["vtmb_cdtexture"] = list(m.material_paths)
