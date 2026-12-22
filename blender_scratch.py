@@ -1020,7 +1020,8 @@ class _FileBones(object):
         try:
             m = mdl_mod.Mdl(source) if source else None
         except (OSError, ValueError, struct.error) as exc:
-            self.unread, m = "%s: %s" % (source, exc), None
+            self.unread = "%s: %s" % (source, getattr(exc, "strerror", None) or exc)
+            m = None
         bones = m.bones if m is not None else []
         if m is not None:
             self.springs = [(bones[s.bone].name, export_mod.spring_record_keys(m, s))
@@ -1988,7 +1989,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     stem = path[:-4] if path.lower().endswith(".mdl") else path
     export_mod._hulls_left_out.clear()
     export_mod._hull_pieces.clear()
-    phy = export_mod.hulls_phy(arm_obj, d, kw.get("scale", 1.0), os.path.basename(stem))
+    phy = export_mod.hulls_phy(arm_obj, d, kw.get("scale", 1.0), os.path.basename(stem),
+                               bones_gone=d.file_bones.gone)
     if phy is not None:
         build_mod.set_physicsbones(d, phy["solids"])
     if before_write is not None:

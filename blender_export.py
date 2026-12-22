@@ -8764,12 +8764,18 @@ def _ask_about_hull(site, obj, text, choices=()):
     return got
 
 
-def _ask_hull_bone_missing(obj):
+def _ask_hull_bone_missing(obj, bones_gone):
+    """Asks about a hull on a bone the armature has not got. `bones_gone` are the deleted
+    bones, by the file's names, which an import names a hull for in `vtmb_phy_name`."""
+    imported = str(obj.get("vtmb_phy_name") or "").lower()
+    deleted = (obj.parent_bone in bones_gone or imported == obj.parent_bone.lower()
+               or imported in {b.lower() for b in bones_gone})
     _ask_about_hull(
         "hull_bone_not_in_armature", obj,
-        "%s is a collision hull on bone %r, which the armature has not got, and a solid is "
-        "named for its bone: parent it to one (Ctrl+P > Bone). Nothing was written"
-        % (obj.name, obj.parent_bone))
+        "%s is a collision hull on bone %r, %s. A solid is named for its bone: parent the "
+        "hull to one (Ctrl+P > Bone) to keep it. Nothing was written"
+        % (obj.name, obj.parent_bone, "which was deleted in the scene" if deleted else
+           "which the armature has not got"))
 
 
 def stamp_answered_hulls(arm_obj):
@@ -8923,7 +8929,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             if k is not None:
                 gone_bone.add(k)
             else:
-                _ask_hull_bone_missing(o)
+                _ask_hull_bone_missing(o, getattr(m, "gone", ()))
             continue
         if k is None:
             new.append((o, fb))
@@ -9343,7 +9349,7 @@ def hull_mass_share(arm_obj, obj, scale=1.0):
     return next((m for (_k, o), m in zip(bone, share) if o == obj), None)
 
 
-def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
+def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=()):
     """A `.phy` of the armature's collision hulls alone, for a model with no donor, or a
     donor with no `.phy`, as studiomdl writes one (source-2003 `collisionmodel.cpp:2100`),
     or None when it has no hull. A hull parented to a bone of `d`, named as Blender names
@@ -9361,12 +9367,12 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
     and 2268 of the 2564 others the header's. `scene_collision_text` goes after
     `editparams`. Raises `SceneRefused` on collision text that fails its check. Several
     hulls on the armature with none on a bone ask which is the prop's solid, or no `.phy`.
-    A hull on a bone the armature has not got asks, and leaving it out writes the rest, or
-    no `.phy` when no hull is left. A hull on the armature beside others and several hulls
-    on one bone ask which to write. A dent asks to write the part's convex hull or no
-    `.phy`, a loose part that makes no convex piece to leave it out or write no `.phy`, and
-    more than one solid with no parent whether to joint them to the heaviest, which goes
-    first, or write no `.phy`.
+    A hull on a bone the armature has not got asks, `bones_gone` being the deleted ones, and
+    leaving it out writes the rest, or no `.phy` when no hull is left. A hull on the armature
+    beside others and several hulls on one bone ask which to write. A dent asks to write the
+    part's convex hull or no `.phy`, a loose part that makes no convex piece to leave it out
+    or write no `.phy`, and more than one solid with no parent whether to joint them to the
+    heaviest, which goes first, or write no `.phy`.
 
     With `source`, a donor whose `.phy` has no solid left, its collision text and `totalmass`
     stand in for ones the armature does not carry. Its `jointmerge` pairs name solids that are
@@ -9486,7 +9492,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
     for o in objs:
         k = at.get(o.parent_bone)
         if k is None:
-            _ask_hull_bone_missing(o)
+            _ask_hull_bone_missing(o, bones_gone)
             continue
         on_bone.setdefault(k, []).append(o)
     owner, dents = {}, []
@@ -10739,7 +10745,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             hulls_alone = True
         if hulls_alone:
             built = hulls_phy(arm_obj, d, scale, os.path.splitext(os.path.basename(dest))[0],
-                              source, content)
+                              source, content, getattr(m, "gone", ()))
         else:
             collision = scene_collision_text(arm_obj, source, content)
     drawn = drawn_names(d)
