@@ -8725,10 +8725,14 @@ def mismatched_vtx_files(source):
     return out
 
 
+def checksum_text(checksum):
+    return "unreadable" if checksum is None else "%#x" % checksum
+
+
 def _checksums_text(rows):
-    return "; ".join("%s's checksum is %s and the .mdl's %#x"
-                     % (os.path.basename(p), "unreadable" if got is None else "%#x" % got,
-                        want) for _f, p, got, want in rows)
+    return "; ".join("%s's checksum is %s and the .mdl's %s"
+                     % (os.path.basename(p), checksum_text(got), checksum_text(want))
+                     for _f, p, got, want in rows)
 
 
 def mismatched_vtx_text(rows, source):
@@ -10417,6 +10421,25 @@ def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, con
                  "geometry": geometry_moved}, **extra)
 
 
+def _check_vtx_mesh_counts(written, source, paths, drop):
+    """Raises for a .vtx with a mesh the .mdl has not got. Every export keeps the checksum,
+    so it does not tell a .vtx from before a mesh was left out of the file."""
+    for path in paths:
+        for i, bp in enumerate(vtxw_mod.VtxFile(path).bodyparts):
+            for j, model in enumerate(bp.models):
+                have = max((len(lod.meshes) for lod in model.lods), default=0)
+                models = written.bodyparts[i].models if i < len(written.bodyparts) else ()
+                want = (len(models[j].meshes) + len(drop.get((i, j)) or ())
+                        if j < len(models) else 0)
+                if have > want:
+                    raise build_mod.Refused(
+                        "%s has %d meshes for model %d of bodypart %d and %s has %d, so the two "
+                        "were not written together. Nothing was written. Put back the .vtx that "
+                        "goes with this .mdl, or the .mdl that goes with this .vtx, and import "
+                        "the model again" % (os.path.basename(path), have, j, i,
+                                             os.path.basename(source), want))
+
+
 def revise_vtx(source, dest, data, revised, flavours=("dx80",), drop=None,
                meshes_to_redeal=None):
     """Rewrite the .vtx for a model whose geometry moved, whose flex records name a vertex
@@ -10436,10 +10459,9 @@ def revise_vtx(source, dest, data, revised, flavours=("dx80",), drop=None,
     """
     written = mdl_mod.Mdl("<written>", data=data)
     out = []
-    for flavour in flavours:
-        src = donor_vtx(source, flavour)
-        if not os.path.exists(src):
-            continue
+    at = [(f, donor_vtx(source, f)) for f in flavours if os.path.exists(donor_vtx(source, f))]
+    _check_vtx_mesh_counts(written, source, [p for _f, p in at], drop or {})
+    for flavour, src in at:
         blob, st = vtxr_mod.revise(written, src, revised, lod0_only=True, drop=drop,
                                    meshes_to_redeal=meshes_to_redeal)
         path = vtx_path(dest, flavour)

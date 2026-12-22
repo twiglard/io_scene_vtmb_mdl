@@ -1664,9 +1664,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             meshed = blender_export.meshed_models(m, base)
             lacking = blender_export.unmeshed_models(m, base)
             _flavour, path, got, want = dx80[0]
-            lines = ["%s is another model's: its checksum is %s and the .mdl's %#x."
-                     % (os.path.basename(path), "unreadable" if got is None else "%#x" % got,
-                        want),
+            lines = ["%s is another model's: its checksum is %s and the .mdl's %s."
+                     % (os.path.basename(path), blender_export.checksum_text(got),
+                        blender_export.checksum_text(want)),
                      "The game draws no geometry with it."]
             if meshed and lacking:
                 lines.append("A new .vtx draws nothing for %s, which the scene has no mesh "
@@ -1694,11 +1694,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             _flavour, path, got, want = dx7[0]
             bpy.ops.vtmb.mismatched_vtx(
                 "INVOKE_DEFAULT", case="DX7",
-                lines="%s is another model's: its checksum is %s and the .mdl's %#x.\n"
+                lines="%s is another model's: its checksum is %s and the .mdl's %s.\n"
                       "The .dx80.vtx is the model's own. Under -dxlevel 70 the game opens the "
                       ".dx7_2bone.vtx and draws no geometry with it."
-                      % (os.path.basename(path), "unreadable" if got is None else "%#x" % got,
-                         want))
+                      % (os.path.basename(path), blender_export.checksum_text(got),
+                         blender_export.checksum_text(want)))
             return {"CANCELLED"}
         chained = (blender_export.skipped_actions(_export_armature(context), base)
                    if base and self.chained_actions == "ASK" else [])
@@ -2403,7 +2403,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             % (os.path.basename(x["path"]),
                                "the scene's meshes" if r.get("vtx_foreign")
                                else "the .dx80.vtx's triangles",
-                               "unreadable" if ck is None else "%#x" % ck))
+                               blender_export.checksum_text(ck)))
         if vtx is not None:
             self.report({"INFO"}, "%s rewritten, %d bytes over %d strip groups"
                         % (os.path.basename(vtx["path"]), vtx["bytes"], vtx["groups"]))
