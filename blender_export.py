@@ -7935,7 +7935,8 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
     now)], "added": [bones], "rebuilt": [(solid, volume was, volume now)], "edited":
     [(solid, key, was, now)], "collision": (`break` blocks was, now) when `collision` was
     written, "copied": where it came from when nothing changed, "tagged": solids that
-    lacked the tag, "joined": (root solid, [solids joined to it]) or None, "error"}.
+    lacked the tag, "joined": (root solid, [solids joined to it]) or None, "ordinals":
+    what `restamp_hulls` takes, "error"}.
     A drop that would leave the ragdoll in pieces asks (`drop_solids_or_ask`).
     """
     h = hulls or {}
@@ -7950,11 +7951,13 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
                 params = {"totalmass": phy_mod.float_text(float(totalmass))}
         out = phy_mod.edit_solids(data, h.get("surfaces"), h.get("values"), h.get("joints"),
                                   params)
-        out, _remap, dropped, moved, joined = drop_solids_or_ask(out, removed, h, moves, m,
-                                                                 pairs)
-        added = []
+        out, remap, dropped, moved, joined = drop_solids_or_ask(out, removed, h, moves, m,
+                                                                pairs)
+        added, added_ordinals = [], {}
         if h.get("add"):
             added, out = add_hull_solids(out, h["add"], m, rest or {})
+            at = {n: k for k, n in enumerate(phy_mod.solid_names(out))}
+            added_ordinals = {o.name: at[fb] for fb, _surf, o in h["add"] if fb in added}
         out, changed = (phy_mod.rename_bones(out, pairs) if any(a != b for a, b in pairs)
                         else (out, []))
         retext = None
@@ -7980,7 +7983,7 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
                 if params else []),
             "collision": retext,
             "copied": None if touched else where, "tagged": tagged, "joined": joined,
-            "error": None}
+            "ordinals": (remap, added_ordinals), "error": None}
 
 
 def built_phy(checksum, built):
@@ -8004,6 +8007,19 @@ def write_phy(dest, rewrite):
                     rebuilt=[], edited=[], collision=None, copied=None, built=None,
                     joined=None, tagged=0, error=str(e))
     return rewrite
+
+
+def restamp_hulls(arm_obj, ordinals):
+    """Each hull's `vtmb_phy_solid` as an import of the `.phy` just written over the donor's
+    would set it: `ordinals` is ({ordinal in the donor: ordinal now or None}, {name of a hull
+    object written as a new solid: its ordinal}). A hull with no solid there loses the stamp."""
+    remap, added = ordinals
+    for o in hull_objects(arm_obj):
+        k = added.get(o.name, remap.get(o.get("vtmb_phy_solid")))
+        if k is not None:
+            o["vtmb_phy_solid"] = k
+        elif "vtmb_phy_solid" in o:
+            del o["vtmb_phy_solid"]
 
 
 def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, content=None):
@@ -8900,6 +8916,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     phy_rewrite = write_phy(dest, phy_rewrite)
     # A save-as leaves the armature describing the donor, which has no such model.
     if same_file(source, dest):
+        if phy_rewrite is not None and phy_rewrite["data"] is not None and built is None:
+            restamp_hulls(arm_obj, phy_rewrite["ordinals"])
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
         stamp_appended(d, appended, arm_obj)
