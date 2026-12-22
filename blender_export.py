@@ -4295,6 +4295,33 @@ def renamed_anims(anim_names, source, arm_obj=None):
     return out
 
 
+# On a copy "Copy into this model" made: its animation's name in the file it came from.
+COPY_OF = "vtmb_copy_of"
+
+
+def written_names(actions, taken=()):
+    """{action: its animation's name}: the action's own, less the ".001" that Blender adds to
+    a name already taken where the file it came from has none. An action keeps the number
+    where another one is written by the name without it, or `taken` has that name."""
+    names = {act: act.name for act in actions}
+    taken = {name.lower() for name in [*names.values(), *taken]}
+    for act in actions:
+        stem = re.sub(r"\.\d{3,}$", "", act.name)
+        if stem != act.name and stem.rpartition("|")[2] == str(
+                act.get("vtmb_anim_name") or act.get(COPY_OF) or "").rpartition("|")[2] \
+                and stem.lower() not in taken:
+            names[act] = stem
+            taken.add(stem.lower())
+    return names
+
+
+def appended_names(anim_names, actions):
+    """`written_names` of the actions an export adds to a file that has `anim_names`. An
+    action of no file replaces the animation of its own name, so its name is taken too."""
+    return written_names(actions, [*anim_names, *(
+        a.name for a in bpy.data.actions if not a.get("vtmb_source"))])
+
+
 def split_unwritten(unwritten, adding):
     """(rows an append would take, rows nothing takes).
 
@@ -7983,7 +8010,7 @@ def seq_tombstones(arm_obj):
     return out
 
 
-def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None):
+def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbered=None):
     """Label, activity, group size and the blend grid out of `arm_obj["vtmb_sequences"]`.
 
     Matched by position: the stash is written in file order. A file carrying more than the
@@ -8018,13 +8045,16 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None):
     by this export holds. One an export in place wrote before has them in its sequence's
     `event_range`, where they are not all of the action's.
 
+    `renumbered` is {action name: animation index} for each action written without Blender's
+    number, which the stash names by its action.
+
     Returns (what moved, those cells, what the list edits did).
     """
     stash = list(arm_obj.get("vtmb_sequences") or ())
     moves = {"added": [], "removed": [], "reordered": 0, "orphans": [],
              "autolayers_lost": [], "dangling": [], "missing": [], "twice": [],
              "scene_label": {}, "event_ranges": {}, "events_outside": [], "waiting": []}
-    index = {n: k for k, n in enumerate(anim_names)}
+    index = {**(renumbered or {}), **{n: k for k, n in enumerate(anim_names)}}
     seen, carried_twice = set(), set()
     for name in anim_names:
         (carried_twice if name in seen else seen).add(name)
@@ -10792,20 +10822,27 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     pending_renames = [(d.anims[i], anim_names[i], n) for i, n in sorted(renames.items())]
     played_by = sequence_actions(anim_names, source, arm_obj, actions)
 
-    added, new_actions = [], {}
+    added, new_actions, renumbered = [], {}, {}
+    added_names = appended_names(anim_names, [p[0] for p in pending])
     for action, poses, movements, nframes, span in pending:
         rate = float(fps or stored_rate(action) or scene_rate(context.scene))
-        i = build_mod.add_animation(d, action.name, poses, rate,
+        i = build_mod.add_animation(d, added_names[action], poses, rate,
                                     int(action.get("vtmb_flags") or 0), movements)
-        added.append((i, action.name, nframes, len(movements)))
+        added.append((i, added_names[action], nframes, len(movements)))
         new_actions[i], spans[i] = action, span
+        if added_names[action] != action.name:
+            renumbered[action.name] = i
     scene["sequences"], scene["blends_out_of_range"], scene["seqlist"] = apply_sequences(
-        d, m, arm_obj, [r.name for r in d.anims], {**played_by, **new_actions}, spans)
+        d, m, arm_obj, [r.name for r in d.anims], {**played_by, **new_actions}, spans,
+        renumbered)
     cited = _cited_counts(d)
     unplayed = [i for i in new_actions if i not in cited]
     for i in unplayed:
         action = new_actions[i]
-        build_mod.add_sequence(d, action.name, i, str(action.get("vtmb_activity") or ""),
+        label = added_names[action]
+        if any(r.name == label for r in d.seqs):
+            label = action.name
+        build_mod.add_sequence(d, label, i, str(action.get("vtmb_activity") or ""),
                                int(action.get("vtmb_seq_flags") or 0))
     scene["seqlist"]["appended"] = len(unplayed)
 
@@ -11257,6 +11294,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                              if k not in ("object", "origins", "carry"))
                         for x in appended]
     return {"wrote": wrote, "added": added, "dropped": dropped, "unfitted": unfitted,
+            "added_from": {added_names[act]: act.name for act in new_actions.values()},
             "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose,
             "moving_object": sampler.moving_object, "unwritable": sampler.unwritable,
             "scaling_object": sampler.scaling_object, "scaled_motion": sampler.scaled_motion,

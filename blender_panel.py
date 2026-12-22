@@ -3251,6 +3251,7 @@ class VTMB_OT_copy_action(bpy.types.Operator):
                     blender_import.IMPORT):
             if key in new:
                 del new[key]
+        new[blender_export.COPY_OF] = base
         ad = obj.animation_data or obj.animation_data_create()
         ad.action = new
         blender_import._bind_slot(obj, new)
@@ -3449,12 +3450,20 @@ def _free_label(arm_obj, name):
     return label
 
 
+def _first_label(arm_obj, act):
+    """A free label for the first sequence of an action: its animation's name, without a
+    number Blender added."""
+    name = _stash_name(arm_obj, act)
+    return _free_label(arm_obj, blender_export.written_names([act])[act]
+                       if name == act.name else name)
+
+
 def _add_first_sequence(arm_obj, act, label=None):
     """Give an action with no sequence one in the stash, which the export appends. With no
     activity or flags here, they are the action's own or the export's."""
     name = _stash_name(arm_obj, act)
     stash = [dict(x) for x in arm_obj.get("vtmb_sequences") or ()]
-    stash.append({"new": 1, "action": act, "label": label or _free_label(arm_obj, name),
+    stash.append({"new": 1, "action": act, "label": label or _first_label(arm_obj, act),
                   "groupsize": [1, 1], "blends": [[name]], "events": [], "params": [],
                   "autolayers": []})
     _write_stash(arm_obj, stash)
@@ -3472,8 +3481,8 @@ def _follow_renamed_actions(arm_obj):
             continue
         seq["blends"] = [[now if str(v) == was else str(v) for v in col]
                          for col in seq["blends"]]
-        if str(seq.get("label") or "") == was:
-            seq["label"] = _free_label(arm_obj, now)
+        if str(seq.get("label") or "") in (was, re.sub(r"\.\d{3,}$", "", was)):
+            seq["label"] = _first_label(arm_obj, act)
 
 
 def _write_events(arm_obj, index, events):
@@ -4511,7 +4520,7 @@ class VTMB_OT_add_sequence(bpy.types.Operator):
         if k is None and added_to is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
-        self.name = (_free_label(added_to, _stash_name(added_to, act)) if k is None
+        self.name = (_first_label(added_to, act) if k is None
                      else "%s_2" % str(stash[k].get("label") or "sequence"))
         if blender_dialogs.skip_dialogs:
             return blender_dialogs.answer(self, context)

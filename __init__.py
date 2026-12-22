@@ -1806,8 +1806,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 if adds:
                     _pair(box, "added", "%d animation%s" % (
                         len(adds), "" if len(adds) == 1 else "s"), icon="ADD")
-                    for u in adds[:3]:
-                        box.label(text="    %s → new animation and sequence" % u[1])
+                    acts = [bpy.data.actions[u[1]] for u in adds]
+                    names = blender_export.appended_names([n for n, _f in _base_anims(base)], acts)
+                    for a in acts[:3]:
+                        box.label(text="    %s → new animation and sequence%s" % (
+                            a.name, "" if names[a] == a.name else ", " + names[a]))
                     if len(adds) > 3:
                         box.label(text="    and %d more" % (len(adds) - 3))
                 if rest:
@@ -1829,7 +1832,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     box.label(text="    VTMB animations > Copy into this model makes one "
                                    "that is")
                 elif self.target == ACTIVE and not auto and self.add_new:
-                    _pair(box, "into", "a new animation and sequence, %s" % act.name,
+                    names = blender_export.appended_names(
+                        [n for n, _f in _base_anims(base)], [act])
+                    _pair(box, "into", "a new animation and sequence, %s" % names[act],
                           icon="ADD")
                 elif self.target == ACTIVE and not auto:
                     box.label(text="that action came from no animation: tick Unmatched "
@@ -2878,7 +2883,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         # the export wrote to another path than it read: the next export reads the same
         # file, which does not hold this animation, so it has to append it again.
         for i, name, _nf, nmv in r["added"]:
-            act = bpy.data.actions.get(name)
+            act = bpy.data.actions.get(r["added_from"].get(name, name))
             if act is None:
                 continue
             act["vtmb_anim_index"] = i

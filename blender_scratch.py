@@ -1621,21 +1621,6 @@ def _ordered(actions):
     return [a for _i, a in sorted(zip(idx, actions), key=lambda p: p[0])]
 
 
-def written_names(actions):
-    """{action: its animation's name}: the action's own, less the ".001" that Blender adds to
-    a name already taken where the file it came from has none. An action keeps the number
-    where another one is written by the name without it."""
-    names = {act: act.name for act in actions}
-    taken = {name.lower() for name in names.values()}
-    for act in actions:
-        stem = re.sub(r"\.\d{3,}$", "", act.name)
-        if stem != act.name and stem.rpartition("|")[2] == str(
-                act.get("vtmb_anim_name") or "").rpartition("|")[2] and stem.lower() not in taken:
-            names[act] = stem
-            taken.add(stem.lower())
-    return names
-
-
 def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
                 activity="ACT_IDLE", root_motion="extract", bone_index=None):
     """`root_motion` is what becomes of the root bone's path. "extract" takes its net
@@ -1650,7 +1635,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     Every action becomes an animation; the sequences come after, out of
     `scene_sequences`, and an action no imported sequence cites gets one of its own."""
     moved, unfitted, unkeepable, written, spans = 0, [], [], [], {}
-    names = written_names(actions)
+    names = export_mod.written_names(actions)
     with export_mod.ActionSampler(context, arm_obj) as sampler:
         for act in _ordered(actions):
             mode = export_mod.root_motion_mode(act, root_motion, donor=False,
