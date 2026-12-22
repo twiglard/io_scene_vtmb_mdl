@@ -1127,12 +1127,43 @@ class VTMB_OT_add_cloth_sphere(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _first_frame_moves(context, arm_obj):
+    """`blender_export.first_frame_moves` of the import's file as {armature bone: Matrix} in
+    the scene's units, {} with no file or no `.phy` to read. A bone the file has not got takes
+    its nearest ancestor's."""
+    source = arm_obj.get("vtmb_source")
+    if not source:
+        return {}
+    try:
+        _where, data = blender_export.donor_phy(source, _content(context, arm_obj))
+        if data is None:
+            return {}
+        moves = blender_export.first_frame_moves(source, phy_mod.Phy(data).solids[0])
+        names = blender_export.bone_map(mdl_mod.Mdl(source), arm_obj)
+    except (OSError, ValueError, struct.error, phy_mod.PhyError):
+        return {}
+    scale = float(arm_obj.get("vtmb_scale", 1.0) or 1.0)
+    out = {}
+    for name, rows in moves.items():
+        if name in names:
+            out[names[name]] = mathutils.Matrix(
+                [list(r[:3]) + [r[3] * scale] for r in rows] + [[0.0, 0.0, 0.0, 1.0]])
+    for b in arm_obj.data.bones:
+        up = b
+        while up is not None and up.name not in out:
+            up = up.parent
+        if up is not None:
+            out[b.name] = out[up.name]
+    return out
+
+
 def _hull_points(context, arm_obj, bone, whole):
     """The rest-pose points studiomdl hulls for `bone`, in its space: every vertex of every
     face of the armature's meshes with a vertex weighted to it (`CopyFaceVertsByBone`,
     source-2003 `collisionmodel.cpp:835`), a weight on a descendant bone with no hull of
     its own counting for it, as `RemapBone` maps one to the nearest ancestor with a
-    joint. With `whole`, every vertex. With no bone, in the armature's space."""
+    joint. With `whole`, every vertex. With no bone, in the armature's space where a prop's
+    solid is (`blender_export.first_frame_moves`)."""
     hulled = {o.parent_bone for o in blender_export.hull_objects(arm_obj)
               if o.parent_type == "BONE"}
     mine = None
@@ -1144,12 +1175,19 @@ def _hull_points(context, arm_obj, bone, whole):
             todo += [c for c in b.children if c.name not in hulled]
     to_arm = arm_obj.matrix_world.inverted()
     to_bone = bone.matrix_local.inverted() if bone is not None else mathutils.Matrix()
+    moves = _first_frame_moves(context, arm_obj) if bone is None else {}
     out = []
     for obj in blender_export.armature_meshes(context.scene, arm_obj):
         m = to_bone @ to_arm @ obj.matrix_world
         me = obj.data
         if mine is None:
-            out += [tuple(m @ v.co) for v in me.vertices]
+            by_group = {g.index: moves[g.name] for g in obj.vertex_groups if g.name in moves}
+            for v in me.vertices:
+                co, on = m @ v.co, [(by_group[x.group], x.weight) for x in v.groups
+                                    if x.group in by_group and x.weight > 0]
+                total = sum(w for _x, w in on)
+                out.append(tuple(sum(((x @ co) * (w / total) for x, w in on),
+                                     mathutils.Vector()) if on else co))
             continue
         groups = {g.index for g in obj.vertex_groups if g.name in mine}
         on = [any(x.group in groups and x.weight > 0 for x in v.groups) for v in me.vertices]

@@ -8441,19 +8441,50 @@ def stamp_left_out_hulls(arm_obj):
             o.pop("vtmb_phy_left_out", None)
 
 
+def _box_error(a, b):
+    return max(abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q))
+
+
+def first_frame_moves(source, solid=None):
+    """{bone: the 3x4 that takes model space at rest to where the donor's first sequence has
+    the bone in its first frame}, HL inches, {} with no sequence. With `solid`, a prop's one
+    Surface, {} too where the mesh at rest fits its box within 5% and closer than the posed
+    mesh does."""
+    was = mdl_mod.Mdl(source)
+    k = was.seqs[0].blends[0][0] if was.seqs else -1
+    if not 0 <= k < len(was.anims):
+        return {}
+    moves = [mdl_mod.mat_mul(w, b.posetobone) for b, w in
+             zip(was.bones, was.world_matrices(was.local_pose(was.anims[k], 0)))]
+    rest, posed = [], []
+    for v in () if solid is None else (
+            v for bp in was.bodyparts for mo in bp.models for v in was.vertices(mo)):
+        x, y, z = v.pos
+        rest.append((x, y, z))
+        at = [0.0, 0.0, 0.0]
+        for b, w in zip(v.bones, v.weights):
+            if w and 0 <= b < len(moves):
+                for r, row in enumerate(moves[b]):
+                    at[r] += w * (row[0] * x + row[1] * y + row[2] * z + row[3])
+        posed.append(at)
+    if rest:
+        want, r, p = ([(min(c), max(c)) for c in zip(*pts)] for pts in (
+            [phy_mod.ivp_to_hl(q) for q in solid.points], rest, posed))
+        size = max(hi - lo for lo, hi in r)
+        if _box_error(want, r) < min(_box_error(want, p), 0.05 * size):
+            return {}
+    return {b.name: x for b, x in zip(was.bones, moves)}
+
+
 def first_frame_pose(source, d, m):
     """{file bone name: the 3x4 from the space of the bone `d` holds to model space as the
     donor's first sequence poses it in its first frame}, at rest with no sequence. A bone the
     donor has not got follows its nearest ancestor that it has. A prop's one solid is in the
     space of that pose: of the 195 shipped props posed unlike their rest, the mesh as posed
-    fits the solid's box within 5% on 143, the mesh at rest on 16."""
+    fits the solid's box within 5% on 143, the mesh at rest on 16. Those 16 are not told
+    apart here, since an export in place replaces the solid they would be told by."""
     rests = bone_rests(d, m)
-    was = mdl_mod.Mdl(source)
-    k = was.seqs[0].blends[0][0] if was.seqs else -1
-    if not 0 <= k < len(was.anims):
-        return rests
-    posed = {b.name: mdl_mod.mat_mul(w, b.posetobone) for b, w in
-             zip(was.bones, was.world_matrices(was.local_pose(was.anims[k], 0)))}
+    posed = first_frame_moves(source)
     out = {}
     for b in m.bones:
         up = b
