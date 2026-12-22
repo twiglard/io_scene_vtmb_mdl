@@ -136,7 +136,7 @@ def _format_bits(v, mesh, lod):
              for e in lo.meshes for g in e.groups]
     for g in near + every:
         if g.flags & fmt:
-            return g.flags & fmt, every[0].unk07
+            return g.flags & fmt, g.unk07
     return W.SG_VERTS_ARE_BONED, 0
 
 
