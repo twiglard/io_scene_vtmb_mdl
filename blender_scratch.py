@@ -1935,10 +1935,8 @@ def fit_hull(mesh_objs, scale=1.0, arm_obj=None):
     lo = hi = None
     inv = arm_obj.matrix_world.inverted() if arm_obj is not None else None
     for obj in mesh_objs:
-        rel = None if inv is None else inv @ obj.matrix_world
-        if rel is not None and all(abs(rel[r][c] - (r == c)) <= export_mod.PLACED_TOL
-                                   for r in range(4) for c in range(4)):
-            rel = None
+        rel = (inv @ obj.matrix_world
+               if inv is not None and export_mod.is_moved_from(inv, obj.matrix_world) else None)
         for v in obj.data.vertices:
             co = v.co if rel is None else rel @ v.co
             p = [co[c] / scale for c in range(3)]

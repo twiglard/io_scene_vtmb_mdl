@@ -1309,6 +1309,14 @@ def ignored_stale_models(m, source):
 PLACED_TOL = 1e-6
 
 
+def is_moved_from(inv, world):
+    """Whether `inv @ world` moves a point, past the rounding of the product: matrices hold
+    single precision, and a turned armature off the origin leaves a few of its last places."""
+    rel = inv @ world
+    return any(abs(rel[r][c] - (r == c)) > max(PLACED_TOL, 2.0 ** -20 * sum(
+        abs(inv[r][k] * world[k][c]) for k in range(4))) for r in range(3) for c in range(4))
+
+
 def _has_nonuniform_scale(rel):
     """Whether the 4x4 `rel` changes angles."""
     lin = rel.to_3x3()
@@ -1510,7 +1518,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     for obj in objs:
         _take_applied_transform(obj)
         rel = inv @ obj.matrix_world
-        if all(abs(rel[r][c] - (r == c)) <= PLACED_TOL for r in range(4) for c in range(4)):
+        if not is_moved_from(inv, obj.matrix_world):
             continue
         if rel.determinant() < 0:
             choices = [_mesh_local_choice(obj)]
