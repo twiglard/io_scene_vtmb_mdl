@@ -889,8 +889,8 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0):
 
 
 def eye_slots(obj, bi, mi, slots):
-    """[((bodypart, model), mesh, eyeball index, object, material)] per slot the import stamped as an
-    eye and the export wrote. `slots` is the material slot of each written mesh, in order."""
+    """[((bodypart, model), mesh, eyeball index, object, material)] per slot the import stamped
+    as an eye and the export wrote. `slots` is the material slot of each written mesh, in order."""
     moves = export_mod.slot_moves(obj)[0]
     mats = obj.data.materials
     out = []
