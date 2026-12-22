@@ -2250,8 +2250,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "hang from, so the ragdoll stays in one piece"
                             % (phy["file"], a, b))
             for b in phy["added"]:
-                self.report({"INFO"}, "%s: a solid added on %r, jointed to its nearest "
-                                      "ancestor's solid" % (phy["file"], b))
+                how, names = phy["placed"].get(b, (None, None))
+                self.report({"INFO"}, "%s: a solid added on %r, %s"
+                            % (phy["file"], b,
+                               "now the ragdoll's root, with %s jointed to it"
+                               % ", ".join(repr(n) for n in names) if how == "root"
+                               else "jointed to that of %r, the ragdoll's root" % names
+                               if how == "joined"
+                               else "jointed to its nearest ancestor's solid"))
             for a, was, now in phy["rebuilt"]:
                 self.report({"INFO"}, "%s: the solid of %r rebuilt from its edited hull, "
                                       "volume %s -> %s cubic inches; its mass is kept"
