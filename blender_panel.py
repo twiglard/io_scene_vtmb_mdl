@@ -3122,12 +3122,14 @@ class VTMB_UL_actions(bpy.types.UIList):
     def filter_items(self, context, data, propname):
         acts = getattr(data, propname)
         mine = chain_paths(context.object)
+        played = blender_export.armature_actions(context.object)
         bit = self.bitflag_filter_item
         flt = [bit] * len(acts)
         if mine:
             for i, a in enumerate(acts):
                 own = a.get("vtmb_source")
-                if own and os.path.normcase(os.path.normpath(own)) not in mine:
+                if own and os.path.normcase(os.path.normpath(own)) not in mine \
+                        and a not in played:
                     flt[i] = 0
         helper = bpy.types.UI_UL_list
         if self.filter_name:

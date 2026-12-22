@@ -2996,14 +2996,15 @@ def stamped_index(anim_names, action):
 def name_index(anim_names, action):
     """The slot one named action lands on, or None.
 
-    Its own name first, `vtmb_anim_index` second: duplicating an action copies the
+    Its own name first, `vtmb_anim_index` second, and that one only beside `vtmb_source`:
+    without it the index is of a file this action was added to. Duplicating an action copies the
     property, so it can point at a slot the action is no longer called after. The dialog
     and the write must both come through here, or one displays a slot and the other
     writes a different one. Only for the paths that carry a single action -- with several
     in play the stamp is not enough on its own, which is what `match_indices` decides.
     """
     i = named_index(anim_names, action)
-    return stamped_index(anim_names, action) if i is None else i
+    return stamped_index(anim_names, action) if i is None and action.get("vtmb_source") else i
 
 
 def resolve_target(m, action, name):
