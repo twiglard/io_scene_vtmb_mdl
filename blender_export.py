@@ -2028,6 +2028,15 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
+    keep = [("keep", "Keep the file's mesh",
+             "%s's model is written as the file has it, and the rest as the scene has it"
+             % obj.name)]
+    if not obj.data.polygons:
+        ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name, keep)
+        return None
+    if uv_layer_of(obj)[0] is None:
+        ask("mesh_without_uv_layer", obj.name, "%s has no UV layer" % obj.name, keep)
+        return None
     carry = []
     runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
         obj, bone_index, 1.0, fields, carry, empty)
