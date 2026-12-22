@@ -2242,6 +2242,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "no ragdoll segment of its own"
                             % (phy["file"], "" if len(phy["dropped"]) == 1 else "s",
                                ", ".join(repr(n) for n in phy["dropped"])))
+            if phy["joined"]:
+                root, others = phy["joined"]
+                self.report({"INFO"},
+                            "%s: the solid%s of %s joined to that of %r, now the ragdoll's "
+                            "root, so it stays in one piece"
+                            % (phy["file"], "" if len(others) == 1 else "s",
+                               ", ".join(repr(n) for n in others), root))
             for a, b in phy["moved"]:
                 self.report({"INFO"},
                             "%s: the solid of %r moved to %r, which its child bones now "

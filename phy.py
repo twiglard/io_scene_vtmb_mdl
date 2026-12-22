@@ -55,7 +55,14 @@ class PhyError(ValueError):
 
 
 class RagdollSplit(PhyError):
-    """`drop_solids` would leave more solids with no parent than the file had."""
+    """`drop_solids` would leave more solids with no parent than the file had.
+
+    `above` names the dropped solids that joined the pieces, `loose` the solids left with no
+    parent, and `root` the one of `loose` that `drop_solids(join=True)` hangs the others from."""
+
+    def __init__(self, text, above, loose, root):
+        PhyError.__init__(self, text)
+        self.above, self.loose, self.root = above, loose, root
 
 
 class Edge:
@@ -1218,7 +1225,7 @@ def move_surface(s, m):
     return out
 
 
-def drop_solids(data, names, moves=None):
+def drop_solids(data, names, moves=None, join=False):
     """`data` with every solid named for one of `names` taken out or moved, and what that did.
 
     The engine matches a solid to its bone with `stricmp`, so `names` match case-blind. A
@@ -1237,9 +1244,19 @@ def drop_solids(data, names, moves=None):
     ancestor. A `jointmerge` pair naming a dropped solid goes and a `rootname` naming one
     takes its surviving ancestor. Everything else, the other surfaces included, is copied.
 
+    With `join`, a drop that leaves the ragdoll in more pieces than the file had makes the
+    heaviest solid that lost its parent, the first of equal ones, the root of the others: each
+    names it as `parent`, and its joint keeps the limits it had, or gets nine zeros where the
+    file has no joint for it. The root's own joint goes, a `rootname` with no surviving
+    ancestor names the root, and the root moves in front of the others: the engine places the
+    solids in file order, each at its parent's matrix (`RagdollGetBoneMatrix`, source-2003
+    `ragdoll_shared.cpp:269`, client.dll 0x10127320), and all 4422 shipped joints have the
+    parent first.
+
     Returns (bytes, {old ordinal: new ordinal or None}, [dropped solid names], [(moved solid
     name, name now)]). Raises `PhyError` when every solid would be dropped, and its
-    `RagdollSplit` when a drop would leave more solids with no parent than the file had.
+    `RagdollSplit` when a drop without `join` would leave more solids with no parent than the
+    file had.
     """
     start = text_start(data)
     size, ident, count, checksum = HEADER.unpack_from(data)
@@ -1301,6 +1318,12 @@ def drop_solids(data, names, moves=None):
     remap = {k: None for k in gone}
     remap.update((k, i) for i, k in enumerate(keep))
 
+    def mass_of(k):
+        try:
+            return float(solids[k][0][b"mass"][0][0])
+        except (KeyError, ValueError):
+            return 0.0
+
     def name_of(k):
         return to.get(k, solids[k][0][b"name"][0][0])
 
@@ -1315,8 +1338,30 @@ def drop_solids(data, names, moves=None):
     def put(v, b):
         return v[1], v[2], b if v[3] else b'"' + b + b'"'
 
+    loose = [k for k in keep if parent_of(k) is not None and survivor(parent_of(k)) is None]
+    had = sum(parent_of(k) is None for k in range(count))
+    root = None
+    if sum(parent_of(k) is None for k in keep) + len(loose) > had:
+        root = max(loose, key=lambda k: (mass_of(k), -k))
+        if not join:
+            above = set()
+            for k in loose:
+                k = parent_of(k)
+                while k is not None and k not in above:
+                    above.add(k)
+                    k = parent_of(k)
+            raise RagdollSplit(
+                "dropping %s would leave %s with no parent solid, a ragdoll in pieces"
+                % (", ".join(repr(name_of(k).decode("latin-1")) for k in gone),
+                   ", ".join(repr(name_of(k).decode("latin-1")) for k in loose)),
+                [name_of(k).decode("latin-1") for k in sorted(above)],
+                [name_of(k).decode("latin-1") for k in loose], name_of(root).decode("latin-1"))
+        at = keep.index(loose[0])
+        keep.remove(root)
+        keep.insert(at, root)
+        remap.update((k, i) for i, k in enumerate(keep))
+
     edits = []
-    loose = []
     for k in gone:
         edits.append(_line(text, *solids[k][1]))
     for k in keep:
@@ -1336,21 +1381,20 @@ def drop_solids(data, names, moves=None):
         if p is None:
             continue
         s = survivor(p)
-        if s is None:
+        if s is None and root not in (None, k):
+            edits.append(put(kv[b"parent"][0], name_of(root)))
+        elif s is None:
             edits.append(_line(text, *kv[b"parent"][1]))
-            loose.append(name_of(k).decode("latin-1"))
         elif s != p or s in to:
             edits.append(put(kv[b"parent"][0], name_of(s)))
-    had = sum(parent_of(k) is None for k in range(count))
-    if sum(parent_of(k) is None for k in keep) + len(loose) > had:
-        raise RagdollSplit(
-            "dropping %s would leave %s with no parent solid, a ragdoll in pieces"
-            % (", ".join(repr(solids[k][0][b"name"][0][0].decode("latin-1")) for k in gone),
-               ", ".join(repr(n) for n in loose)))
 
+    unjointed = [k for k in loose if k != root] if root is not None else []
+    after = 0
     for name, pairs, span in spans:
         n = name[0].lower()
         kv = {k[0].lower(): (v, s) for k, v, s in pairs if v is not None}
+        if n in (b"solid", b"ragdollconstraint"):
+            after = _line(text, *span)[1]
         if n == b"ragdollconstraint":
             try:
                 parent = int(kv[b"parent"][0][0])
@@ -1359,10 +1403,14 @@ def drop_solids(data, names, moves=None):
                 continue
             if not (0 <= child < count and 0 <= parent < count):
                 continue
-            if remap[child] is None:
+            if remap[child] is None or child == root:
                 edits.append(_line(text, *span))
                 continue
-            if remap[parent] is None:
+            if root is not None and child in loose:
+                parent = root
+                if child in unjointed:
+                    unjointed.remove(child)
+            elif remap[parent] is None:
                 parent = survivor(parent)
                 if parent is None:
                     edits.append(_line(text, *span))
@@ -1391,13 +1439,25 @@ def drop_solids(data, names, moves=None):
                         edits.append(put(v, to[r]))
                     elif v[0].lower() in drop:
                         r = survivor(r)
+                        r = root if r is None else r
                         edits.append(put(v, name_of(r) if r is not None else b""))
                 elif key == b"rootname" and v[0].lower() in drop:
                     edits.append(put(v, b""))
+    if unjointed:
+        edits.append((after, after, keyvalues(
+            [("ragdollconstraint", [("parent", str(remap[root])), ("child", str(remap[k]))]
+              + [(a + key, float_text(0.0)) for a in AXES for key in ("min", "max", "friction")])
+             for k in unjointed])[:-1]))
 
     edits.sort(reverse=True)
     for lo, hi, *b in edits:
         text = text[:lo] + (b[0] if b else b"") + text[hi:]
+    if root is not None and root != loose[0]:
+        was = sorted(keep)
+        own = [span for name, _p, span in block_spans(text) if name[0].lower() == b"solid"]
+        to_front = own[was.index(loose[0])][0]
+        lo, hi = _line(text, *own[was.index(root)])
+        text = text[:to_front] + text[lo:hi] + text[to_front:lo] + text[hi:]
     out = [HEADER.pack(size, ident, len(keep), checksum)]
     surfaces = Phy(data).solids if to else None
     for k in keep:

@@ -7852,6 +7852,68 @@ def bone_rests(d, m):
     return out
 
 
+def _quoted(names):
+    names = [repr(n) for n in names]
+    return names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
+
+
+def drop_solids_or_ask(data, removed, h, moves, m, pairs):
+    """`phy.drop_solids` over the solids of the bones in `removed` and of the hulls
+    `read_hulls` found taken away (`h`), asking where that leaves the ragdoll in more pieces
+    than the file had: join them, or keep the solids of the hulls whose bones are still in
+    `m`, where that alone holds the pieces together. (`drop_solids`' four values, (root,
+    [solids joined to it]) or None), names as in the file."""
+    removed, hulls = list(removed), list(h.get("drop", ()))
+    try:
+        return phy_mod.drop_solids(data, removed + hulls, moves) + (None,)
+    except phy_mod.RagdollSplit as e:
+        split = e
+    now = dict(pairs)
+
+    def shown(names):
+        return _quoted([now.get(n, n) for n in names])
+
+    in_model = {b.name.lower() for b in m.bones} if m is not None else set()
+    replaced = {fb.lower() for fb, _surf, _o in h.get("add", ())}
+    taken_off = {n.lower() for n in hulls} & in_model
+    keep = [n for n in split.above if n.lower() in taken_off - replaced]
+    kept = None
+    if keep:
+        try:
+            kept = phy_mod.drop_solids(data, removed + [n for n in hulls if n not in keep],
+                                       moves)
+        except phy_mod.RagdollSplit:
+            pass
+    others = [n for n in split.loose if n != split.root]
+    choices = [("join", "Join the pieces to %s" % shown([split.root]),
+                "The .phy is written with %s, the heaviest of them, as the ragdoll's root, "
+                "and %s jointed to it with the limits each joint had. %s and the joints that "
+                "held the pieces together there are left out, and the rest is written as the "
+                "scene has it" % (shown([split.root]), shown(others),
+                                  "The solid of %s" % shown(split.above)
+                                  if len(split.above) == 1
+                                  else "The solids of %s" % shown(split.above)))]
+    if kept is not None:
+        choices.append(("keep", "Keep the file's solid of %s" % shown(keep),
+                        "The .phy keeps the hull and the joints the file has there, as if the "
+                        "hull object were still in the scene, and the rest is written as the "
+                        "scene has it"))
+    bones = [n for n in split.above if n.lower() not in taken_off]
+    hulled = [n for n in split.above if n.lower() in taken_off]
+    what = " and ".join(
+        (["the bone%s %s" % ("" if len(bones) == 1 else "s", shown(bones))] if bones else [])
+        + (["the collision hull%s of %s" % ("" if len(hulled) == 1 else "s", shown(hulled))]
+           if hulled else []))
+    got = ask("ragdoll_split_by_deletion", shown(split.above),
+              "with %s gone, the collision solids of %s have no parent solid, so the ragdoll "
+              "would fall apart into %d pieces. Nothing was written"
+              % (what, shown(split.loose), len(split.loose)), choices)
+    if got == "keep":
+        return kept + (None,)
+    return (phy_mod.drop_solids(data, removed + hulls, moves, join=True)
+            + ((split.root, others),))
+
+
 def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls=None,
                 m=None, rest=None, collision=None, totalmass=None):
     """The donor's `.phy` as this export leaves it: the edits `read_hulls` found in the
@@ -7873,9 +7935,8 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
     now)], "added": [bones], "rebuilt": [(solid, volume was, volume now)], "edited":
     [(solid, key, was, now)], "collision": (`break` blocks was, now) when `collision` was
     written, "copied": where it came from when nothing changed, "tagged": solids that
-    lacked the tag, "error"}.
-    A drop that would leave the ragdoll in pieces raises `SceneRefused`, so nothing is
-    written.
+    lacked the tag, "joined": (root solid, [solids joined to it]) or None, "error"}.
+    A drop that would leave the ragdoll in pieces asks (`drop_solids_or_ask`).
     """
     h = hulls or {}
     try:
@@ -7889,8 +7950,8 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
                 params = {"totalmass": phy_mod.float_text(float(totalmass))}
         out = phy_mod.edit_solids(data, h.get("surfaces"), h.get("values"), h.get("joints"),
                                   params)
-        out, _remap, dropped, moved = phy_mod.drop_solids(
-            out, list(removed) + list(h.get("drop", ())), moves)
+        out, _remap, dropped, moved, joined = drop_solids_or_ask(out, removed, h, moves, m,
+                                                                 pairs)
         added = []
         if h.get("add"):
             added, out = add_hull_solids(out, h["add"], m, rest or {})
@@ -7903,12 +7964,10 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
                 out = phy_mod.with_collision_text(out, collision)
                 retext = (phy_mod.break_count(was), phy_mod.break_count(collision))
         out, tagged = phy_mod.tag_solids(out)
-    except phy_mod.RagdollSplit as e:
-        raise SceneRefused("%s: %s. Nothing was written"
-                           % (os.path.basename(phy_path(dest)), e)) from None
     except (OSError, phy_mod.PhyError) as e:
         return {"data": None, "renamed": [], "dropped": [], "moved": [], "added": [],
                 "rebuilt": [], "edited": [], "collision": None, "copied": None,
+                "joined": None,
                 "tagged": 0, "error": str(e)}
     edited = bool(h.get("surfaces") or h.get("values") or h.get("joints") or params)
     touched = changed or dropped or moved or added or edited or retext or tagged
@@ -7920,14 +7979,15 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
                 [("editparams", "totalmass", was_mass, params["totalmass"])]
                 if params else []),
             "collision": retext,
-            "copied": None if touched else where, "tagged": tagged, "error": None}
+            "copied": None if touched else where, "tagged": tagged, "joined": joined,
+            "error": None}
 
 
 def built_phy(checksum, built):
     """`rewrite_phy`'s result for a `.phy` `hulls_phy` made, the donor having none."""
     return {"data": phy_mod.phy_file(checksum, built["surfaces"], built["text"]),
             "renamed": [], "dropped": [], "moved": [], "added": [], "rebuilt": [],
-            "edited": [], "collision": None, "copied": None, "error": None,
+            "edited": [], "collision": None, "copied": None, "joined": None, "error": None,
             "built": {k: built[k] for k in ("solids", "joints", "totalmass", "parts",
                                             "breaks")}}
 
@@ -7942,7 +8002,7 @@ def write_phy(dest, rewrite):
     except OSError as e:
         return dict(rewrite, data=None, renamed=[], dropped=[], moved=[], added=[],
                     rebuilt=[], edited=[], collision=None, copied=None, built=None,
-                    tagged=0, error=str(e))
+                    joined=None, tagged=0, error=str(e))
     return rewrite
 
 
@@ -7957,6 +8017,7 @@ def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, con
     extra = {"rewritten": rewrite["renamed"] if done else [],
              "dropped": rewrite["dropped"] if done else [],
              "moved": rewrite["moved"] if done else [],
+             "joined": rewrite["joined"] if done else None,
              "added": rewrite["added"] if done else [],
              "rebuilt": rewrite["rebuilt"] if done else [],
              "edited": rewrite["edited"] if done else [],
@@ -8773,7 +8834,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                   if needs_cloth(m.bodyparts[bi].models[mi], o)]
         cloth_not_added = [(o.name, "Cloth from the scene is off") for o in ticked
                            + [x["object"] for x in appended if x["object"].get("vtmb_cloth")]]
-    # Before `before_write`, which writes `.vmt` files: a dent refuses with nothing on disk.
+    # Before `before_write`, which writes `.vmt` files: a question about the hulls or the
+    # `.phy` says that nothing was written.
     if anim_only:
         hulls = built = collision = None
     else:
@@ -8784,8 +8846,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         collision = scene_collision_text(arm_obj, source, content) if built is None else None
     drawn = drawn_names(d)
     scene["eye_record_materials"] = [n for n in dict.fromkeys(eye_names) if n not in drawn]
-    if before_write is not None:
-        before_write(d, scene["added_materials"])
     phy_rewrite = rewrite_phy(source, dest, bone_pairs, content,
                               [g["name"] for g in removed], phy_moves(d, m, donor_pose),
                               hulls, m, bone_rests(d, m) if hulls and hulls["add"] else None,
@@ -8796,6 +8856,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if built is not None:
         build_mod.set_physicsbones(d, built["solids"])
         phy_rewrite = built_phy(d.checksum, built)
+    if before_write is not None:
+        before_write(d, scene["added_materials"])
     leave_out_knockbacks_past_limit(d)
     # Before the volumes are counted, which only a model with cloth has to pass.
     drop = leave_out_parts_not_carried(d)
