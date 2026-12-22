@@ -1525,24 +1525,54 @@ def drawn_names(d):
     return out
 
 
-def _skin_ref(d, tex, family):
-    """The skinref that draws texture `tex` in skin family `family`, appended if none does.
-
-    One that draws it in every family is preferred, so another family's skin does not
-    repaint the new mesh."""
+def _skin_ref(d, tex, family, shown=None):
+    """The skinref a new mesh draws texture `tex` through: `shown`, where that draws it in
+    skin family `family`, or the first that draws it in every family, appended if none does."""
     if not d.skin:
         return tex
     row = d.skin[family] if 0 <= family < len(d.skin) else d.skin[0]
-    refs = [r for r, t in enumerate(row) if t == tex]
-    same = [r for r in refs if all(r < len(x) and x[r] == tex for x in d.skin)]
-    if same or refs:
-        return (same or refs)[0]
+    if shown is not None and 0 <= shown < len(row) and row[shown] == tex:
+        return shown
+    for r in range(len(row)):
+        if all(r < len(x) and x[r] == tex for x in d.skin):
+            return r
     for x in d.skin:
         x.append(tex)
     return len(row) - 1
 
 
-def append_models(d, objs, bone_index, family, added, scale=1.0):
+def _shown_skin_refs(d, m, source):
+    """{object name: {material name: skinref of its first file mesh showing that material}}."""
+    out = {}
+    for (bi, mi), obj in sorted(mesh_objects(m, source).items()):
+        stash, moves, mats = obj.get("vtmb_meshes") or (), slot_moves(obj)[0], obj.data.materials
+        refs = out[obj.name] = {}
+        for j, rec in enumerate(d.bodyparts[bi].kids[mi].kids):
+            slot = slot_of(stash, moves, j)
+            if slot is not None and slot < len(mats) and mats[slot]:
+                refs.setdefault(mats[slot].name, struct.unpack_from("<i", rec.raw, 0)[0])
+    return out
+
+
+def _shown_skin_ref(shown, obj, name):
+    """The skinref `_shown_skin_refs` has for material `name`, on `obj` before the others."""
+    return next((refs[name] for refs in [shown.get(obj.name, {}), *shown.values()]
+                 if name in refs), None)
+
+
+def _skin_ref_text(d, ref):
+    """What skinref `ref` draws in the file's skin families, for a message. Empty with one."""
+    if len(d.skin) < 2:
+        return ""
+    drawn = list(dict.fromkeys(d.textures[row[ref]].name for row in d.skin))
+    if len(drawn) == 1:
+        return "draws %r in every skin family" % drawn[0]
+    return ("draws in each skin family what the mesh that already had this material draws: %s"
+            % listed([repr(x) for x in drawn[:4]] + ["%d more" % (len(drawn) - 4)]
+                     * (len(drawn) > 4)))
+
+
+def append_models(d, objs, bone_index, family, added, scale=1.0, shown=None):
     """Each object appended as a bodypart of one model, read as the no-donor path reads it.
 
     ([row], {(bodypart, 0, mesh): triangles}, [(object name, why not appended)])."""
@@ -1560,7 +1590,8 @@ def append_models(d, objs, bone_index, family, added, scale=1.0):
         meshes, slots = [], []
         for slot, verts, tris in runs:
             name = mats[slot].name if slot < len(mats) and mats[slot] else obj.name
-            ref = _skin_ref(d, _material_index(d, name, added), family)
+            ref = _skin_ref(d, _material_index(d, name, added), family,
+                            _shown_skin_ref(shown or {}, obj, name))
             meshes.append((ref, verts, tris))
             slots.append((slot, ref, len(verts)))
         bi = build_mod.add_model(d, meshes, bodypart=obj.name, model=obj.name + ".smd")
@@ -1576,7 +1607,10 @@ def append_models(d, objs, bone_index, family, added, scale=1.0):
                      "partition": why is None, "verts": sum(len(v) for _r, v, _t in meshes),
                      "tris": sum(len(t) for _r, _v, t in meshes),
                      "unskinned": unskinned, "unwritten": unwritten, "stamped": False,
-                     "origins": origins, "carry": carry})
+                     "origins": origins, "carry": carry,
+                     "skins": [(mats[s].name, _skin_ref_text(d, ref))
+                               for s, ref, _n in slots
+                               if s < len(mats) and mats[s] and len(d.skin) > 1]})
     return rows, faces, skipped
 
 
@@ -2949,15 +2983,17 @@ def _vertices_on_cloth(cl, origins):
             for j in range(n) if cl["data"][own_at + j] != 0xff}
 
 
-def add_new_meshes(d, obj, bi, mi, edits, family, added):
+def add_new_meshes(d, obj, bi, mi, edits, family, added, shown):
     """`rebuild_cell`'s `new_runs` written as meshes after the model's last, none of them
-    cloth: [(mesh index, slot, skinref, material, triangles, vertices on cloth)]."""
+    cloth: [(mesh index, slot, skinref, material, triangles, vertices on cloth)]. `shown` is
+    `_shown_skin_refs`."""
     mats, out = obj.data.materials, []
     cl = d.bodyparts[bi].kids[mi].extra.get("cloth") if edits["new_runs"] else None
     cloth = _vertices_on_cloth(cl, edits["origins"]) if cl else ()
     for slot, verts, tris in edits["new_runs"]:
         name = mats[slot].name if slot < len(mats) and mats[slot] else obj.name
-        ref = _skin_ref(d, _material_index(d, name, added), family)
+        ref = _skin_ref(d, _material_index(d, name, added), family,
+                        _shown_skin_ref(shown, obj, name))
         k = build_mod.add_mesh_to_model(d, bi, mi, ref, verts, tris)
         out.append((k, slot, ref, name, tris,
                     sum(1 for vi in edits["origins"][k] if vi in cloth)))
@@ -9918,6 +9954,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.
     if family is None:
         family = int(arm_obj.get("vtmb_skin_family") or 0)
+    shown = {} if anim_only else _shown_skin_refs(d, m, source)
     for (bi, mi), obj in sorted(rebuild.items()):
         mo = m.bodyparts[bi].models[mi]
         was = mo.numvertices
@@ -9940,10 +9977,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             drops[(bi, mi)] = set(eye_drops[(bi, mi)])
         for k, tris in enumerate(faces):
             revised[(bi, mi, k)] = tris
-        new = add_new_meshes(d, obj, bi, mi, edits, family, scene["added_materials"])
-        for k, _slot, _ref, material, tris, on_cloth in new:
+        new = add_new_meshes(d, obj, bi, mi, edits, family, scene["added_materials"],
+                             shown)
+        for k, _slot, ref, material, tris, on_cloth in new:
             revised[(bi, mi, k)] = tris
-            mesh["new_meshes"].append((obj.name, material, len(tris)))
+            mesh["new_meshes"].append((obj.name, material, len(tris),
+                                       _skin_ref_text(d, ref)))
             if on_cloth:
                 mesh["cloth_rigid"].append((obj.name, on_cloth, [
                     (NEW_MESH_WITHOUT_CLOTH % material, on_cloth)]))
@@ -9998,7 +10037,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             scene["added_materials"].append(name)
     # After the donor's own models, so every stamped `vtmb_index` keeps its model.
     appended, add_faces, mesh["not_appended"] = append_models(
-        d, new_objs, bone_index, family, scene["added_materials"], scale)
+        d, new_objs, bone_index, family, scene["added_materials"], scale, shown)
     revised.update(add_faces)
     if not anim_only:
         # After the append, so a volume can name an appended model.

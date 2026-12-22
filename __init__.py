@@ -2096,10 +2096,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, was, now in mesh["rebuilt"]:
             self.report({"INFO"}, "%s was rebuilt: %d vertices -> %d, and the "
                                   ".dx80.vtx rewritten with it" % (name, was, now))
-        for name, material, n in mesh.get("new_meshes") or ():
+        for name, material, n, drawn in mesh.get("new_meshes") or ():
             self.report({"INFO"}, "%s: the %d triangle%s on %r %s written as a new mesh of its "
-                                  "model" % (name, n, "" if n == 1 else "s", material,
-                                             "is" if n == 1 else "are"))
+                                  "model%s" % (name, n, "" if n == 1 else "s", material,
+                                               "is" if n == 1 else "are",
+                                               ", which " + drawn if drawn else ""))
         for name, why in mesh.get("unstamped") or ():
             self.report({"WARNING"}, "%s still numbers its vertices as the file did before "
                                      "this export, since %s, so the next export will refuse "
@@ -2131,6 +2132,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            if x["unwritten"] else "",
                            "" if x["stamped"] else "; not stamped, since the armature "
                            "still describes %s" % os.path.basename(src)))
+            for material, drawn in x["skins"]:
+                self.report({"INFO"}, "%s: its mesh of %r %s" % (x["name"], material, drawn))
         for name, why in mesh.get("not_appended") or ():
             self.report({"WARNING"}, "%s claims no model of %s and was not appended: %s"
                         % (name, os.path.basename(src), why))
