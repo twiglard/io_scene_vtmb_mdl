@@ -2721,6 +2721,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"INFO"}, "bodypart %d is now named %r in the file" % (bi, name))
         if r.get("model_name"):
             self.report({"INFO"}, "the file now calls itself %r" % r["model_name"])
+        if r.get("surfaceprop"):
+            self.report({"INFO"}, "surface property %r written, where the file had %r"
+                        % (r["surfaceprop"][1], r["surfaceprop"][0]))
         if r.get("cdtexture"):
             old, now = r["cdtexture"]
             self.report({"INFO"}, "the material directories are now %s, where the file "
@@ -3356,7 +3359,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         description="What the model sounds like and behaves like when hit: flesh, metal, "
                     "wood, concrete. Free text -- the engine looks it up in "
                     "scripts/surfaceproperties.txt and falls back without a word when "
-                    "the name is not there")
+                    "the name is not there. An import fills this in from the file it read")
     cdtexture: bpy.props.StringProperty(
         name="Material dirs", default="models/",
         description="Where the engine looks for the .vmt files, under materials/. Each "
@@ -3484,6 +3487,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
     def invoke(self, context, event):
         obj = _export_armature(context)
         self.scale = float(obj.get("vtmb_scale", 1.0) or 1.0)
+        self.surfaceprop = str(obj.get("vtmb_surfaceprop", "flesh"))
         self.cdtexture = _scratch_cdtexture(obj)
         self.fit_hull = _scratch_fit_hull(obj)
         if blender_dialogs.skip_dialogs:
@@ -3664,6 +3668,10 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                 [n for n in blender_scratch.eye_mesh_materials(d) if n in added],
                 self.write_vmt, self.write_tth))
 
+        if (obj.get("vtmb_surfaceprop") is not None
+                and not self.properties.is_property_set("surfaceprop")):
+            self.surfaceprop = str(obj["vtmb_surfaceprop"])
+
         _set_answers(self, context)
         blender_panel.sync_armature_events(obj)
         try:
@@ -3701,6 +3709,9 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:
             self.report({"INFO"}, "wrote %d skin families" % r["skin_families"])
+        if obj.get("vtmb_surfaceprop") is None and self.surfaceprop == "flesh":
+            self.report({"INFO"}, "the armature names no surface property, so the model and "
+                                  "its bones are written as flesh: set Surface for another")
         if r.get("meshless"):
             self.report({"WARNING"}, "the armature owns no mesh, so one bodypart holding "
                                      "one model of no mesh was written, as null.mdl ships: "

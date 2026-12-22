@@ -96,14 +96,17 @@ def _flags_of(arm_obj, name):
 
 
 def add_bones(d, arm_obj, scale=1.0, surfaceprop="flesh"):
-    """Every armature bone as an `mstudiobone_t`. Returns {name: index}."""
+    """Every armature bone as an `mstudiobone_t`. Returns {name: index}.
+
+    `surfaceprop` goes on every bone the import stamped no other one on."""
     index = {}
     for db in bone_order(arm_obj):
         parent = -1 if db.parent is None else index[db.parent.name]
         pos, quat = _to_file(_rest_local(db, db.parent), scale)
         index[db.name] = build_mod.add_bone(d, db.name, parent, pos, quat,
                                             flags=_flags_of(arm_obj, db.name),
-                                            surfaceprop=surfaceprop)
+                                            surfaceprop=str(arm_obj.pose.bones[db.name].get(
+                                                "vtmb_surfaceprop", surfaceprop)))
     return index
 
 

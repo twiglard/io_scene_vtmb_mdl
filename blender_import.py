@@ -286,6 +286,8 @@ def build_armature(context, m, name, scale, root_motion=True):
     for b in m.bones:
         pb = arm_obj.pose.bones[b.name]
         stamp_bone(pb, b, dbs, m.bones[b.parent].name if b.parent >= 0 else None)
+        if b.surfaceprop != m.surfaceprop:
+            pb["vtmb_surfaceprop"] = b.surfaceprop
         for nth, sb in enumerate(springs.get(b.index, ()), 1):
             chain = export_mod.SpringChain(pb, nth)
             # The five floats are what the eight bc_* ConVars override at runtime; writing
@@ -298,6 +300,7 @@ def build_armature(context, m, name, scale, root_motion=True):
     arm_obj["vtmb_checksum"] = m.checksum
     arm_obj["vtmb_source"] = m.path
     arm_obj[IMPORT] = uuid.uuid4().hex
+    arm_obj["vtmb_surfaceprop"] = m.surfaceprop
     arm_obj["vtmb_includes"] = list(m.includes)
     # Per-model and not per-material, so nothing else in the scene can carry it back out.
     arm_obj["vtmb_cdtexture"] = list(m.material_paths)

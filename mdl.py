@@ -39,6 +39,7 @@ HDR_NUMFLEXRULES = 360
 HDR_NUMHITBOXSETS = 256
 HDR_NUMATTACHMENTS = 328
 HDR_NUMINCLUDEMODELS = 404
+HDR_SURFACEPROPINDEX = 392
 HDR_NUMSPRINGBONES = 396
 HDR_NUMPOSEPARAMS = 384
 HDR_NUMMOUTHS = 376
@@ -200,6 +201,7 @@ BONE_POSSCALE = 0x3C
 BONE_ROTSCALE = 0x48
 BONE_POSETOBONE = 0x58
 BONE_FLAGS = 0x88
+BONE_SURFACEPROPIDX = 0x98
 
 # Troika's meaning. Valve's studio.h calls 0x2 BONE_PHYSICS_PROCEDURAL, which it is not here.
 BONE_ROTATION_FROM_ROOT = 0x2
@@ -488,7 +490,7 @@ def mat_max_dev_from_identity(m):
 
 class Bone:
     __slots__ = ("index", "name", "parent", "pos", "quat", "posscale", "rotscale",
-                 "posetobone", "flags")
+                 "posetobone", "flags", "surfaceprop")
 
 
 class Anim:
@@ -684,6 +686,7 @@ class Mdl:
                              % (self.length, len(d)))
         self.trailer = d[self.length:]
         self.eyeposition = struct.unpack_from("<3f", d, HDR_EYEPOSITION)
+        self.surfaceprop = self._surfaceprop(0, HDR_SURFACEPROPINDEX)
         self.hull = (struct.unpack_from("<3f", d, HDR_HULL_MIN),
                      struct.unpack_from("<3f", d, HDR_HULL_MAX))
         # One animation's expanded RLE channels, dropped when the block moves.
@@ -715,6 +718,11 @@ class Mdl:
         end = self.d.find(b"\x00", off)
         return self.d[off:end].decode("latin1")
 
+    def _surfaceprop(self, off, field):
+        """The surface property named at `off + field`, an offset from `off`, or ""."""
+        at = off + struct.unpack_from("<i", self.d, off + field)[0]
+        return self._cstr(at) if off < at < len(self.d) else ""
+
     def _read_bone(self, off, i):
         d, b = self.d, Bone()
         b.index = i
@@ -727,6 +735,7 @@ class Mdl:
         flat = struct.unpack_from("<12f", d, off + BONE_POSETOBONE)
         b.posetobone = [list(flat[0:4]), list(flat[4:8]), list(flat[8:12])]
         b.flags = struct.unpack_from("<i", d, off + BONE_FLAGS)[0]
+        b.surfaceprop = self._surfaceprop(off, BONE_SURFACEPROPIDX)
         return b
 
     def _read_anim(self, off, i):

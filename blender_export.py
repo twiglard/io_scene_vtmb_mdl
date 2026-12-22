@@ -1224,7 +1224,8 @@ def add_surplus_bones(d, m, arm_obj, scale):
             i = build_mod.add_bone(d, db.name,
                                    index[par.name] if par is not None else -1,
                                    pos, quat,
-                                   build_mod.BONE_USED if flags is None else flags)
+                                   build_mod.BONE_USED if flags is None else flags,
+                                   d.surfaceprop)
             index[db.name] = i
             out.append({"name": db.name, "index": i,
                         "parent": par.name if par is not None else None})
@@ -10945,6 +10946,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if struct.pack("<3f", *v) != bytes(d.hdr[off:off + 12]):
             struct.pack_into("<3f", d.hdr, off, *v)
             header[off] = v
+    surfaceprop = None if anim_only else arm_obj.get("vtmb_surfaceprop")
+    if surfaceprop is not None and surfaceprop != (d.surfaceprop or ""):
+        surfaceprop = build_mod.set_surfaceprop(d, surfaceprop)
+    else:
+        surfaceprop = None
     typed_hull = hull is None and bool({mdl_mod.HDR_HULL_MIN, mdl_mod.HDR_HULL_MAX} & set(header))
     if typed_hull:
         hull = (struct.unpack_from("<3f", d.hdr, mdl_mod.HDR_HULL_MIN),
@@ -11641,6 +11647,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if foreign else None,
             "renamed": renamed,
             "model_name": model_name, "hull": hull, "cdtexture": cdtex,
+            "surfaceprop": surfaceprop,
             "boxes": (d.refit_count, len(d.seqs)) if hull is not None and not typed_hull
             else None,
             "eyeposition": header.get(mdl_mod.HDR_EYEPOSITION),

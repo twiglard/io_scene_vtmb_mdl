@@ -1513,6 +1513,17 @@ FLT_MIN = 1.17549435e-38
 FLT_MAX = 3.40282347e+38
 
 
+def set_surfaceprop(d, name):
+    """Give the model, and every bone that had the model's, the surface property `name`.
+    Returns (the old one, `name`)."""
+    old = d.surfaceprop or ""
+    for r in d.bones:
+        if (r.extra.get("surfaceprop") or "") == old:
+            r.extra["surfaceprop"] = name
+    d.surfaceprop = name
+    return old, name
+
+
 def new(name, surfaceprop="flesh"):
     """An empty description: header scalars, one sequence group, no records.
 

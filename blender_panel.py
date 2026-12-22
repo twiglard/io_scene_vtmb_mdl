@@ -3054,6 +3054,12 @@ class VTMB_PT_armature(bpy.types.Panel):
             col.label(text="    materials/" + p)
 
         col = lay.column(align=True)
+        col.prop(obj, "vtmb_surfaceprop_text")
+        if obj.get("vtmb_surfaceprop") is None:
+            col.label(text="unset: a donor export keeps the donor's, and an export with no "
+                           "donor asks in its dialog", icon="INFO")
+
+        col = lay.column(align=True)
         col.label(text="Animation chain, joined by bone name", icon="ACTION")
         row = col.row(align=True)
         row.prop(obj, "vtmb_includes_text", text="")
@@ -4969,6 +4975,12 @@ def register_props():
             name=name, description=desc, size=3, subtype="XYZ",
             get=(lambda k: lambda self: _hdr_get(self, k))(key),
             set=(lambda k: lambda self, v: _hdr_set(self, k, v))(key)))
+    bpy.types.Object.vtmb_surfaceprop_text = bpy.props.StringProperty(
+        name="Surface", description="What the model sounds like and behaves like when hit: "
+                                    "flesh, metal, wood, plaster. The engine looks it up in "
+                                    "scripts/surfaceproperties.txt",
+        get=lambda self: str(self.get("vtmb_surfaceprop") or ""),
+        set=lambda self, v: self.__setitem__("vtmb_surfaceprop", v))
     bpy.types.Object.vtmb_bodypart_text = bpy.props.StringProperty(
         name="Bodypart",
         description="mstudiobodyparts_t's name, which the export writes for this mesh's "
@@ -5049,6 +5061,7 @@ def unregister_props():
             delattr(bpy.types.Object, key + "_xyz")
     names = ["vtmb_cloth_on", "vtmb_cloth_flip_on", "vtmb_cloth_preset_name",
              "vtmb_cloth_pin_text", "vtmb_eyeball_lids", "vtmb_bodypart_text",
+             "vtmb_surfaceprop_text",
              "vtmb_mouth_bone", "vtmb_mouth_forward", "vtmb_mouth_flex"]
     for k, _l, _lo, _hi, _d in CLOTH_NUMBERS:
         names += ["vtmb_cloth_%s_on" % k, "vtmb_cloth_%s_num" % k]
