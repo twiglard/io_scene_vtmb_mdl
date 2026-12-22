@@ -111,6 +111,12 @@ _faceless_objects_left_out = set()
 # Pointers of the objects the user picked, for the running export, to write a model that
 # several objects claim. The other claimants are left out.
 picked_model_objects = set()
+# {object pointer: its own mesh} while `placed` has a temporary copy of that mesh on the object.
+_scene_mesh_by_object = {}
+
+
+def _scene_mesh(obj):
+    return _scene_mesh_by_object.get(obj.as_pointer(), obj.data)
 
 
 def ask(site, instance, text, choices):
@@ -1109,7 +1115,7 @@ def _one_model(objs):
     """
     if len(objs) == 1:
         return objs[0]
-    own = [o for o in objs if o.data.get("vtmb_model_label") == o.data.name]
+    own = [o for o in objs if o.data.get("vtmb_model_label") == _scene_mesh(o).name]
     if len(own) == 1:
         return own[0]
     picked = [o for o in objs if o.as_pointer() in picked_model_objects]
@@ -1183,8 +1189,24 @@ def ignored_stale_models(m, source):
 PLACED_TOL = 1e-6
 
 
+def _mirror_mesh(me, rel):
+    """`me` through `rel`, which mirrors, with each face wound the other way so it still faces
+    out. `flip_normals` keeps a face's first corner and turns the rest around."""
+    turned = None
+    if me.has_custom_normals:
+        nor = array.array("f", [0.0]) * (len(me.loops) * 3)
+        me.corner_normals.foreach_get("vector", nor)
+        turned = _turned_normals(rel, nor)
+    me.transform(rel, shape_keys=True)
+    me.flip_normals()
+    if turned is not None:
+        order = [p.loop_start + (-i % p.loop_total)
+                 for p in me.polygons for i in range(p.loop_total)]
+        me.normals_split_custom_set([turned[i * 3:i * 3 + 3] for i in order])
+
+
 @contextlib.contextmanager
-def placed(objs, arm_obj):
+def placed(objs, arm_obj, fields=("positions", "normals")):
     """Each mesh object's transform relative to the armature, baked into its vertices and
     shape keys for one export as Ctrl+A would, then the saved arrays written back.
 
@@ -1195,32 +1217,47 @@ def placed(objs, arm_obj):
     live face and for one within `NORMAL_EPS` of it, and `vtmb_orig_co` is what
     `identity_map` measures a duplicated vertex against. Yields one dict per object moved.
     A mirroring move, or a move of a mesh another object shares, asks whether to write the
-    object at its mesh-local positions instead.
+    object at its mesh-local positions or to move a temporary copy of the mesh. `fields` is
+    what the export writes of a mesh, a mirror needing both positions and normals.
     """
     inv = arm_obj.matrix_world.inverted()
     written = {o.as_pointer() for o in objs}
-    todo = []
+    todo, moved_as_copy = [], set()
     for obj in objs:
         rel = inv @ obj.matrix_world
         if all(abs(rel[r][c] - (r == c)) <= PLACED_TOL for r in range(4) for c in range(4)):
             continue
         if rel.determinant() < 0:
-            ask("mesh_mirrored_in_object_mode", obj.name,
-                "%s has a negative scale in Object mode, which would turn its faces inside "
-                "out in the file -- clear it before exporting" % obj.name,
-                [_mesh_local_choice(obj)])
-            continue
+            choices = [_mesh_local_choice(obj)]
+            if not obj.get("vtmb_cloth") and {"positions", "normals"} <= set(fields):
+                choices.append((
+                    "mirrored", "Write it mirrored where it stands",
+                    "%s is written where the viewport draws it, each face wound the other way "
+                    "so that it still faces out, and the rest as the scene has it. The scene's "
+                    "mesh stays as it is" % obj.name))
+            if ask("mesh_mirrored_in_object_mode", obj.name,
+                   "%s has a negative scale in Object mode, which would turn its faces inside "
+                   "out in the file -- clear it before exporting" % obj.name,
+                   choices) == "local":
+                continue
+            moved_as_copy.add(obj.as_pointer())
         # The claimants a pick left out are not written, so moving their mesh moves nothing
         # in the file.
         picked = obj.as_pointer() in picked_model_objects
         users = [o.name for o in bpy.data.objects if o.data is obj.data and o is not obj
                  and (o.as_pointer() in written or not picked)]
         if users:
-            ask("moved_mesh_shared", obj.name,
-                "%s is moved in Object mode and shares its mesh with %s, so writing it where "
-                "it stands would move the other as well" % (obj.name, ", ".join(users)),
-                [_mesh_local_choice(obj)])
-            continue
+            if ask("moved_mesh_shared", obj.name,
+                   "%s is moved in Object mode and shares its mesh with %s, so writing it "
+                   "where it stands would move the other as well"
+                   % (obj.name, ", ".join(users)),
+                   [_mesh_local_choice(obj),
+                    ("copy", "Write it where it stands, from a copy of the mesh",
+                     "%s is written where the viewport draws it, the move leaves %s as it is, "
+                     "and the rest is written as the scene has it. The objects still share the "
+                     "mesh in the scene" % (obj.name, ", ".join(users)))]) == "local":
+                continue
+            moved_as_copy.add(obj.as_pointer())
         lin = rel.to_3x3()
         s = rel.to_scale()
         todo.append((obj, rel, {
@@ -1233,7 +1270,10 @@ def placed(objs, arm_obj):
     saved = []
     try:
         for obj, rel, _row in todo:
-            me = obj.data
+            scene_me = me = obj.data
+            if obj.as_pointer() in moved_as_copy:
+                _scene_mesh_by_object[obj.as_pointer()] = scene_me
+                obj.data = me = scene_me.copy()
             co = array.array("f", [0.0]) * (len(me.vertices) * 3)
             me.vertices.foreach_get("co", co)
             keys = []
@@ -1249,17 +1289,25 @@ def placed(objs, arm_obj):
             home = obj.get("vtmb_orig_co")
             home = list(home) if home is not None else None
             turned = moved = None
-            me.transform(rel, shape_keys=True)
+            if rel.determinant() < 0:
+                _mirror_mesh(me, rel)
+            else:
+                me.transform(rel, shape_keys=True)
             if nor is not None:
                 turned = _turned_normals(rel, nor)
                 att.data.foreach_set("vector", turned)
             if home is not None:
                 moved = _moved_points(rel, home)
                 obj["vtmb_orig_co"] = moved
-            saved.append((obj, me, rel, co, keys, nor, turned, home, moved))
+            saved.append((obj, scene_me, rel, co, keys, nor, turned, home, moved))
             me.update()
         yield [row for _obj, _rel, row in todo]
     finally:
+        for obj, _rel, _row in todo:
+            scene_me = _scene_mesh_by_object.pop(obj.as_pointer(), None)
+            if scene_me is not None and obj.data != scene_me:
+                copied, obj.data = obj.data, scene_me
+                bpy.data.meshes.remove(copied)
         for obj, me, rel, co, keys, nor, turned, home, moved in saved:
             back = rel.inverted()
             me.vertices.foreach_set("co", co)
@@ -1270,7 +1318,7 @@ def placed(objs, arm_obj):
                 now = array.array("f", [0.0]) * len(nor)
                 att.data.foreach_get("vector", now)
                 # A stash that changed was restamped from the file, which holds the mesh placed.
-                att.data.foreach_set("vector", nor if now == turned
+                att.data.foreach_set("vector", nor if now in (turned, nor)
                                      else _turned_normals(back, now))
             now = obj.get("vtmb_orig_co")
             now = list(now) if now is not None else None
@@ -1398,7 +1446,7 @@ def stamp_appended(d, rows, arm_obj=None):
     model rather than appending another."""
     eyes = eyeball_objects(arm_obj) if arm_obj is not None else {}
     for row in rows:
-        obj, me = row["object"], row["object"].data
+        obj, me = row["object"], _scene_mesh(row["object"])
         obj["vtmb_index"] = _flat_index(d, row["bodypart"])
         for vol in arm_obj.children_recursive if arm_obj is not None else ():
             if vol.get(VOLUME_MESH_KEY) == obj:
@@ -1479,17 +1527,18 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
     """None once `obj` carries an import's stamps of `w`'s model `mo`, else why not. A
     vertex written twice claims its original's copy, else the first."""
     from . import blender_scratch as scratch_mod
-    me = obj.data
+    me = _scene_mesh(obj)
     if mo is None:
         return "the file as written has no model for it"
-    if any(o.data is me and o is not obj for o in bpy.data.objects):
+    if any(_scene_mesh(o) == me and o != obj for o in bpy.data.objects if o.type == "MESH"):
         return "its mesh is shared with another object, and one set of tags cannot number both"
     verts = w.vertices(mo)
     counts = [x.numvertices for x in mo.meshes]
     spec = obj.get("vtmb_meshes")
     tags = rows = None
     if runs is None:
-        ident = scratch_mod.identity_map(obj, me)
+        # `vtmb_orig_co` moves with the mesh being written, which can be a copy of `me`.
+        ident = scratch_mod.identity_map(obj, obj.data)
         if ident is None and len(me.vertices) == len(verts):
             ident = {j: j for j in range(len(verts))}
         if ident is None:
@@ -1631,7 +1680,7 @@ def renamed_models(m, source):
     """
     out = {}
     for key, obj in mesh_objects(m, source).items():
-        me = obj.data
+        me = _scene_mesh(obj)
         was = me.get("vtmb_model_label")
         if was is not None and me.name != was:
             out[key] = me.name

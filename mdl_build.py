@@ -2726,16 +2726,23 @@ def _cofactor(L):
             [b * f - c * e, c * d - a * f, a * e - b * d]]
 
 
+def _det(place):
+    """The determinant of `place`'s 3x3."""
+    L = [row[:3] for row in place[:3]]
+    return sum(x * y for x, y in zip(L[0], _cofactor(L)[0]))
+
+
 def turn_tangents(tb, place):
     """`tb` with each record's direction carried through `place`'s 3x3 and made unit again.
-    `w` is kept: `placed` refuses a transform that mirrors."""
+    `w` changes sign where `place` mirrors, as the cross product it scales turns around."""
     L = [row[:3] for row in place[:3]]
+    side = -1.0 if _det(L) < 0.0 else 1.0
     out = bytearray(tb)
     for o in range(0, len(tb) - 15, 16):
         x, y, z, w = struct.unpack_from("<4f", tb, o)
         t = _unit([L[r][0] * x + L[r][1] * y + L[r][2] * z for r in range(3)])
         if t is not None:
-            struct.pack_into("<4f", out, o, t[0], t[1], t[2], w)
+            struct.pack_into("<4f", out, o, t[0], t[1], t[2], w * side)
     return bytes(out)
 
 
@@ -2747,7 +2754,8 @@ def _placed_moved(filetype, donor, new, n, place, carry, quant_offset, quant_sca
                            quant_scale)
     nv = M.decode_vertices(filetype, new, 0, n, quant_offset, quant_scale)
     L = [row[:3] for row in place[:3]]
-    C = _cofactor(L)
+    side = -1.0 if _det(L) < 0.0 else 1.0
+    C = [[x * side for x in row] for row in _cofactor(L)]
     tol = _PLACED_NRM.get(filetype, _PLACED_NRM[0])
     out = set()
     for i in range(n):
@@ -3176,6 +3184,9 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
     old_tb = mr.extra.get("tangents") or b""
     if place is not None and old_ft == 0:
         old_tb = turn_tangents(old_tb, place)
+        if donor_tris is not None and _det(place) < 0.0:
+            # The scene's faces come wound the other way, which edits none of them.
+            donor_tris = [tuple(reversed(t)) for t in donor_tris]
     vb, tb, offset, faces, retang = bytearray(), bytearray(), 0, [], 0
     flexdrop = flexempty = 0
     for k, (material, verts, tris) in enumerate(meshes):

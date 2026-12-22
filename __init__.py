@@ -1983,7 +1983,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     root_motion=self.root_motion,
                     root_motion_in_keys=self.root_motion_in_keys)
             one = target not in (ALL, NONE)
-            with blender_export.placed(objs, obj) as moved:
+            with blender_export.placed(objs, obj, _mesh_fields(self)) as moved:
                 r = blender_export.export_actions(
                     context, obj, src, self.filepath, actions, scale=arm_scale,
                     before_write=vet,
