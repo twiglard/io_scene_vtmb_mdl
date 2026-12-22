@@ -424,6 +424,13 @@ def _report_unkeyed_pose(op, got):
                   % blender_export.unkeyed_pose_text(*got))
 
 
+def _report_moving_object(op, names):
+    if names:
+        op.report({"WARNING"}, "not written: %s. An animation holds the bones' movement alone; "
+                               "key the root bone to move the character"
+                  % blender_export.object_motion_text(names))
+
+
 def _section(lay, idname, title, icon="NONE"):
     """A real collapsible header where Blender offers one, else a captioned box.
 
@@ -2002,6 +2009,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
+        _report_moving_object(self, r.get("moving_object"))
         if target != NONE:
             written = set(actions.values()) | set(adds)
             if chained_actions == "write":
@@ -3478,6 +3486,11 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
+        # One that keys no bone is in no animation, so nothing sampled it.
+        _report_moving_object(self, r["moving_object"] + [
+            a.name for a in dict.fromkeys(blender_export.armature_actions(obj))
+            if a.name not in r["moving_object"]
+            and blender_export.is_moving_object(blender_import.action_fcurves(a))])
         _report_placed(self, moved, None, set())
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:

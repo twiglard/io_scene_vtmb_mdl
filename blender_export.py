@@ -496,6 +496,22 @@ def _assigned_curves(ad):
             if bag.slot_handle == ad.action_slot_handle for fc in bag.fcurves]
 
 
+_OBJECT_TRANSFORMS = re.compile("(delta_)?(location|rotation_euler|rotation_quaternion|scale)$"
+                               "|rotation_axis_angle$")
+
+
+def is_moving_object(curves):
+    """Whether the curves move the armature object itself, which no field of the file holds."""
+    return any(_OBJECT_TRANSFORMS.match(fc.data_path)
+               and (len(fc.modifiers) or len({round(k.co[1], 4) for k in fc.keyframe_points}) > 1)
+               for fc in curves)
+
+
+def object_motion_text(names):
+    return "the armature object's own movement in %s%s" % (
+        ", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3))
+
+
 def _channel(obj, path):
     """(owner, name, is a custom property) of an animated path. Raises ValueError where it
     resolves to nothing."""
@@ -540,12 +556,13 @@ class ActionSampler:
 
     `unkeyed_pose` is (action name, bones) where the armature's own action was sampled and
     leaves a transform the user posed without a key, which is written at rest. Else None.
+    `moving_object` names the actions that also move the armature object.
     """
 
     def __init__(self, context, arm_obj):
         self.scene, self.arm_obj = context.scene, arm_obj
         self.saved = self.unkeyed_pose = None
-        self.others = {}
+        self.others, self.moving_object = {}, []
 
     def __enter__(self):
         return self
@@ -578,7 +595,10 @@ class ActionSampler:
         ad = self.arm_obj.animation_data
         ad.action = action
         blender_import._bind_slot(self.arm_obj, action)
-        keyed = {fc.data_path for fc in _assigned_curves(ad)}
+        curves = _assigned_curves(ad)
+        keyed = {fc.data_path for fc in curves}
+        if is_moving_object(curves):
+            self.moving_object.append(action.name)
         # A constraint's influence or a custom property keyed by one action holds its last
         # value for every action after it that leaves it unkeyed.
         for path in keyed:
@@ -3132,6 +3152,9 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 files.append((dest, build_mod.emit(d, checksum=d.checksum, drop=drop)))
             if sampler.unkeyed_pose and sampler.unkeyed_pose[0] in [a for _n, a in wrote]:
                 why.append(unkeyed_pose_text(*sampler.unkeyed_pose))
+            moving = [a for _n, a in wrote if a in sampler.moving_object]
+            if moving:
+                why.append(object_motion_text(moving))
             out.append((dest, wrote, "; ".join(why) or None))
     return out, files
 
@@ -9338,7 +9361,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                              if k not in ("object", "origins", "carry"))
                         for x in appended]
     return {"wrote": wrote, "added": added, "dropped": dropped, "unfitted": unfitted,
-            "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose, "bones": len(m.bones),
+            "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose,
+            "moving_object": sampler.moving_object, "bones": len(m.bones),
             "mesh": mesh, "scene": scene, "bytes": len(data), "was": len(m.d),
             "anims": len(m.anims), "sequences": len(d.seqs),
             "vtx": vtx, "removed": removed, "added_bones": added_bones,
