@@ -3109,8 +3109,18 @@ def _expression_key_warnings(context, arm_obj, filepath):
     return out
 
 
+def _other_characters_actions(arm_obj):
+    """The actions only another armature was imported with, less those this one plays."""
+    others = set().union(*(blender_panel.chain_paths(o) or () for o in bpy.data.objects))
+    others -= blender_panel.chain_paths(arm_obj) or set()
+    played = blender_export.armature_actions(arm_obj)
+    return [a for a in bpy.data.actions if a.get("vtmb_source") and a not in played
+            and os.path.normcase(os.path.normpath(a["vtmb_source"])) in others]
+
+
 def _scratch_actions(arm_obj=None):
-    """Every action keying a bone this armature has, so nothing needs marking up first.
+    """Every action keying a bone this armature has, so nothing needs marking up first, but
+    for `_other_characters_actions`.
 
     Matched on the bone names rather than on `pose.bones` alone: a second rig's actions
     live in the same `bpy.data.actions`, and `sample_action` would assign one to this
@@ -3118,8 +3128,8 @@ def _scratch_actions(arm_obj=None):
     `vtmb_anim_index` where the importer left one and keeps collection order otherwise.
     """
     have = None if arm_obj is None else {b.name for b in arm_obj.data.bones}
-    out = []
-    for a in bpy.data.actions:
+    out, others = [], [] if arm_obj is None else _other_characters_actions(arm_obj)
+    for a in [a for a in bpy.data.actions if a not in others]:
         for fc in blender_import.action_fcurves(a):
             path = fc.data_path
             if not path.startswith('pose.bones["'):
@@ -3486,6 +3496,11 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
+        others = [a.name for a in _other_characters_actions(obj)]
+        if others:
+            self.report({"WARNING"}, "not written, actions of another character: %s%s. Assign one "
+                                     "to this armature or add it as an NLA strip to write it"
+                        % (", ".join(others[:3]), " and more" if len(others) > 3 else ""))
         # One that keys no bone is in no animation, so nothing sampled it.
         _report_moving_object(self, r["moving_object"] + [
             a.name for a in dict.fromkeys(blender_export.armature_actions(obj))
