@@ -2372,6 +2372,8 @@ class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
                             % (e["object"] or e["model"], e["why"],
                                ("%s stayed as the file had it" % " and ".join(moved))
                                if moved else
+                               "its cloth object is the file's, and no other setting on "
+                               "the VTMB cloth panel is written" if e["kept"] else
                                "the file keeps the cloth object the geometry rebuild "
                                "wrote for the new vertex numbering" if e["rebuilt"] else
                                "the file keeps the cloth object it was compiled with, "

@@ -4397,9 +4397,16 @@ def remove_cloth(d, m, source):
     stay where the file has them. With no cloth left the mesh binding arrays at
     `mstudiomesh_t +0x30..+0x38` emit zero and `studiohdr_t.flags` 0x400 clears.
 
+    The box is a setting of the object, so it counts for a model written with the file's
+    mesh too, one whose object is ignored for its stale stamps included.
+
     Answers one (object, model, objects, rows, meshes) per model whose cloth went.
     """
     found = mesh_objects(m, source)
+    stale = {k: _one_model(objs) for k, objs in _model_claims(m, source).items()
+             if k not in found}
+    found.update((k, o) for k, o in stale.items()
+                 if o is not None and o.as_pointer() in _ignored_stale_objects)
     out = []
     for bi, mi, _bp, mo in mesh_mod.models_of(m):
         rec = d.bodyparts[bi].kids[mi]
@@ -4457,7 +4464,7 @@ def cloth_bumpmaps(m, content):
     return hits, unread
 
 
-def cloth_edits(m, source, d, rebuilt=None):
+def cloth_edits(m, source, d, rebuilt=None, kept=()):
     """What each cloth-bound model's scene says that its donor bytes do not.
 
     One entry per model carrying cloth: which of the three authored numbers moved, how many
@@ -4467,7 +4474,8 @@ def cloth_edits(m, source, d, rebuilt=None):
     compiled against simulates the old garment, and nothing on screen says so.
 
     `rebuilt` is {(bodypart, model): `edits["cloth_map"]`} for every model this export's
-    geometry rebuild wrote, whose cloth object names the written numbering.
+    geometry rebuild wrote, whose cloth object names the written numbering. A model in `kept`
+    is written with the file's mesh, so its cloth object is the file's too.
     """
     found = mesh_objects(m, source)
     out = []
@@ -4481,8 +4489,12 @@ def cloth_edits(m, source, d, rebuilt=None):
              "why": None, "scale": None, "sigma": None, "slack": None, "moved": 0,
              "springs": 0, "flattens": False, "sigma_edges": 0,
              "flips": [], "flips_other": [], "pins": None, "pins_why": None,
-             "repin": False, "scene": None, "rebuilt": (bi, mi) in (rebuilt or {})}
+             "repin": False, "scene": None, "rebuilt": (bi, mi) in (rebuilt or {}),
+             "kept": (bi, mi) in kept}
         out.append(e)
+        if e["kept"]:
+            e["why"] = "the model is written as the file has it"
+            continue
         if obj is None:
             e["why"] = "no mesh object in the scene belongs to this model"
             continue
@@ -8319,7 +8331,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     # After the geometry: a rest length is refitted against where the vertex now sits, and
     # a rebuilt model has just moved them.
-    cloth_was = cloth_edits(m, source, d, cloth_maps)
+    cloth_was = cloth_edits(m, source, d, cloth_maps, kept_models)
     cloth = apply_cloth(d, m, source, cloth_was) if write_cloth else None
 
     for (bi, mi), ks in sorted(drops.items()):
