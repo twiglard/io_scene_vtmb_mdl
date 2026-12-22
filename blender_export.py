@@ -7347,6 +7347,7 @@ def read_hulls(arm_obj, m, data, scale, names):
     {"surfaces": {ordinal: rebuilt Surface}, "values": {ordinal: {key: text}}, "joints":
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
     object)], "taken": {name of a hull object that took a solid over: its ordinal},
+    "deleted": [the names in "drop" whose hull object is gone from the scene],
     "rebuilt": [(solid, volume was, volume now)], "edited": [(solid, key, was, now)]}, keys
     as `phy.edit_solids` takes them."""
     if not arm_obj.get("vtmb_phy_solids"):
@@ -7387,7 +7388,7 @@ def read_hulls(arm_obj, m, data, scale, names):
                        for n in names_k[:3]])
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
-           "rebuilt": [], "edited": []}
+           "deleted": [], "rebuilt": [], "edited": []}
     free = {}
     for k, kv in enumerate(solids):
         if k not in claims and k not in gone_bone:
@@ -7405,6 +7406,7 @@ def read_hulls(arm_obj, m, data, scale, names):
         label = kv.get("name", "")
         if k not in claims:
             out["drop"].append(label)
+            out["deleted"].append(label)
             continue
         o, fb = claims[k][0]
         if fb != low.get(label.lower()):
@@ -7895,9 +7897,12 @@ def drop_solids_or_ask(data, removed, h, moves, m, pairs):
     """`phy.drop_solids` over the solids of the bones in `removed` and of the hulls
     `read_hulls` found taken away (`h`), asking where that leaves the ragdoll in more pieces
     than the file had: join them, or keep the solids of the hulls whose bones are still in
-    `m`, where that alone holds the pieces together. (`drop_solids`' four values, (root,
-    [solids joined to it]) or None), names as in the file."""
+    `m`, where that alone holds the pieces together. A removed bone's solid whose hull
+    object is gone too is dropped, whatever `moves` has for it. (`drop_solids`' four values,
+    (root, [solids joined to it]) or None), names as in the file."""
     removed, hulls = list(removed), list(h.get("drop", ()))
+    deleted = {n.lower() for n in h.get("deleted", ())}
+    moves = {b: v for b, v in (moves or {}).items() if b.lower() not in deleted}
     try:
         return phy_mod.drop_solids(data, removed + hulls, moves) + (None,)
     except phy_mod.RagdollSplit as e:
@@ -7932,10 +7937,14 @@ def drop_solids_or_ask(data, removed, h, moves, m, pairs):
                         "The .phy keeps the hull and the joints the file has there, as if the "
                         "hull object were still in the scene, and the rest is written as the "
                         "scene has it"))
-    bones = [n for n in split.above if n.lower() not in taken_off]
+    bones = [n for n in split.above if n.lower() not in taken_off | deleted]
+    both = [n for n in split.above if n.lower() in deleted - taken_off]
     hulled = [n for n in split.above if n.lower() in taken_off]
     what = " and ".join(
         (["the bone%s %s" % ("" if len(bones) == 1 else "s", shown(bones))] if bones else [])
+        + (["the bone%s %s and %s" % ("" if len(both) == 1 else "s", shown(both),
+                                       "its collision hull" if len(both) == 1
+                                       else "their collision hulls")] if both else [])
         + (["the collision hull%s of %s" % ("" if len(hulled) == 1 else "s", shown(hulled))]
            if hulled else []))
     got = ask("ragdoll_split_by_deletion", shown(split.above),
