@@ -2203,7 +2203,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"WARNING"},
                         "%s: rebuilt from the scene as answered, without %s. The file "
                         "then lacks them. The question was: %s"
-                        % (name, " and ".join(lost), why))
+                        % (name, blender_export.listed(lost), why))
         for name, c in mesh["cloth_rebuilt"]:
             self.report({"WARNING"},
                         "%s: this model's cloth was regenerated for the vertices the edit "
@@ -2923,6 +2923,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"INFO"}, "eyeball %d of model %r removed, its empty and its eye's "
                                   "faces both gone; any later eyeball of the model moves "
                                   "down and its eye mesh follows" % (i, model))
+        for name in scene.get("lids_unstamped") or ():
+            self.report({"INFO"}, "%r has no lid flexes and no lid targets now, as its record "
+                                  "in the file" % name)
         for name in scene.get("eyes_unstamped") or ():
             self.report({"INFO"}, "%r is an ordinary empty now, since its eyeball was removed "
                                   "as answered" % name)

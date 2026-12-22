@@ -2536,25 +2536,30 @@ def rebased_box(model, place):
             tuple(f32.unpack(f32.pack(s * model.quant_scale[c]))[0] for c in range(3)))
 
 
-def _has_lid_morph_only_on_model(d, bi, mi):
-    """Whether an eyeball names a lid morph whose flex records only this model carries,
-    which `face_flexes_refused` asks about once they are dropped."""
+def _eyes_with_lid_morphs_only_on_model(d, bi, mi):
+    """The eyeball records naming a lid morph whose flex records only this model carries."""
     def flexdescs(mr):
         return {struct.unpack_from("<i", f.raw, 0)[0] for mesh in mr.kids for f in mesh.kids}
     here = flexdescs(d.bodyparts[bi].kids[mi])
-    elsewhere = set()
     for pi, bp in enumerate(d.bodyparts):
         for qi, mr in enumerate(bp.kids):
             if (pi, qi) != (bi, mi):
-                elsewhere |= flexdescs(mr)
+                here -= flexdescs(mr)
+    out = []
     for bp in d.bodyparts:
         for mr in bp.kids:
             for e in (mr.extra or {}).get("eyes") or ():
                 ids = struct.unpack_from("<6i", e.raw, 0x44) + struct.unpack_from(
                     "<2i", e.raw, 0x74)
-                if any(ids) and any(i in here and i not in elsewhere for i in ids[6:]):
-                    return True
-    return False
+                if any(ids) and any(i in here for i in ids[6:]):
+                    out.append(e)
+    return out
+
+
+def listed(texts):
+    """`texts` as "a", "a and b" or "a, b and c"."""
+    texts = list(texts)
+    return " and ".join([", ".join(texts[:-1])] * (len(texts) > 1) + texts[-1:])
 
 
 def _offer_rebuild_within_vertex_limit(asked, choices, rebuild, meshes):
@@ -2768,15 +2773,21 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             carries.append("a cloth binding, which is one entry per vertex per row")
         if carries:
             asked = ("%s: the file's own vertex numbering could not be recovered -- %s -- "
-                     "and this model carries %s" % (obj.name, why, " and ".join(carries)))
+                     "and this model carries %s%s"
+                     % (obj.name, why, " and ".join(carries),
+                        ". The scene has %s, which names no mesh of the file" % new_faces
+                        if new_faces else ""))
             choices = [("keep", "Keep the file's mesh",
                         "%s's model is written as the file has it, and the rest as the scene "
                         "has it" % obj.name)]
             if mismatch is not None:
                 asked += ". Nor can the model be rebuilt without them, with " + mismatch
-            elif not has_flexes or not _has_lid_morph_only_on_model(d, bi, mi):
-                lacks = " and ".join(w for w, on in (
+            else:
+                lidded = _eyes_with_lid_morphs_only_on_model(d, bi, mi) if has_flexes else []
+                lacks = listed(w for w, on in (
                     ("its morph targets", has_flexes),
+                    ("the lid flexes of %d eyeball%s naming them"
+                     % (len(lidded), "" if len(lidded) == 1 else "s"), bool(lidded)),
                     ("its cloth binding", bool(cloth))) if on)
                 asked = _offer_rebuild_within_vertex_limit(asked, choices, (
                     "rebuild", "Rebuild it without them",
@@ -2834,8 +2845,13 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                        len(cl["meshes"]), "" if len(cl["meshes"]) == 1 else "es"))
         mr.extra["cloth"] = None
     if drop_flexes:
+        edits["lids_dropped"] = _eyes_with_lid_morphs_only_on_model(d, bi, mi)
         n = build_mod.clear_flexes(d, bi, mi)
         lost.append("its %d morph-target record%s" % (n, "" if n == 1 else "s"))
+        n = len(edits["lids_dropped"])
+        if n:
+            lost.append("the lid flexes and lid targets of %d eyeball%s"
+                        % (n, "" if n == 1 else "s"))
     faces, edits["tangents"], flex, edits["cloth"] = build_mod.replace_model(
         d, bi, mi, meshes, donor_tris=donor_tris,
         carry=carry if kept else None, flips=flips, place=place)
@@ -4234,8 +4250,9 @@ def read_materials(m, source, family=0, rows=None):
     return out, moved, gone
 
 
-def new_materials(m, source):
-    """Blender material slot names on this file's meshes that no file mesh maps to.
+def new_materials(m, source, kept=()):
+    """Blender material slot names on this file's meshes that no file mesh maps to, less
+    those of the models in `kept`, which are written with the file's mesh.
 
     `obj["vtmb_meshes"]` records the slot each file mesh landed in, so a slot outside that
     set is one the scene added. Whether anything then references the record is a separate
@@ -4243,9 +4260,9 @@ def new_materials(m, source):
     `mstudiotexture_t` no strip group reaches, so an unused record is legal.
     """
     out, seen = [], set()
-    for (_bi, _mi), obj in sorted(mesh_objects(m, source).items()):
+    for key, obj in sorted(mesh_objects(m, source).items()):
         stash = obj.get("vtmb_meshes")
-        if not stash:
+        if not stash or key in kept:
             continue
         # Resolved the same way `read_materials` resolves it, or a reorder makes every
         # slot look like one the scene added and the export appends the whole set again.
@@ -4971,20 +4988,26 @@ def face_flexes_refused(d):
         return
     if mouth_bad:
         del d.mouths[:]
-    for e, _ids in eyes:
+    _clear_lid_flexes(d, [e for e, _ids in eyes],
+                      mouth_bad + [i for _e, ids in eyes for i in ids])
+
+
+def _clear_lid_flexes(d, eyes, unmade):
+    """Each eyeball record in `eyes` with no lid flexes and no lid targets. A flexdesc in
+    `unmade` that the face pass appended goes where nothing names it any more."""
+    for e in eyes:
         struct.pack_into("<6i6f2i", e.raw, 0x44, *([0] * 6 + [0.0] * 6 + [0] * 2))
-    named_now = {struct.unpack_from("<i", r.raw, 0)[0] for r in d.flexrules}
+    named = {struct.unpack_from("<i", r.raw, 0)[0] for r in d.flexrules}
     for r in d.flexrules:
         ops = r.extra.get("ops") or b""
-        named_now.update(v for op, v in struct.iter_unpack("<2i", bytes(ops))
-                         if op == mdl_mod.STUDIO_FETCH2)
-    named_now |= keys | build_mod.driven_flexdescs(d)
-    named_now.update(struct.unpack_from("<i", r.raw, 16)[0] for r in d.mouths)
-    # A slot the face pass appended for these names goes, as it would never have been
-    # appended. The file's own slots stay where they are.
-    gone = [i for _e, ids in eyes for i in ids] + mouth_bad
-    build_mod.drop_flexdescs(d, {i for i in gone
-                                 if i >= d.file_flexdesc_count and i not in named_now})
+        named.update(v for op, v in struct.iter_unpack("<2i", bytes(ops))
+                     if op == mdl_mod.STUDIO_FETCH2)
+    named |= {struct.unpack_from("<i", f.raw, 0)[0] for bp in d.bodyparts for mr in bp.kids
+              for mesh in mr.kids for f in mesh.kids} | build_mod.driven_flexdescs(d)
+    named.update(struct.unpack_from("<i", r.raw, 16)[0] for r in d.mouths)
+    # The file's own slots stay where they are.
+    build_mod.drop_flexdescs(d, {i for i in unmade
+                                 if i >= d.file_flexdesc_count and i not in named})
 
 
 # The three lid-flex name sets the corpus carries, and there is no fourth: over the 602
@@ -6376,6 +6399,21 @@ def restamp_eyeballs(m, arm_obj, source, face, appended, appended_at):
             else:
                 del mesh_obj["vtmb_eye_slots"]
     return unstamped
+
+
+def unstamp_lid_flexes(d, m, arm_obj, records):
+    """Each eyeball empty whose record is in `records`, which the file written over the donor
+    holds with no lid flexes, given none either, or the next export would ask about them.
+    Answers their names. After `restamp_eyeballs`."""
+    eyes, out = eyeball_objects(arm_obj), []
+    for bi, mi, _bp, mo in mesh_mod.models_of(m) if records else ():
+        for i, rec, eye in _eye_pairs(d.bodyparts[bi].kids[mi].extra.get("eyes") or [],
+                                      eyes.get(mo.name) or []):
+            if eye is not None and any(rec is x for x in records):
+                eye["vtmb_eyeball_lidflexes"] = []
+                eye["vtmb_eyeball_uppertarget"] = eye["vtmb_eyeball_lowertarget"] = [0.0] * 3
+                out.append(eye.name)
+    return out
 
 
 def blanks_here(arm_obj, source):
@@ -9653,8 +9691,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scene["requantised"] = rebase["widened"]
         scene["root_turned"] = [d.bones[k].name for k in rebase["root_turned"]]
     # The table before the renames, so a slot showing a record a cell added reads through
-    # the row that names it, and before new_materials, whose records append a column to
-    # every row this replaces.
+    # the row that names it.
     family = None
     if anim_only:
         face = {"eye_gone": {}, "eye_at": {}, "eyes_added_at": {}, "materials": [],
@@ -9690,16 +9727,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if 0 <= ref < len(d.textures) and d.textures[ref].name != name:
                 d.textures[ref].name = name
                 scene["materials"] += 1
-        # After the rename loop, so a slot renamed onto an existing texture is a rename and
-        # not an addition. `cdtexture` has already been applied to d.cdtextures above, so None
-        # here leaves the list the scene asked for alone.
-        have = {t.name for t in d.textures}
-        for name in new_materials(m, source):
-            if name in have:
-                continue
-            build_mod.add_material(d, name, None)
-            have.add(name)
-            scene["added_materials"].append(name)
         sp = apply_springbones(d, m, arm_obj)
         scene["springs"] = sp["changed"]
         for key in ("ends", "switched", "unclaimed", "added", "removed", "stamps",
@@ -9886,6 +9913,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     mesh["in_place"] = [scene_objs[key].name for key in sorted(cells)]
     bone_index = {b.name: b.index for b in m.bones}
     cloth_maps, numbering, flexes_left_out, remade_cloth = {}, {}, set(), set()
+    # The eyeball records whose lid morphs went with a rebuild the user answered.
+    lids_dropped = []
     # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.
     if family is None:
         family = int(arm_obj.get("vtmb_skin_family") or 0)
@@ -9945,6 +9974,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["left_out_on_rebuild"].append((obj.name, lost, asked))
             if flexes_gone:
                 flexes_left_out.add((bi, mi))
+                lids_dropped += edits["lids_dropped"]
         ce = edits.get("cloth")
         if ce and ce.get("rigid"):
             mesh["cloth_rigid"].append((obj.name, ce["rigid"], ce["why"]))
@@ -9958,6 +9988,14 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         elif ce:
             mesh["cloth_rebuilt"].append((obj.name, ce))
 
+    # After the questions, since a kept model draws nothing of a slot the scene added.
+    # `cdtexture` is in d.cdtextures already, and None leaves that list alone.
+    have = {t.name for t in d.textures}
+    for name in () if anim_only else new_materials(m, source, kept_models):
+        if name not in have:
+            build_mod.add_material(d, name, None)
+            have.add(name)
+            scene["added_materials"].append(name)
     # After the donor's own models, so every stamped `vtmb_index` keeps its model.
     appended, add_faces, mesh["not_appended"] = append_models(
         d, new_objs, bone_index, family, scene["added_materials"], scale)
@@ -10026,6 +10064,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     mesh["flex_undriven"] = build_mod.undriven_flexes(d)
     # After the keys and the rules, which come later here than the face pass and can make a
     # name a face record appended.
+    if lids_dropped:
+        _clear_lid_flexes(d, lids_dropped, [
+            i for e in lids_dropped for i in (*struct.unpack_from("<6i", e.raw, 0x44),
+                                              *struct.unpack_from("<2i", e.raw, 0x74))])
     face_flexes_refused(d)
 
     # After the geometry: a rest length is refitted against where the vertex now sits, and
@@ -10148,6 +10190,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
                                                        eyes["at"])
+            scene["lids_unstamped"] = unstamp_lid_flexes(d, m, arm_obj, lids_dropped)
     mesh["appended"] = [dict((k, v) for k, v in x.items()
                              if k not in ("object", "origins", "carry"))
                         for x in appended]
