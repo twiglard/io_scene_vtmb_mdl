@@ -5551,8 +5551,15 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                 continue
             b = []
             for o in ends:
-                b.append(_accessory_bone(o, m, arm_obj, bmap, "cloth capsule end",
-                                         file_rec is not None, True))
+                try:
+                    b.append(_accessory_bone(o, m, arm_obj, bmap, "cloth capsule end",
+                                             file_rec is not None, True))
+                except Question as q:
+                    # Leave drops the other end too, which _ask_about_empty's text omits.
+                    q.choices = [(v, label, "Neither end of capsule %d on model %d is "
+                                  "written, and the rest as the scene has it" % (key[1], gi)
+                                  if v == "leave" else text) for v, label, text in q.choices]
+                    raise
                 if b[-1] in ("keep", "leave"):
                     break
             if b[-1] == "keep":
