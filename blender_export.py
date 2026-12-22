@@ -1220,19 +1220,40 @@ def ignored_stale_models(m, source):
 PLACED_TOL = 1e-6
 
 
-def _mirror_mesh(me, rel):
-    """`me` through `rel`, which mirrors, with each face wound the other way so it still faces
-    out. `flip_normals` keeps a face's first corner and turns the rest around."""
+def _has_nonuniform_scale(rel):
+    """Whether the 4x4 `rel` changes angles."""
+    lin = rel.to_3x3()
+    gram = lin.transposed() @ lin
+    mean = (gram[0][0] + gram[1][1] + gram[2][2]) / 3.0
+    return any(abs(gram[r][c] - mean * (r == c)) > 1e-5 * mean
+               for r in range(3) for c in range(3))
+
+
+def _corner_normals(me):
+    nor = array.array("f", [0.0]) * (len(me.loops) * 3)
+    me.corner_normals.foreach_get("vector", nor)
+    return nor
+
+
+def _flipped_corners(me):
+    """The corner `me.flip_normals()` puts at each corner. It keeps a face's first corner and
+    turns the rest around."""
+    return [p.loop_start + (-i % p.loop_total) for p in me.polygons for i in range(p.loop_total)]
+
+
+def _transform_mesh(me, rel):
+    """`me` through `rel`, shaded as the viewport shades an object moved by `rel`. A mirror
+    winds each face the other way so it still faces out. Blender keeps custom normals relative
+    to the faces, which a mirror or a non-uniform scale bends, so those are set again."""
+    mirrored = rel.determinant() < 0
     turned = None
-    if me.has_custom_normals:
-        nor = array.array("f", [0.0]) * (len(me.loops) * 3)
-        me.corner_normals.foreach_get("vector", nor)
-        turned = _turned_normals(rel, nor)
+    if me.has_custom_normals and (mirrored or _has_nonuniform_scale(rel)):
+        turned = _turned_normals(rel, _corner_normals(me))
     me.transform(rel, shape_keys=True)
-    me.flip_normals()
+    if mirrored:
+        me.flip_normals()
     if turned is not None:
-        order = [p.loop_start + (-i % p.loop_total)
-                 for p in me.polygons for i in range(p.loop_total)]
+        order = _flipped_corners(me) if mirrored else range(len(me.loops))
         me.normals_split_custom_set([turned[i * 3:i * 3 + 3] for i in order])
 
 
@@ -1325,17 +1346,17 @@ def _take_applied_transform(obj):
 
 @contextlib.contextmanager
 def placed(objs, arm_obj, fields=("positions", "normals")):
-    """Each mesh object's transform relative to the armature, baked into its vertices and
-    shape keys for one export as Ctrl+A would, then the saved arrays written back.
+    """Each mesh object's transform relative to the armature, baked into its vertices, shape
+    keys and normals for one export, then the saved arrays written back.
 
     Every reader takes `co` in mesh space, and the file holds the mesh where the viewport
-    draws it. Custom normals are stored relative to the faces, so a rotation turns them and
-    a non-uniform scale bends them as Ctrl+A does. The importer's stashes are mesh space
+    draws it, shaded as the viewport shades it. The importer's stashes are mesh space
     too and move with it: `NORMAL_ATTR` is what `_one_normal` writes for a vertex on no
     live face and for one within `NORMAL_EPS` of it, and `vtmb_orig_co` is what
     `identity_map` measures a duplicated vertex against. Yields one dict per object moved.
     A mirroring move, or a move of a mesh another object shares, asks whether to write the
-    object at its mesh-local positions or to move a temporary copy of the mesh. `fields` is
+    object at its mesh-local positions or to move a temporary copy of the mesh. A non-uniform
+    scale is made on a copy too, since it sets the custom normals again. `fields` is
     what the export writes of a mesh, a mirror needing both positions and normals. Without
     positions every move is made on a copy, `_mesh_at_file_placement` reading the original.
     """
@@ -1378,17 +1399,17 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
                      "mesh in the scene" % (obj.name, ", ".join(users)))]) == "local":
                 continue
             moved_as_copy.add(obj.as_pointer())
-        if "positions" not in fields:
+        stretched = _has_nonuniform_scale(rel)
+        if stretched or "positions" not in fields:
             moved_as_copy.add(obj.as_pointer())
         lin = rel.to_3x3()
-        s = rel.to_scale()
         todo.append((obj, rel, {
             "object": obj.name,
             "matrix": tuple(tuple(rel[r][c] for c in range(4)) for r in range(4)),
             "offset": tuple(rel.translation),
             "turned": any(abs(lin[r][c] - (r == c)) > PLACED_TOL
                           for r in range(3) for c in range(3)),
-            "stretched": max(s) - min(s) > PLACED_TOL * max(s)}))
+            "stretched": stretched}))
     saved = []
     try:
         for obj, rel, _row in todo:
@@ -1411,10 +1432,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             home = obj.get("vtmb_orig_co")
             home = list(home) if home is not None else None
             turned = moved = None
-            if rel.determinant() < 0:
-                _mirror_mesh(me, rel)
-            else:
-                me.transform(rel, shape_keys=True)
+            _transform_mesh(me, rel)
             if nor is not None:
                 turned = _turned_normals(rel, nor)
                 att.data.foreach_set("vector", turned)
@@ -1465,7 +1483,7 @@ def _mesh_at_file_placement(obj, held):
     try:
         if held is not None:
             rel = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
-            me.transform(rel, shape_keys=True)
+            _transform_mesh(me, rel)
             stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
             if stash:
                 me.attributes[NORMAL_ATTR].data.foreach_set(
