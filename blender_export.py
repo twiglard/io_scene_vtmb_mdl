@@ -22,6 +22,7 @@ import math
 import os
 import re
 import shutil
+import random
 import struct
 import tempfile
 import types
@@ -1207,6 +1208,93 @@ def _mirror_mesh(me, rel):
         me.normals_split_custom_set([turned[i * 3:i * 3 + 3] for i in order])
 
 
+def _affine_fit(pairs):
+    """The 4x4 as rows of Python floats that carries the first point of each pair closest to
+    the second, or None where the first points lie in one plane."""
+    n = len(pairs)
+    home, now = ([sum(pair[k][c] for pair in pairs) / n for c in range(3)] for k in (0, 1))
+    S, T = [[0.0] * 3 for _ in range(3)], [[0.0] * 3 for _ in range(3)]
+    for p, q in pairs:
+        for c in range(3):
+            for r in range(3):
+                S[r][c] += (p[r] - home[r]) * (p[c] - home[c])
+                T[r][c] += (q[r] - now[r]) * (p[c] - home[c])
+    C = build_mod._cofactor(S)
+    det = sum(x * y for x, y in zip(S[0], C[0]))
+    if det <= 1e-12 * (S[0][0] + S[1][1] + S[2][2]) ** 3:
+        return None
+    L = [[sum(T[r][k] * C[c][k] for k in range(3)) / det for c in range(3)] for r in range(3)]
+    return [row + [now[r] - sum(row[c] * home[c] for c in range(3))] for r, row in enumerate(L)]
+
+
+def _transform_applied(obj):
+    """The 4x4 that Object > Apply put into `obj`'s mesh since the export stashed its vertex
+    positions, or None: the one move that carries more than half of the tagged vertices from
+    their stashed place to where they are, and leaves no other vertex where it was."""
+    from . import blender_scratch as scratch_mod
+    home = obj.get("vtmb_orig_co")
+    tags = scratch_mod._point_ints(obj.data, "vtmb_orig")
+    if home is None or tags is None:
+        return None
+    home = list(home)
+    pairs = [(home[j * 3:j * 3 + 3], tuple(v.co)) for v, j in zip(obj.data.vertices, tags)
+             if 0 <= j and j * 3 + 3 <= len(home)]
+    if len(pairs) < 8:
+        return None
+    # Ten times what float32 leaves of the largest coordinate after one transform.
+    tol = 1e-5 * max(1.0, max(abs(x) for pair in pairs for p in pair for x in p))
+
+    def is_at(p, q):
+        return all(abs(a - b) <= tol for a, b in zip(p, q))
+
+    left = [p for p, q in pairs if is_at(p, q)]
+    if len(left) * 2 > len(pairs):
+        return None
+    # An edited vertex among the few drawn spoils a fit, so several draws are made.
+    rng = random.Random(0)
+    some = rng.sample(pairs, min(200, len(pairs)))
+    for _try in range(60):
+        move = _affine_fit(rng.sample(pairs, 4))
+
+        def moved(p):
+            return [sum(row[c] * p[c] for c in range(3)) + row[3] for row in move]
+
+        if move is None or sum(is_at(moved(p), q) for p, q in some) * 5 < len(some) * 2:
+            continue
+        fits = [(p, q) for p, q in pairs if is_at(moved(p), q)]
+        if len(fits) * 2 <= len(pairs):
+            continue
+        move = _affine_fit(fits)
+        if move is None or not all(is_at(moved(p), p) for p in left):
+            return None
+        return mathutils.Matrix(move + [[0.0, 0.0, 0.0, 1.0]])
+    return None
+
+
+def _take_applied_transform(obj):
+    """What Object > Apply leaves behind when it moves the vertices, moved with them: the
+    stashed normals, the stashed positions, and the placement the file holds the mesh at."""
+    move = _transform_applied(obj)
+    if move is None or not move.determinant():
+        return
+    me, back = obj.data, move.inverted()
+    att = me.attributes.get(NORMAL_ATTR)
+    if att is not None and att.data_type == "FLOAT_VECTOR":
+        nor = array.array("f", [0.0]) * (len(att.data) * 3)
+        att.data.foreach_get("vector", nor)
+        att.data.foreach_set("vector", _turned_normals(move, nor))
+    for o in [obj] + _mesh_sharers(obj):
+        if o.get("vtmb_orig_co") is None:
+            continue
+        reach = max(1.0, max(abs(x) for x in o["vtmb_orig_co"]))
+        o["vtmb_orig_co"] = _moved_points(move, list(o["vtmb_orig_co"]))
+        held = o.pop(PLACEMENT_KEY, None)
+        held = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)]) @ back if held else back
+        if any(abs(held[r][c] - (r == c)) > PLACED_TOL * (reach if c == 3 else 1.0)
+               for r in range(3) for c in range(4)):
+            o[PLACEMENT_KEY] = [x for row in held for x in row]
+
+
 @contextlib.contextmanager
 def placed(objs, arm_obj, fields=("positions", "normals")):
     """Each mesh object's transform relative to the armature, baked into its vertices and
@@ -1227,6 +1315,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     written = {o.as_pointer() for o in objs}
     todo, moved_as_copy = [], set()
     for obj in objs:
+        _take_applied_transform(obj)
         rel = inv @ obj.matrix_world
         if all(abs(rel[r][c] - (r == c)) <= PLACED_TOL for r in range(4) for c in range(4)):
             continue
