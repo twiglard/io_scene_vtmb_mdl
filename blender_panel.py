@@ -3385,8 +3385,7 @@ def _stash_name(arm_obj, act):
         return act.name
     keys = ("vtmb_anim_name", "vtmb_anim_index", "vtmb_source", blender_import.IMPORT)
     alike = [a for a in bpy.data.actions if all(a.get(k) == act.get(k) for k in keys)]
-    first = min(alike, key=lambda a: (a.name != was, len(a.name), a.name))
-    return str(was) if first == act else act.name
+    return str(was) if blender_export.first_of_copies(alike, was) == act else act.name
 
 
 def _action_seqs(arm_obj, act):

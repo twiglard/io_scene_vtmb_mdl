@@ -1719,7 +1719,8 @@ class _Cells(object):
     The name decides, as `match_indices` has it on the donor path: an action called what
     the cell says, from this file or from none. Failing that, the one action this file
     stamped with that animation name, which is a rename. A name the file carried twice
-    is matched by `blend_index`, the file's own index, since the name cannot say which.
+    is matched by `blend_index`, the file's own index, since the name cannot say which. Of
+    an action and copies made of it, which share both stamps, `first_of_copies` answers.
     """
 
     def __init__(self, arm_obj, written):
@@ -1738,10 +1739,9 @@ class _Cells(object):
         being written is a candidate at all, which is what leaves a sequence out."""
         got = self.stamped.get(name) or []
         if len(got) > 1:
-            hit = [a for i, _n, a in got
-                   if hint is not None and i is not None and int(i) == int(hint)]
-            if len(hit) == 1:
-                return hit[0], None
+            hit = [x for x in got if hint is None or x[0] is None or int(x[0]) == int(hint)]
+            if hit and hit[0][0] is not None and len({x[0] for x in hit}) == 1:
+                return export_mod.first_of_copies(hit, name, lambda x: x[1])[2], None
             return None, ("animation %r, which the file carried %d times -- actions %s -- "
                           "and the stash does not say which"
                           % (name, len(got), ", ".join(sorted(n for _i, n, _a in got))))

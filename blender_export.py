@@ -4322,6 +4322,12 @@ def appended_names(anim_names, actions):
         a.name for a in bpy.data.actions if not a.get("vtmb_source"))])
 
 
+def first_of_copies(actions, anim_name, name_of=lambda act: act.name):
+    """Which of an imported action and the copies made of it since is the imported one: the
+    one called after the animation, else the one with the shortest name."""
+    return min(actions, key=lambda x: (name_of(x) != anim_name, len(name_of(x)), name_of(x)))
+
+
 def split_unwritten(unwritten, adding):
     """(rows an append would take, rows nothing takes).
 
