@@ -8212,6 +8212,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             list(tri.elements()) if tri else None, place=placed.get(obj.name),
             empty=eye_drops.get((bi, mi), ()))
         if rebuilt is None:
+            kept_models.add((bi, mi))
             continue
         faces, unskinned, kept, edits = rebuilt
         if (bi, mi) in eye_drops:
@@ -8297,7 +8298,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         found = mesh_objects(m, source)
         for (bi, mi, _bp, _mo) in mesh_mod.models_of(m):
             obj = found.get((bi, mi))
-            if obj is None or (bi, mi) in flexes_left_out or (bi, mi) in emptied:
+            if obj is None or (bi, mi) in flexes_left_out | emptied | kept_models:
                 continue
             k, r, skipped, why, two = shape_key_flexes(d, obj, bi, mi, scale)
             mesh["flex_carried"].extend(two["carried"])
