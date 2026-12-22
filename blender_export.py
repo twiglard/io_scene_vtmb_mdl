@@ -4960,6 +4960,7 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     for run, mesh_tris in zip(origins, tris):
         corners += [tuple(base + j for j in t) for t in mesh_tris]
         base += len(run)
+    drawn = corners
     corners = _sides_split_alike(obj.data, corners, vertex, of)
     flips = scratch_mod.flip_flags(obj, vertex)
     whole = isinstance(flips, bool)
@@ -5023,7 +5024,11 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
                                if of[a] in index and of[b] in index})
     # A pin beside no free particle stays unbound, as on the shipped objects, so a triangle
     # of pins alone keeps its strip group and the morphs that group draws.
-    moved = set(p for f in faces if max(f) >= npin for p in f)
+    moved = set()
+    for t in drawn:
+        f = [index.get(of[j], -1) for j in t]
+        if max(f) >= npin:
+            moved.update(f)
     bind, base = {}, 0
     for k, run in enumerate(origins):
         here = [index.get(p) for p in of[base:base + len(run)]]
