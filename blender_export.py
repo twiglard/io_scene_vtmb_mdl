@@ -2178,6 +2178,16 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     if remake:
         mr.extra["cloth"] = None
     asked = None
+    problems = []
+    if not kept:
+        runs, origins, problems = _runs_by_file_mesh(obj, runs, origins, len(mr.kids))
+        carry = [None] * len(runs)
+    mismatch = None
+    if problems or len(runs) != len(mr.kids):
+        mismatch = ("%d meshes in the scene against %d in bodypart %d model %d%s; the file's "
+                    "mesh partition is what the .vtx indexes" % (
+                        len(runs), len(mr.kids), bi, mi,
+                        ", where " + " and ".join(problems) if problems else ""))
     if not kept:
         carries = []
         has_flexes = any(x.kids for x in mr.kids)
@@ -2191,7 +2201,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             choices = [("keep", "Keep the file's mesh",
                         "%s's model is written as the file has it, and the rest as the scene "
                         "has it" % obj.name)]
-            if not has_flexes or not _has_lid_morph_only_on_model(d, bi, mi):
+            if mismatch is not None:
+                asked += ". Nor can the model be rebuilt without them, with " + mismatch
+            elif not has_flexes or not _has_lid_morph_only_on_model(d, bi, mi):
                 lacks = " and ".join(w for w, on in (
                     ("its morph targets", has_flexes),
                     ("its cloth binding", bool(mr.extra.get("cloth")))) if on)
@@ -2202,13 +2214,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             if ask("vertex_numbering_not_recovered", obj.name, asked, choices) == "keep":
                 return None
             drop_cloth, drop_flexes = bool(mr.extra.get("cloth")), has_flexes
-    if len(runs) != len(mr.kids):
-        ask("mesh_count_changed", obj.name,
-            "%d meshes in the scene against %d in bodypart %d model %d; the file's mesh "
-            "partition is what the .vtx indexes" % (len(runs), len(mr.kids), bi, mi),
-            [("keep", "Keep the file's mesh",
-              "%s's model is written as the file has it, and the rest as the scene has it"
-              % obj.name)])
+    if mismatch is not None:
+        ask("mesh_count_changed", obj.name, "%s: %s" % (obj.name, mismatch),
+            [_keep_file_mesh_choice(obj.name)])
         return None
     # `origins` is one list per run and the written model-local numbering is the runs
     # concatenated in that order, which is the order `replace_model` is handed.
@@ -2257,6 +2265,37 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             "carry": carry if kept else None,
             "regenerated": isinstance(outcome, dict) and "renumbered" not in outcome}
     return faces, unskinned, kept, edits
+
+
+def _runs_by_file_mesh(obj, runs, origins, count):
+    """(runs, origins, problems) of a split that lost the file's numbering, one run per file
+    mesh of the model's `count` in file order, paired by the slot each speaks through now.
+
+    A mesh with no vertex in the file gets an empty run. `problems` says which
+    meshes and slots found no partner, and the runs come back as given. An object whose
+    `vtmb_meshes` holds another mesh count, or none, comes back as given too, by position."""
+    stash = obj.get("vtmb_meshes") or ()
+    if len(stash) != count:
+        return runs, origins, []
+    moves, mats = slot_moves(obj)[0], obj.data.materials
+    names = [str(x) for x in obj.get("vtmb_slot_mats") or ()]
+    left = {run[0]: (run, orig) for run, orig in zip(runs, origins)}
+    paired, problems = [], []
+    for j, (was, n) in enumerate(stash):
+        slot = slot_of(stash, moves, j)
+        got = left.pop(slot, None)
+        if got is None and int(n):
+            problems.append("no face is on the material slot of file mesh %d%s"
+                            % (j, " (%s)" % names[was] if was < len(names) else ""))
+        paired.append(got or ((slot, [], []), []))
+    for slot, (run, _orig) in sorted(left.items()):
+        name = mats[slot].name if slot < len(mats) and mats[slot] else "no material"
+        n = len(run[2])
+        problems.append("%d triangle%s on material slot %d (%s), which names no mesh of the "
+                        "file" % (n, " is" if n == 1 else "s are", slot, name))
+    if problems:
+        return runs, origins, problems
+    return [x[0] for x in paired], [x[1] for x in paired], []
 
 
 # Hard edges in the 195 flexed models start at 5 degrees between the copies' normals.
