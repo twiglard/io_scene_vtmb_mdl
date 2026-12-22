@@ -2852,7 +2852,7 @@ def key_deltas(me, co, base, base_n, moved, scale=1.0, weld_map=None):
     return out
 
 
-def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_from_file=()):
+def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=()):
     """Rebuild one model's flexes from its shape keys. (keys, records, skipped, why, two).
 
     The vertanim key is mesh-local and the reader adds it to the mesh's own first vertex,
@@ -2872,7 +2872,8 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_from_file=())
     target) records no key claims any more, which go unwritten, and `unkeyed` is how many
     records a model with no shape key at all keeps as the file had them. Keys an import
     before 2026-10-15 made ask (`prestamp_flexes`), and Keep leaves the file's records.
-    An edited key keeps the file's records on `meshes_from_file`, which is `rebuild_cell`'s.
+    `meshes_not_in_scene` names file meshes the scene has no vertex of, on which an edited
+    key keeps the file's records.
     """
     from . import blender_scratch as scratch_mod
     me = obj.data
@@ -2889,7 +2890,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_from_file=())
               "would for this object alone" % obj.name)])
         return 0, 0, 0, None, two
     why = []
-    runs = scratch_mod.original_runs(obj, me, why, empty=meshes_from_file)
+    runs = scratch_mod.original_runs(obj, me, why, empty=meshes_not_in_scene)
     if runs is None:
         return 0, 0, 0, (why[0] if why else "the file's partition was not recoverable"), two
     me.calc_loop_triangles()
@@ -2953,7 +2954,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_from_file=())
                     continue
             else:
                 for k, rec in recs:
-                    if k in meshes_from_file:
+                    if k in meshes_not_in_scene:
                         meshes[k].kids.append(rec)
                         rank[id(rec)] = (0, place[id(rec)])
         if not moved:
@@ -9759,7 +9760,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 continue
             k, r, skipped, why, two = shape_key_flexes(
                 d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0],
-                eyes_from_file.get((bi, mi), ()))
+                eye_drops.get((bi, mi), set()) | eyes_from_file.get((bi, mi), set()))
             mesh["flex_carried"].extend(two["carried"])
             mesh["flex_gone"].extend((obj.name,) + g for g in two["gone"])
             if two["unkeyed"]:
