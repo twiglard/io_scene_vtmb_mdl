@@ -2062,12 +2062,14 @@ def scene_includes(arm_obj):
     return paths_mod.engine_paths(arm_obj.get("vtmb_includes"))
 
 
-def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="flesh",
+def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=None,
           cdtexture="models/", hull=None, use_range=False, activity="ACT_IDLE",
           hitboxes=False, root_motion="extract", includes=(), no_mesh=False):
     """(Desc, faces, ..., face) for the scene. `hull` is (min, max) and stays the caller's:
     @180/@192 are the movement hull the .qc's $bbox sets, not the mesh's bounds. Without
     one the armature's is written, and without that `new`'s."""
+    if surfaceprop is None:
+        surfaceprop = str(arm_obj.get("vtmb_surfaceprop", "flesh"))
     d = build_mod.new(name, surfaceprop)
     if hull is None:
         hull = scene_hull(arm_obj, scale)

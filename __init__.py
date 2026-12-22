@@ -3744,10 +3744,6 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                 [n for n in blender_scratch.eye_mesh_materials(d) if n in added],
                 self.write_vmt, self.write_tth))
 
-        if (obj.get("vtmb_surfaceprop") is not None
-                and not self.properties.is_property_set("surfaceprop")):
-            self.surfaceprop = str(obj["vtmb_surfaceprop"])
-
         _set_answers(self, context)
         blender_panel.sync_armature_events(obj)
         try:
@@ -3756,7 +3752,9 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                 typed = blender_scratch.scene_hull(obj, self.scale)
                 r = blender_scratch.export_scene(
                     context, obj, meshes, _scratch_actions(obj), self.filepath, self.checksum,
-                    before_write=vet, scale=self.scale, surfaceprop=self.surfaceprop,
+                    before_write=vet, scale=self.scale,
+                    surfaceprop=(self.surfaceprop if self.properties.is_property_set("surfaceprop")
+                                 else None),
                     cdtexture=self.cdtexture, hull=hull, use_range=self.use_range,
                     activity=self.activity, hitboxes=self.fit_hitboxes,
                     root_motion=self.root_motion, no_mesh=self.no_mesh,
