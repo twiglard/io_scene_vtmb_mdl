@@ -475,6 +475,11 @@ def _report_moving_object(op, names):
                   % blender_export.object_motion_text(names))
 
 
+def _report_scaling_object(op, names):
+    if names:
+        op.report({"WARNING"}, "not written: %s" % blender_export.object_scale_text(names))
+
+
 def _report_unwritable(op, names):
     if names:
         op.report({"WARNING"}, "not written: %s" % blender_export.unwritable_text(names))
@@ -2103,6 +2108,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_moving_object(self, r.get("moving_object"))
+        _report_scaling_object(self, r.get("scaling_object"))
         _report_unwritable(self, r.get("unwritable"))
         if target != NONE:
             written = set(actions.values()) | set(adds)
@@ -3660,6 +3666,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_other_characters(self, blender_export.other_characters_actions(obj))
         _report_moving_object(self, r.get("moving_object"))
+        _report_scaling_object(self, r.get("scaling_object"))
         _report_unwritable(self, r.get("unwritable"))
         _report_placed(self, moved)
         _report_scratch_phy(self, r.get("phy"))

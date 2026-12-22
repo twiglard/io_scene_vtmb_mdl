@@ -1544,7 +1544,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
             first = context.scene.frame_start if use_range else export_mod.action_frames(act)[0]
             spans[a] = (first, first + len(poses) - 1)
     d.unkeyed_pose, d.moving_object = sampler.unkeyed_pose, sampler.moving_object
-    d.unwritable = sampler.unwritable
+    d.scaling_object, d.unwritable = sampler.scaling_object, sampler.unwritable
     seqs = scene_sequences(d, arm_obj, written, bone_index or {}, spans, activity)
     cited = set()
     for rec in d.seqs:
@@ -2035,6 +2035,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "with_root_motion": moved, "unfitted": unfitted,
             "unkeepable": unkeepable, "unkeyed_pose": d.unkeyed_pose,
             "moving_object": d.moving_object, "unwritable": d.unwritable,
+            "scaling_object": d.scaling_object,
             "bodyparts": len(d.bodyparts), "materials": len(d.textures),
             # Every material here is one this export added -- there is no donor to have
             # carried a texture record -- so the caller writing .vmt files needs the names
