@@ -4757,6 +4757,25 @@ def cloth_scene(m, mo, me, cmap=None):
     return vertex, rest, rest_b, offsets
 
 
+def kept_cloth_scene(m, mo, obj, by_tags):
+    """`cloth_scene`'s answer for a model written with the file's mesh, whose object may hold
+    other vertices, and the file vertices found in the object: by their tags, or by index
+    where it carries none and as many vertices as the file. The others get an index past the
+    object's last vertex and a position nothing else has."""
+    from . import blender_scratch as scratch_mod
+    me, pos = obj.data, [v.pos for v in m.vertices(mo)]
+    ident = scratch_mod.identity_map(obj, me) if by_tags else {}
+    if ident is None:
+        ident = {v: v for v in range(len(pos))} if len(me.vertices) == len(pos) else {}
+    n = len(me.vertices)
+    vertex = [ident.get(v, n + v) for v in range(len(pos))]
+    rest_b = [(1e9 + i, 0.0, 0.0) for i in range(n + len(pos))]
+    for v, b in ident.items():
+        if v < len(pos):
+            rest_b[b] = pos[v]
+    return (vertex, pos, rest_b, [ms.vertexoffset for ms in mo.meshes]), ident
+
+
 def model_objects_with_stale(m, source):
     """`mesh_objects`, plus the object of each model whose object is ignored for its stale
     stamps. The Cloth box is a setting of the object, so it counts for these too."""
@@ -4853,9 +4872,10 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
 
     `rebuilt` is {(bodypart, model): `edits["cloth_map"]`} for every model this export's
     geometry rebuild wrote, whose cloth object names the written numbering. A model in `kept`
-    is written with the file's mesh, so its cloth object is the file's too.
+    is written with the file's mesh and cloth object, and gets an entry only where a setting
+    of the cloth panel differs from that object's.
     """
-    found = mesh_objects(m, source)
+    found = model_objects_with_stale(m, source)
     out = []
     for bi, mi, _bp, mo in mesh_mod.models_of(m):
         rec = d.bodyparts[bi].kids[mi]
@@ -4870,9 +4890,6 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
              "repin": False, "scene": None, "rebuilt": (bi, mi) in (rebuilt or {}),
              "kept": (bi, mi) in kept}
         out.append(e)
-        if e["kept"]:
-            e["why"] = "the model is written as the file has it"
-            continue
         if obj is None:
             e["why"] = "no mesh object in the scene belongs to this model"
             continue
@@ -4892,7 +4909,12 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
             e["why"] = "the file's cloth object carries no springs or no particle map"
             continue
         me = obj.data
-        scene = cloth_scene(m, mo, me, (rebuilt or {}).get((bi, mi)))
+        ident = None
+        if e["kept"]:
+            scene, ident = kept_cloth_scene(m, mo, obj,
+                                            obj.as_pointer() not in _ignored_stale_objects)
+        else:
+            scene = cloth_scene(m, mo, me, (rebuilt or {}).get((bi, mi)))
         if scene is None:
             e["why"] = ("the scene holds %d vertices where the file's model has %d and no "
                         "geometry rebuild wrote this model, so nothing says which scene "
@@ -4940,6 +4962,20 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
             e["sigma_edges"] = sum(
                 1 for q, v in cloth_sigma_edges(obj, pv_b, springs, ns0, rest_b).items()
                 if abs(v - (springs[q][2] - springs[q][3]) / 2.0) > CLOTH_TOL)
+        if e["kept"]:
+            flips = (cloth_flip_bits(obj, [ident.get(v, 0) for v in range(len(vertex))])
+                     if ident else None)
+            e["flips"] = [x for x in cloth_flip_moves(cl, offsets, flips,
+                                                      slot_k % cl["cols"])[0]
+                          if offsets[x[0]] + x[1] in ident]
+            pins = cloth_pin_set(obj, pv_b, npart)
+            e["repin"] = pins is not None and pins[0] != {q for q in range(nfix)
+                                                          if q < len(pv) and pv[q] in ident}
+            e["why"] = "the model is written as the file has it"
+            if not (e["scale"] or e["slack"] or e["sigma"] or e["sigma_edges"] or e["flips"]
+                    or e["repin"]):
+                out.pop()
+            continue
         e["moved"] = sum(1 for v, w in zip(pv_b, was)
                          if _d2(tuple(me.vertices[v].co), w) > CLOTH_MIN_D2)
         e["springs"] = len(springs)

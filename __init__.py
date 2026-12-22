@@ -2379,18 +2379,19 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "%s" % (name, why))
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
-            moved = [w for w in ("stiffness" if e["sigma"] else None,
+            moved = [w for w in ("sigma" if e["sigma"] else None,
                                  "slack" if e["slack"] else None,
                                  "gravity" if e["scale"] else None) if w]
             if e["sigma_edges"]:
-                moved.append("%d spring stiffness(es) off the mesh's own edges"
-                             % e["sigma_edges"])
+                moved.append("the sigma of %d spring%s off the mesh's own edges"
+                             % (e["sigma_edges"], "" if e["sigma_edges"] == 1 else "s"))
             if e["moved"]:
                 moved.append("%d of the cloth's particles moved" % e["moved"])
             if e["flips"]:
                 moved.append("%d vertex normal flip(s)" % len(e["flips"]))
             if e["repin"]:
-                moved.append("the pin set, which regenerates the springs and the mass "
+                moved.append("the pin set" if e["kept"] else
+                             "the pin set, which regenerates the springs and the mass "
                              "split around it")
             if e["pins_why"] is not None:
                 self.report({"WARNING"},
@@ -2417,8 +2418,6 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             % (e["object"] or e["model"], e["why"],
                                ("%s stayed as the file had it" % " and ".join(moved))
                                if moved else
-                               "its cloth object is the file's, and no other setting on "
-                               "the VTMB cloth panel is written" if e["kept"] else
                                "the file keeps the cloth object the geometry rebuild "
                                "wrote for the new vertex numbering" if e["rebuilt"] else
                                "the file keeps the cloth object it was compiled with, "
