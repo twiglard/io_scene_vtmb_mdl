@@ -1545,7 +1545,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
             spans[a] = (first, first + len(poses) - 1)
     d.unkeyed_pose, d.moving_object = sampler.unkeyed_pose, sampler.moving_object
     d.unwritable = sampler.unwritable
-    seqs = scene_sequences(d, arm_obj, written, bone_index or {}, spans)
+    seqs = scene_sequences(d, arm_obj, written, bone_index or {}, spans, activity)
     cited = set()
     for rec in d.seqs:
         cited.update(build_mod._seq_anims(rec.raw))
@@ -1557,6 +1557,11 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
         # dialog to fill.
         build_mod.add_sequence(d, act.name, a, act.get("vtmb_activity", activity),
                                int(act.get("vtmb_seq_flags", 0)))
+    # Sequence 0 is the one a prop plays by itself, and an added event must not change it.
+    if seqs["added"]:
+        imported = seqs["written"] - seqs["added"]
+        build_mod.reorder_sequences(d, list(range(imported)) + sorted(
+            range(imported, len(d.seqs)), key=lambda k: build_mod._seq_anims(d.seqs[k].raw)[0]))
     return len(written), moved, unfitted, unkeepable, seqs
 
 
@@ -1645,7 +1650,7 @@ def plan_sequences(arm_obj, written):
     could be, a cell the stash holds as "" (the file's own index named nothing), and a grid
     that is ragged or over 16 by 16 each ask, and an entry left out is listed the same way.
     """
-    cells = _Cells(arm_obj, written)
+    cells, played = _Cells(arm_obj, written), dict(written)
     out, skipped = [], []
     for k, s in enumerate(arm_obj.get("vtmb_sequences") or ()):
         label = str(s.get("label") or "")
@@ -1672,6 +1677,8 @@ def plan_sequences(arm_obj, written):
             for y, name in enumerate(col):
                 h = hint[x][y] if x < len(hint) and y < len(hint[x]) else None
                 a, bad = cells.find(name, h) if name else (None, None)
+                if s.get("action") in played and name == blends[0][0]:
+                    a, bad = played[s["action"]], None
                 if bad is not None:
                     why.append("blend %d, %d names %s" % (x, y, bad))
                 missing |= a is None and bool(name)
@@ -1702,7 +1709,7 @@ def plan_sequences(arm_obj, written):
     return out, skipped
 
 
-def scene_sequences(d, arm_obj, written, bone_index, spans=None):
+def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""):
     """`arm["vtmb_sequences"]` written as the file's own sequences, in the stash's order.
 
     `written` is [(action, animation index)]. The label, activity, blend grid, events,
@@ -1713,13 +1720,14 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None):
     Refused: its 170 bytes with no scene field are not in the scene.
 
     `spans` is {animation index: (first, last)}, the frames of its action each holds.
+    `new_activity` is that of a sequence the scene added with none of its own.
 
-    Returns {"imported", "written", "skipped", "events_outside"}.
+    Returns {"imported", "written", "added", "skipped", "events_outside"}.
     """
     stash = list(arm_obj.get("vtmb_sequences") or ())
     plan, skipped = plan_sequences(arm_obj, written)
     out = {"imported": len(stash), "written": len(plan), "skipped": skipped,
-           "events_outside": []}
+           "added": sum(bool(s.get("new")) for s, _grid in plan), "events_outside": []}
     if not plan:
         return out
     for s, grid in plan:
@@ -1728,7 +1736,7 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None):
         for x, row in enumerate(grid):
             for y, a in enumerate(row):
                 struct.pack_into("<h", rec.raw, mdl_mod.SEQ_ANIM + x * 0x20 + y * 2, a)
-        activity = s.get("activity")
+        activity = s.get("activity", new_activity if s.get("new") else None)
         rec.extra["activity"] = None if activity is None else str(activity)
     first = len(d.seqs) - len(plan)
     # Off the plan and not the stash: an autolayer names a sequence by label, and one the

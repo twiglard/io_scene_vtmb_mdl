@@ -596,7 +596,10 @@ def _restamp_sequences(obj, written, src, added, dropped_seqs, seqlist=None):
              + len(sl.get("removed") or ()) + int(sl.get("reordered") or 0))
     if not moved or not blender_export.same_file(written, src):
         return 0
-    obj["vtmb_sequences"] = blender_import.sequence_stash(mdl.Mdl(written))
+    waiting = {label for label, _name in sl.get("waiting") or ()}
+    obj["vtmb_sequences"] = blender_import.sequence_stash(mdl.Mdl(written)) + [
+        s.to_dict() for s in obj.get("vtmb_sequences") or ()
+        if s.get("new") and s.get("label") in waiting]
     if "vtmb_seqs_removed" in obj:
         del obj["vtmb_seqs_removed"]
     return moved
@@ -2772,7 +2775,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         sl = r["scene"].get("seqlist") or {}
         listed = (len(sl.get("added") or ()) + len(sl.get("removed") or ())
                   + int(sl.get("reordered") or 0))
-        moved = len(r["added"]) + len(gone["seqs"]) + listed
+        moved = int(sl.get("appended") or 0) + len(gone["seqs"]) + listed
         events = {str(s.get("label") or ""): ([dict(e) for e in s.get("events") or ()],
                                               list(s.get("event_range") or ()))
                   for s in obj.get("vtmb_sequences") or ()}
@@ -2790,6 +2793,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"INFO"}, "appended %d sequence%s: %s"
                         % (len(sl["added"]), "" if len(sl["added"]) == 1 else "s",
                            ", ".join(sl["added"])))
+        for label, name in (sl.get("waiting") or ())[:3]:
+            self.report({"WARNING"}, "not written: sequence %s, which plays %r, an action this "
+                                     "export does not write" % (label, name))
         if sl.get("reordered"):
             self.report({"INFO"}, "%d sequence%s in another position, and every auto-layer "
                                   "index with them"

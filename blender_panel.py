@@ -3374,7 +3374,8 @@ def _stash_name(arm_obj, act):
     if (act.get(blender_import.IMPORT) != arm_obj.get(blender_import.IMPORT)
             and act not in blender_export.armature_actions(arm_obj)):
         return None
-    if act.name == was or any(str(col[0]) == act.name for seq in arm_obj["vtmb_sequences"]
+    if act.name == was or any(str(col[0]) == act.name
+                              for seq in arm_obj.get("vtmb_sequences") or ()
                               for col in list(seq.get("blends") or ())[:1] if len(col)):
         return act.name
     keys = ("vtmb_anim_name", "vtmb_anim_index", "vtmb_source", blender_import.IMPORT)
@@ -3384,14 +3385,18 @@ def _stash_name(arm_obj, act):
 
 
 def _action_seqs(arm_obj, act):
-    """[(stash index, sequence)] whose first blend is this action."""
+    """[(stash index, sequence)] whose first blend is this action. A sequence that the scene
+    added holds the action itself, which a rename does not lose."""
     if arm_obj is None or not arm_obj.get("vtmb_sequences"):
         return []
     name, out, exact = _stash_name(arm_obj, act), [], []
     own = blender_export.same_file(arm_obj.get("vtmb_source"), act.get("vtmb_source"))
     for k, seq in enumerate(arm_obj.get("vtmb_sequences")):
         blends = seq.get("blends") or []
-        if name is not None and blends and blends[0] and blends[0][0] == name:
+        if seq.get("action") is not None:
+            if seq["action"] == act:
+                out.append((k, seq))
+        elif name is not None and blends and blends[0] and blends[0][0] == name:
             out.append((k, seq))
             # Three shipped models have two animations of one name.
             cells = seq.get("blend_index") or []
@@ -3415,6 +3420,53 @@ def _action_armature(context, act):
     if obj in arms and (not own or obj in own or act in blender_export.armature_actions(obj)):
         return obj
     return (own or arms or [None])[0]
+
+
+def _new_sequence_armature(context, act):
+    """The armature that an action with no sequence yet can be given one on, or None: the
+    active one, but for an include's action, whose sequences the include has."""
+    arm_obj = owning_armature(context.object)
+    if (not is_vtmb_armature(arm_obj) or _stash_name(arm_obj, act) is None
+            or (blender_export.is_imported_for(act, arm_obj)
+                and blender_export.from_another_file(act, arm_obj.get("vtmb_source")))):
+        return None
+    return arm_obj
+
+
+def _free_label(arm_obj, name):
+    taken = {str(x.get("label") or "") for x in arm_obj.get("vtmb_sequences") or ()}
+    label, n = name, 1
+    while label in taken:
+        n += 1
+        label = "%s_%d" % (name, n)
+    return label
+
+
+def _add_first_sequence(arm_obj, act, label=None):
+    """Give an action with no sequence one in the stash, which the export appends. With no
+    activity or flags here, they are the action's own or the export's."""
+    name = _stash_name(arm_obj, act)
+    stash = [dict(x) for x in arm_obj.get("vtmb_sequences") or ()]
+    stash.append({"new": 1, "action": act, "label": label or _free_label(arm_obj, name),
+                  "groupsize": [1, 1], "blends": [[name]], "events": [], "params": [],
+                  "autolayers": []})
+    _write_stash(arm_obj, stash)
+
+
+def _follow_renamed_actions(arm_obj):
+    """Name the added sequences' animations, and the labels taken from them, after what
+    their actions are called now."""
+    for seq in arm_obj.get("vtmb_sequences") or ():
+        act = seq.get("action")
+        if act is None:
+            continue
+        now, was = _stash_name(arm_obj, act), str(seq["blends"][0][0])
+        if now is None or now == was:
+            continue
+        seq["blends"] = [[now if str(v) == was else str(v) for v in col]
+                         for col in seq["blends"]]
+        if str(seq.get("label") or "") == was:
+            seq["label"] = _free_label(arm_obj, now)
 
 
 def _write_events(arm_obj, index, events):
@@ -3492,6 +3544,7 @@ def _sync_events(arm_obj, act):
 
 def sync_armature_events(arm_obj):
     """`_sync_events` over every action whose events `arm_obj` holds, for an export."""
+    _follow_renamed_actions(arm_obj)
     names = {str(seq["blends"][0][0]) for seq in arm_obj.get("vtmb_sequences") or ()
              if seq.get("events") and seq.get("blends") and seq["blends"][0]}
     for act in bpy.data.actions:
@@ -3558,13 +3611,17 @@ class VTMB_OT_add_event(bpy.types.Operator):
     def execute(self, context):
         act = panel_action(context)
         arm_obj = _action_armature(context, act) if act else None
-        if act is None or arm_obj is None:
+        added_to = _new_sequence_armature(context, act) if act and arm_obj is None else None
+        if arm_obj is None and added_to is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
         if len(self.options.encode("latin1", "replace")) > 63:
             self.report({"ERROR"}, "options is over 63 bytes and the field holds 63 "
                                    "plus a terminator")
             return {"CANCELLED"}
+        if arm_obj is None:
+            arm_obj = added_to
+            _add_first_sequence(arm_obj, act)
         _sync_events(arm_obj, act)
         k, seq = _action_seqs(arm_obj, act)[0]
         first, last = blender_export.action_frames(act)
@@ -3623,8 +3680,10 @@ def draw_action_events(lay, context, act):
     """
     arm_obj = _action_armature(context, act)
     if arm_obj is None:
-        lay.label(text="no imported sequence names this action", icon="INFO")
-        return
+        if _new_sequence_armature(context, act) is None:
+            lay.label(text="no imported sequence names this action", icon="INFO")
+            return
+        lay.label(text="no sequence yet: the first event gives this action one", icon="INFO")
     seqs = [seq for _k, seq in _action_seqs(arm_obj, act)]
     events = [e for seq in seqs for e in seq.get("events") or ()]
     labels = [str(seq.get("label") or "") for seq in seqs for _e in seq.get("events") or ()]
@@ -4212,6 +4271,8 @@ def _activity_line(arm_obj, act):
     seq = _action_seq(arm_obj, act)[1]
     if seq is None:
         return "no sequence of this file names this action"
+    if seq.get("new") and seq.get("activity") is None:
+        return "no activity. An export with no donor writes its own Activity"
     return str(seq.get("activity") or "") or "no activity"
 
 
@@ -4246,6 +4307,11 @@ def _file_anims(arm_obj):
         if act.get("vtmb_source") != src or act.get("vtmb_anim_index") is None:
             continue
         out.append(str(act.get("vtmb_anim_name") or act.name))
+    # Those the next export adds.
+    out += [a.name for a in blender_export.armature_actions(arm_obj)
+            if a.get("vtmb_source") is None]
+    out += [str(x["blends"][0][0]) for x in arm_obj.get("vtmb_sequences") or ()
+            if x.get("action") is not None]
     return sorted(set(out))
 
 
@@ -4323,7 +4389,8 @@ class VTMB_OT_rename_sequence(bpy.types.Operator):
 class VTMB_OT_add_sequence(bpy.types.Operator):
     bl_idname = "vtmb.add_sequence"
     bl_label = "Add sequence"
-    bl_description = ("Append a second sequence playing this action's animation. 39 of the "
+    bl_description = ("Give an action made here its sequence before the first export, or "
+                      "append a second sequence playing this action's animation. 39 of the "
                       "4445 shipped models carry an animation two sequences cite, and the "
                       "panels here reach the earlier of the two")
     bl_options = {"REGISTER", "UNDO"}
@@ -4332,31 +4399,41 @@ class VTMB_OT_add_sequence(bpy.types.Operator):
 
     def invoke(self, context, event):
         _arm, k, stash = _seq_here(context)
-        if k is None:
+        act = panel_action(context)
+        added_to = _new_sequence_armature(context, act) if k is None and act else None
+        if k is None and added_to is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
-        self.name = "%s_2" % str(stash[k].get("label") or "sequence")
+        self.name = (_free_label(added_to, _stash_name(added_to, act)) if k is None
+                     else "%s_2" % str(stash[k].get("label") or "sequence"))
         if blender_dialogs.skip_dialogs:
             return blender_dialogs.answer(self, context)
         return context.window_manager.invoke_props_dialog(self)
 
     def execute(self, context):
         arm_obj, k, stash = _seq_here(context)
+        act = panel_action(context)
         if k is None:
-            self.report({"ERROR"}, "no imported sequence names this action")
-            return {"CANCELLED"}
+            arm_obj = _new_sequence_armature(context, act) if act else None
+            if arm_obj is None:
+                self.report({"ERROR"}, "no imported sequence names this action")
+                return {"CANCELLED"}
         name = self.name.strip()
-        if not name or any(str(x.get("label") or "") == name for x in stash):
+        if not name or _free_label(arm_obj, name) != name:
             self.report({"ERROR"}, "%r is empty or already a sequence of this file"
                         % self.name)
             return {"CANCELLED"}
-        act = panel_action(context)
-        anim = str(act.get("vtmb_anim_name") or act.name)
+        if k is None:
+            _add_first_sequence(arm_obj, act, name)
+            self.report({"INFO"}, "%s has a sequence, %r, which the export appends"
+                        % (act.name, name))
+            return {"FINISHED"}
+        anim = str(stash[k]["blends"][0][0])
         # `new` is the mark `apply_sequences` appends on, and an added sequence has to be
         # last in the stash because `add_sequence` appends the record.
         # A tail field left out is one `_apply_seq_tail` skips on a None, so
         # `add_sequence`'s own template stands.
-        stash.append({"new": 1, "label": name, "activity": "",
+        stash.append({"new": 1, "action": act, "label": name, "activity": "",
                       "flags": int(act.get("vtmb_seq_flags") or 0),
                       "groupsize": [1, 1], "blends": [[anim]],
                       "events": [], "params": [], "autolayers": []})
@@ -4544,7 +4621,12 @@ def draw_action_sequence(lay, context, act):
     """
     arm_obj = _action_armature(context, act)
     if arm_obj is None:
-        lay.label(text="no imported sequence names this action", icon="INFO")
+        if _new_sequence_armature(context, act) is None:
+            lay.label(text="no imported sequence names this action", icon="INFO")
+        else:
+            lay.label(text="no sequence yet: an export that adds this action gives it one",
+                      icon="INFO")
+            lay.operator("vtmb.add_sequence", icon="ADD")
         obj = context.object
         if obj is not None and obj.type == "ARMATURE":
             _draw_tombstones(lay, obj)
