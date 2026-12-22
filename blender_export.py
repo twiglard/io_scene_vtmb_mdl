@@ -1391,10 +1391,37 @@ def _affine_fit(pairs):
     return [row + [now[r] - sum(row[c] * home[c] for c in range(3))] for r, row in enumerate(L)]
 
 
+def _whitening(points, tol):
+    """The 4x4 that gives `points` mean zero and unit covariance, by the Cholesky factor of
+    their covariance matrix, or None where they lie within about `tol` of one plane. A long
+    thin mesh is as well spread as any other after it."""
+    n = len(points)
+    mean = [sum(p[c] for p in points) / n for c in range(3)]
+    S = [[sum((p[r] - mean[r]) * (p[c] - mean[c]) for p in points) / n for c in range(3)]
+         for r in range(3)]
+    C = build_mod._cofactor(S)
+    det, minors = sum(x * y for x, y in zip(S[0], C[0])), C[0][0] + C[1][1] + C[2][2]
+    # The two quotients are close to the smallest variance in any direction and the next one.
+    if (minors <= tol * tol * (S[0][0] + S[1][1] + S[2][2])
+            or det <= tol * tol * minors):
+        return None
+    G = [[0.0] * 3 for _ in range(3)]
+    for r in range(3):
+        for c in range(r + 1):
+            left = S[r][c] - sum(G[r][k] * G[c][k] for k in range(c))
+            G[r][c] = math.sqrt(left) if r == c else left / G[c][c]
+    out = [[0.0] * 4 for _ in range(3)]
+    for r in range(3):
+        for c in range(3):
+            out[r][c] = ((r == c) - sum(G[r][k] * out[k][c] for k in range(r))) / G[r][r]
+        out[r][3] = -sum(out[r][c] * mean[c] for c in range(3))
+    return out + [[0.0, 0.0, 0.0, 1.0]]
+
+
 def _transform_applied(obj):
     """The 4x4 that Object > Apply put into `obj`'s mesh since the export stashed its vertex
-    positions, or None: the one move that carries more than half of the tagged vertices from
-    their stashed place to where they are, and leaves no other vertex where it was."""
+    positions, or None: the one move that carries the tagged vertices of more than half of the
+    stashed places to where they are, and leaves no other vertex where it was."""
     from . import blender_scratch as scratch_mod
     home = obj.get("vtmb_orig_co")
     tags = scratch_mod._point_ints(obj.data, "vtmb_orig")
@@ -1403,7 +1430,7 @@ def _transform_applied(obj):
     home = list(home)
     pairs = [(home[j * 3:j * 3 + 3], tuple(v.co)) for v, j in zip(obj.data.vertices, tags)
              if 0 <= j and j * 3 + 3 <= len(home)]
-    if len(pairs) < 8:
+    if not pairs:
         return None
     # Ten times what float32 leaves of the largest coordinate after one transform.
     tol = 1e-5 * max(1.0, max(abs(x) for pair in pairs for p in pair for x in p))
@@ -1411,28 +1438,36 @@ def _transform_applied(obj):
     def is_at(p, q):
         return all(abs(a - b) <= tol for a, b in zip(p, q))
 
-    left = [p for p, q in pairs if is_at(p, q)]
-    if len(left) * 2 > len(pairs):
+    def moved_by(move, p):
+        return [sum(row[c] * p[c] for c in range(3)) + row[3] for row in move]
+
+    # A mesh can hold most of its vertices at the origin, which no mirror or scale moves.
+    pairs = list({(tuple(p), q): (p, q) for p, q in pairs}.values())
+    left = [i for i, (p, q) in enumerate(pairs) if is_at(p, q)]
+    white = _whitening([p for p, _q in pairs], tol)
+    if len(left) * 2 > len(pairs) or white is None:
         return None
-    # An edited vertex among the few drawn spoils a fit, so several draws are made.
+    left = [(moved_by(white, pairs[i][0]), pairs[i][1]) for i in left]
+    pairs = [(moved_by(white, p), q) for p, q in pairs]
+    # An edited vertex among those drawn spoils a fit, so few are drawn, several times. All
+    # are fitted first, since four that lie close together carry their rounding far.
     rng = random.Random(0)
     some = rng.sample(pairs, min(200, len(pairs)))
-    for _try in range(60):
-        move = _affine_fit(rng.sample(pairs, 4))
-
-        def moved(p):
-            return [sum(row[c] * p[c] for c in range(3)) + row[3] for row in move]
-
-        if move is None or sum(is_at(moved(p), q) for p, q in some) * 5 < len(some) * 2:
-            continue
-        fits = [(p, q) for p, q in pairs if is_at(moved(p), q)]
-        if len(fits) * 2 <= len(pairs):
-            continue
-        move = _affine_fit(fits)
-        if move is None or not all(is_at(moved(p), p) for p in left):
-            return None
-        return mathutils.Matrix(move + [[0.0, 0.0, 0.0, 1.0]])
-    return None
+    best, num_best = None, 0
+    for num_try in range(61):
+        move = _affine_fit(rng.sample(pairs, min(4, len(pairs))) if num_try else pairs)
+        num_fit = 0 if move is None else sum(is_at(moved_by(move, p), q) for p, q in some)
+        if num_fit > num_best:
+            best, num_best = move, num_fit
+        if num_best == len(some):
+            break
+    fits = [(p, q) for p, q in pairs if best and is_at(moved_by(best, p), q)]
+    # Any four points have a fit, so a match of fewer than six proves nothing.
+    move = _affine_fit(fits) if len(fits) >= 6 and len(fits) * 2 > len(pairs) else None
+    if move is None or not all(is_at(moved_by(move, p), q) for p, q in left):
+        return None
+    return mathutils.Matrix([[sum(row[k] * white[k][c] for k in range(4)) for c in range(4)]
+                             for row in move] + [[0.0, 0.0, 0.0, 1.0]])
 
 
 def _restore_applied_normals(obj, move, stash):
