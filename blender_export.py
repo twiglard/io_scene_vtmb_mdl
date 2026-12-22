@@ -4458,6 +4458,31 @@ def _faces_wound_alike(windings):
     return out
 
 
+def _outline(tris, of):
+    """The directed edges, as position ids, that only one of `tris` has."""
+    edges = set((of[t[i]], of[t[i - 2]]) for t in tris for i in range(3))
+    return edges - set((b, a) for a, b in edges)
+
+
+def _sides_split_alike(me, corners, vertex, of):
+    """`corners` with each polygon that is another's back side split along that one's
+    diagonals, since the faces of a sheet's two sides pair up by triangle. For the cloth's
+    face list alone: the drawn triangles stay as they are."""
+    me.calc_loop_triangles()
+    polygon = {frozenset(t.vertices): t.polygon_index for t in me.loop_triangles}
+    split = {}
+    for t in corners:
+        split.setdefault(polygon.get(frozenset(vertex[j] for j in t), t), []).append(t)
+    fronts, swap = {}, {}
+    for tris in split.values():
+        at = {of[j]: j for t in tris for j in t}
+        front = fronts.setdefault(frozenset(at), tris)
+        if len(tris) > 1 and _outline(tris, of) == set((b, a) for a, b in
+                                                       _outline(front, of)):
+            swap.update(zip(tris, (tuple(at[of[j]] for j in t[::-1]) for t in front)))
+    return [swap.get(t, t) for t in corners]
+
+
 def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     """The cloth object the scene's Cloth box asks for, put on a written model that has none.
 
@@ -4485,6 +4510,7 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     for run, mesh_tris in zip(origins, tris):
         corners += [tuple(base + j for j in t) for t in mesh_tris]
         base += len(run)
+    corners = _sides_split_alike(obj.data, corners, vertex, of)
     flips = scratch_mod.flip_flags(obj, vertex)
     whole = isinstance(flips, bool)
     windings, turned = {}, {}
