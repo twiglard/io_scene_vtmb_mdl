@@ -3136,8 +3136,11 @@ def draw_action_fields(lay, act, arm_obj=None):
     col = lay.column(align=True)
     col.prop(act, "vtmb_frame_rate")
     if act.get("vtmb_fps") is None:
-        col.label(text="    → the file's rate. An export with no donor writes the scene's"
-                  if _file_rate(act) else "    → the scene's rate")
+        file_rate, scene_rate = _file_rate(act), blender_export.scene_rate(bpy.context.scene)
+        if file_rate:
+            col.label(text="    → written with a donor: %.4g, the file's rate" % file_rate)
+        col.label(text="    → written with no donor: %.4g, the scene's rate" % scene_rate
+                  if file_rate else "    → the scene's rate")
 
     col = lay.column(align=True)
     col.prop(act, "vtmb_loops")
