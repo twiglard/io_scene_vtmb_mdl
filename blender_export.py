@@ -7658,11 +7658,12 @@ def hulls_phy(arm_obj, d, scale, stem):
     no `.phy` when no hull is left. A hull on the armature beside others and several hulls
     on one bone ask which to write. A dent asks to write the part's convex hull or no
     `.phy`, a loose part that makes no convex piece to leave it out or write no `.phy`, and
-    more than one solid with no parent whether to write no `.phy`.
+    more than one solid with no parent whether to joint them to the heaviest, which goes
+    first, or write no `.phy`.
 
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
-    VTMB makes a piece of}"""
+    VTMB makes a piece of, "joined": (root solid, [solids joined to it]) or None}"""
     objs = hull_objects(arm_obj)
     if not objs:
         return None
@@ -7734,7 +7735,7 @@ def hulls_phy(arm_obj, d, scale, stem):
                                  totalmass, concave=len(surf.ledges) > 1)
         return {"surfaces": [surf], "text": text[:-1] + tail + b"\0", "solids": [name],
                 "joints": 0, "totalmass": totalmass, "parts": len(surf.ledges),
-                "breaks": phy_mod.break_count(tail)}
+                "breaks": phy_mod.break_count(tail), "joined": None}
     on_bone = {}
     for o in objs:
         k = at.get(o.parent_bone)
@@ -7763,7 +7764,6 @@ def hulls_phy(arm_obj, d, scale, stem):
     if not owner:
         return None
     order = sorted(owner)
-    ordinal = {k: i for i, k in enumerate(order)}
 
     def parent_of(k):
         p = struct.unpack_from("<i", d.bones[k].raw, 0x04)[0]
@@ -7771,43 +7771,58 @@ def hulls_phy(arm_obj, d, scale, stem):
             p = struct.unpack_from("<i", d.bones[p].raw, 0x04)[0]
         return p
 
-    roots = [d.bones[k].name for k in order if parent_of(k) < 0]
-    if len(roots) > 1:
-        ask("ragdoll_in_pieces", None,
-            "the collision hulls on %s each have no hull on any ancestor bone, so the "
-            "ragdoll would be in %d pieces: give a bone above them all a hull. Nothing was "
-            "written" % (", ".join(repr(n) for n in roots), len(roots)),
-            [_no_phy_choice()])
-        return None
     totalmass = float(arm_obj.get("vtmb_phy_totalmass", PHY_TOTALMASS))
-    vols = [phy_mod.surface_volume(owner[k][1]) for k in order]
+    vols = {k: phy_mod.surface_volume(owner[k][1]) for k in order}
 
     def num(o, key, default):
         v = o.get("vtmb_phy_" + key)
         return float(v) if v is not None else default
 
-    bias = [num(owner[k][0], "massbias", 1.0) for k in order]
-    share = phy_mod.masses(vols, bias, totalmass)
+    bias = {k: num(owner[k][0], "massbias", 1.0) for k in order}
+    share = phy_mod.masses(list(vols.values()), list(bias.values()), totalmass)
+    mass = {k: num(owner[k][0], "mass", x) for k, x in zip(order, share)}
+    up = {k: parent_of(k) for k in order}
+    roots = [k for k in order if up[k] < 0]
+    joined = None
+    if len(roots) > 1:
+        root = max(roots, key=lambda k: (mass[k], -k))
+        others = [k for k in roots if k != root]
+        joined = (d.bones[root].name, [d.bones[k].name for k in others])
+        if ask("ragdoll_in_pieces", None,
+               "the collision hulls on %s each have no hull on any ancestor bone, so the "
+               "ragdoll would be in %d pieces: give a bone above them all a hull. Nothing was "
+               "written" % (", ".join(repr(d.bones[k].name) for k in roots), len(roots)),
+               [("join", "Join the pieces to %r" % joined[0],
+                 "The .phy is written with the hull on %r, the heaviest of them, as the "
+                 "ragdoll's root, and %s jointed to it with the limits each hull carries, 0 "
+                 "(rigid) where it has none" % (joined[0], _quoted(joined[1]))),
+                _no_phy_choice()]) == "no_phy":
+            return None
+        up.update((k, root) for k in others)
+        # The engine places the solids in file order, each from its parent's matrix.
+        order.remove(root)
+        order.insert(0, root)
+    ordinal = {k: i for i, k in enumerate(order)}
     solids, joints = [], []
     for i, k in enumerate(order):
         o = owner[k][0]
         flat = struct.unpack_from("<12f", d.bones[k].raw, 0x58)
         rest = mdl_mod.mat_inverse([list(flat[0:4]), list(flat[4:8]), list(flat[8:12])])
-        p = parent_of(k)
+        p = up[k]
         solids.append({"name": d.bones[k].name,
                        "parent": d.bones[p].name if p >= 0 else None,
                        "origin": [r[3] for r in rest],
                        "angles": phy_mod.matrix_angles(rest),
-                       "mass": num(o, "mass", share[i]),
+                       "mass": mass[k],
                        "surfaceprop": _text_prop(
                            o, "surfaceprop",
                            d.bones[k].extra.get("surfaceprop") or d.surfaceprop or ""),
                        "damping": num(o, "damping", 0.0),
                        "rotdamping": num(o, "rotdamping", 0.0),
                        "inertia": num(o, "inertia", 1.0),
-                       "volume": vols[i],
+                       "volume": vols[k],
                        "massbias": (None if o.get("vtmb_phy_massbias") is None
-                                    else bias[i])})
+                                    else bias[k])})
         if p >= 0:
             joints.append((ordinal[p], i, [num(o, key, 0.0) for key in JOINT_KEYS]))
     surfaces = [owner[k][1] for k in order]
@@ -7816,7 +7831,8 @@ def hulls_phy(arm_obj, d, scale, stem):
                              totalmass, concave=parts > len(surfaces))
     return {"surfaces": surfaces, "text": text[:-1] + tail + b"\0",
             "solids": [s["name"] for s in solids], "joints": len(joints),
-            "totalmass": totalmass, "parts": parts, "breaks": phy_mod.break_count(tail)}
+            "totalmass": totalmass, "parts": parts, "breaks": phy_mod.break_count(tail),
+            "joined": joined}
 
 
 def scene_hulls(arm_obj, m, source, content, scale):
@@ -8007,7 +8023,8 @@ def built_phy(checksum, built):
     """`rewrite_phy`'s result for a `.phy` `hulls_phy` made, the donor having none."""
     return {"data": phy_mod.phy_file(checksum, built["surfaces"], built["text"]),
             "renamed": [], "dropped": [], "moved": [], "added": [], "rebuilt": [],
-            "edited": [], "collision": None, "copied": None, "joined": None, "error": None,
+            "edited": [], "collision": None, "copied": None, "joined": built["joined"],
+            "error": None,
             "built": {k: built[k] for k in ("solids", "joints", "totalmass", "parts",
                                             "breaks")}}
 

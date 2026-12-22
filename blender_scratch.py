@@ -1777,7 +1777,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     if phy is not None:
         with open(stem + ".phy", "wb") as f:
             f.write(phy_mod.phy_file(checksum, phy["surfaces"], phy["text"]))
-        phy = {k: phy[k] for k in ("solids", "joints", "totalmass", "parts", "breaks")}
+        phy = {k: phy[k] for k in ("solids", "joints", "totalmass", "parts", "breaks",
+                                   "joined")}
     elif os.path.exists(stem + ".phy"):
         phy = {"stale": stem + ".phy"}
     return {"bytes": len(data), "vtx_bytes": len(vtx),

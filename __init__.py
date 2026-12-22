@@ -2243,12 +2243,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             % (phy["file"], "" if len(phy["dropped"]) == 1 else "s",
                                ", ".join(repr(n) for n in phy["dropped"])))
             if phy["joined"]:
-                root, others = phy["joined"]
-                self.report({"INFO"},
-                            "%s: the solid%s of %s joined to that of %r, now the ragdoll's "
-                            "root, so it stays in one piece"
-                            % (phy["file"], "" if len(others) == 1 else "s",
-                               ", ".join(repr(n) for n in others), root))
+                _report_joined(self, phy["file"], phy["joined"])
             for a, b in phy["moved"]:
                 self.report({"INFO"},
                             "%s: the solid of %r moved to %r, which its child bones now "
@@ -2838,6 +2833,14 @@ SCRATCH_DROPS = (
 )
 
 
+def _report_joined(op, name, joined):
+    root, others = joined
+    op.report({"INFO"}, "%s: the solid%s of %s joined to that of %r, now the ragdoll's root, "
+                        "so it stays in one piece"
+              % (name, "" if len(others) == 1 else "s", ", ".join(repr(n) for n in others),
+                 root))
+
+
 def _report_scratch_phy(op, phy):
     """What the scratch export wrote of collision, out of `export_scene`'s "phy"."""
     if phy is None:
@@ -2854,6 +2857,8 @@ def _report_scratch_phy(op, phy):
                     % (n, "" if n == 1 else "s", phy["joints"], "" if phy["joints"] == 1 else "s",
                        phy["parts"], "" if phy["parts"] == 1 else "s", "%g" % phy["totalmass"],
                        phy["breaks"], "" if phy["breaks"] == 1 else "s"))
+        if phy["joined"]:
+            _report_joined(op, "the .phy", phy["joined"])
 
 
 def _scratch_meshes(context, arm_obj):
