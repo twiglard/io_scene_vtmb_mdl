@@ -860,6 +860,24 @@ def hull_owner(m, arm_obj, name):
     return arm_obj.data.bones.get(b.name)
 
 
+def stamp_solid(obj, k, kv, joint):
+    """Solid `k`'s `solid` values `kv` and its joint's limits, None for a solid that is no
+    joint's child, on its hull object."""
+    obj["vtmb_phy_solid"] = k
+    obj["vtmb_phy_name"] = kv.get("name", "")
+    for key, kind in export_mod.HULL_KEYS:
+        if key in kv:
+            try:
+                obj["vtmb_phy_" + key] = kind(kv[key])
+            except ValueError:
+                pass
+    for key in export_mod.JOINT_KEYS if joint is not None else ():
+        try:
+            obj["vtmb_phy_" + key] = float(joint[key])
+        except (KeyError, ValueError):
+            pass
+
+
 def build_hulls(context, m, arm_obj, name, scale, content):
     """Each solid of the model's `.phy` as a wire mesh object, one loose part per ledge, in
     its bone's space, the way `build_accessories` places an empty: [objects].
@@ -925,19 +943,7 @@ def build_hulls(context, m, arm_obj, name, scale, content):
         else:
             _bone_child(obj, arm_obj, bone)
         obj["vtmb_phy_hull"] = 1
-        obj["vtmb_phy_solid"] = k
-        obj["vtmb_phy_name"] = label
-        for key, kind in export_mod.HULL_KEYS:
-            if key in kv:
-                try:
-                    obj["vtmb_phy_" + key] = kind(kv[key])
-                except ValueError:
-                    pass
-        for key in export_mod.JOINT_KEYS if k in joints else ():
-            try:
-                obj["vtmb_phy_" + key] = float(joints[k][key])
-            except (KeyError, ValueError):
-                pass
+        stamp_solid(obj, k, kv, joints.get(k))
         made.append(obj)
     if every:
         arm_obj["vtmb_phy_solids"] = 1

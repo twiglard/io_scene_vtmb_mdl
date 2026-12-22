@@ -8171,6 +8171,7 @@ def restamp_hulls(arm_obj, data, ordinals):
             o["vtmb_phy_solid"] = k
         elif "vtmb_phy_solid" in o:
             del o["vtmb_phy_solid"]
+        o.pop("vtmb_phy_replaces", None)
         for key in JOINT_KEYS if k in joints else ():
             if key in joints[k] and (o.name in stamped or o.get("vtmb_phy_" + key) is None):
                 o["vtmb_phy_" + key] = float(joints[k][key])

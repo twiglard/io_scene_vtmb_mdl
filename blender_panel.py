@@ -1163,6 +1163,36 @@ def _hulled_ancestor(arm_obj, bone):
     return None if b is None else by_bone[b.name]
 
 
+def _solid_without_hull(context, arm_obj, bone):
+    """(ordinal, `solid` values, joint or None) of the file solid whose hull was deleted and
+    which a new hull on `bone` takes over, as `read_hulls` decides it: the bone's own, or a
+    prop's only one, named for no bone. None when there is none."""
+    source = arm_obj.get("vtmb_source")
+    if not source or not arm_obj.get("vtmb_phy_solids"):
+        return None
+    try:
+        _where, data = blender_export.donor_phy(source, _content(context, arm_obj))
+        if data is None:
+            return None
+        solids, joints, _edit = phy_mod.text_values(data)
+        m = mdl_mod.Mdl(source)
+    except (OSError, ValueError, struct.error, phy_mod.PhyError):
+        return None
+    labels = [kv.get("name", "").lower() for kv in solids]
+    of = {k for k, label in enumerate(labels)
+          if blender_import.hull_owner(m, arm_obj, label) == bone}
+    if of:
+        k = min(of)
+    elif len(solids) == 1 and labels[0] not in {b.name.lower() for b in m.bones} and not any(
+            o.parent_type == "BONE" for o in blender_export.hull_objects(arm_obj)):
+        k = 0
+    else:
+        return None
+    if any(o.get("vtmb_phy_solid") == k for o in blender_export.hull_objects(arm_obj)):
+        return None
+    return k, solids[k], joints.get(k)
+
+
 class VTMB_OT_add_hull_from_weights(bpy.types.Operator):
     bl_idname = "vtmb.add_hull_from_weights"
     bl_label = "Hull from weights"
@@ -1206,15 +1236,20 @@ class VTMB_OT_add_hull_from_weights(bpy.types.Operator):
             _swap_mesh(old, mesh, label)
             obj = old
         else:
+            theirs = _solid_without_hull(context, arm_obj, bone)
             obj = bpy.data.objects.new(label, mesh)
             obj.display_type = "WIRE"
             obj.hide_render = True
             _link_beside(arm_obj, obj)
             blender_import._bone_child(obj, arm_obj, bone)
             obj["vtmb_phy_hull"] = 1
-            # Written as the joint to the parent solid; a root solid has none.
-            for key in blender_export.JOINT_KEYS:
-                obj["vtmb_phy_" + key] = 0.0
+            if theirs is not None:
+                blender_import.stamp_solid(obj, *theirs)
+                obj["vtmb_phy_replaces"] = 1
+            else:
+                # Written as the joint to the parent solid; a root solid has none.
+                for key in blender_export.JOINT_KEYS:
+                    obj["vtmb_phy_" + key] = 0.0
         if prop is None and not self.whole:
             obj[HULL_STAMP] = _hull_stamp(obj)
         elif HULL_STAMP in obj:
@@ -1424,6 +1459,9 @@ def draw_hull(lay, obj):
     lay.label(text="%s on %s" % ("solid %d" % k if k is not None else "new solid",
                                  obj.parent_bone if obj.parent_type == "BONE"
                                  else "the armature, model space"), icon="BONE_DATA")
+    if k is not None and obj.get("vtmb_phy_replaces"):
+        lay.label(text="replaces the file's hull of %r, deleted; its values are kept"
+                  % obj.get("vtmb_phy_name", ""), icon="INFO")
     n = len(blender_export.loose_parts(obj.data))
     lay.label(text="%d loose part%s, each written as its convex hull"
               % (n, "" if n == 1 else "s"), icon="MESH_ICOSPHERE")
