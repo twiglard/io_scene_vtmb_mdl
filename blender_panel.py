@@ -1127,10 +1127,11 @@ class VTMB_OT_add_cloth_sphere(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _first_frame_moves(context, arm_obj):
+def _first_frame_moves(context, arm_obj, always=False):
     """`blender_export.first_frame_moves` of the import's file as {armature bone: Matrix} in
     the scene's units, {} with no file or no `.phy` to read. A bone the file has not got takes
-    its nearest ancestor's."""
+    its nearest ancestor's. With `always`, posed also where the file's solid fits the mesh at
+    rest, as `blender_export.first_frame_pose` moves a hull on a bone."""
     source = arm_obj.get("vtmb_source")
     if not source:
         return {}
@@ -1138,7 +1139,8 @@ def _first_frame_moves(context, arm_obj):
         _where, data = blender_export.donor_phy(source, _content(context, arm_obj))
         if data is None:
             return {}
-        moves = blender_export.first_frame_moves(source, phy_mod.Phy(data).solids[0])
+        moves = blender_export.first_frame_moves(
+            source, None if always else phy_mod.Phy(data).solids[0])
         names = blender_export.bone_map(mdl_mod.Mdl(source), arm_obj)
     except (OSError, ValueError, struct.error, phy_mod.PhyError):
         return {}
@@ -1163,7 +1165,9 @@ def _hull_points(context, arm_obj, bone, whole):
     source-2003 `collisionmodel.cpp:835`), a weight on a descendant bone with no hull of
     its own counting for it, as `RemapBone` maps one to the nearest ancestor with a
     joint. With `whole`, every vertex. With no bone, in the armature's space where a prop's
-    solid is (`blender_export.first_frame_moves`)."""
+    solid is (`blender_export.first_frame_moves`). For a bone of a prop, each vertex is posed
+    by its own weights so too, then taken back through the bone's pose, which the export
+    applies to the whole hull."""
     hulled = {o.parent_bone for o in blender_export.hull_objects(arm_obj)
               if o.parent_type == "BONE"}
     mine = None
@@ -1175,19 +1179,28 @@ def _hull_points(context, arm_obj, bone, whole):
             todo += [c for c in b.children if c.name not in hulled]
     to_arm = arm_obj.matrix_world.inverted()
     to_bone = bone.matrix_local.inverted() if bone is not None else mathutils.Matrix()
-    moves = _first_frame_moves(context, arm_obj) if bone is None else {}
+    moves = {}
+    if bone is None or blender_export.is_prop(arm_obj, _content(context, arm_obj)):
+        moves = _first_frame_moves(context, arm_obj)
+        pose = (_first_frame_moves(context, arm_obj, always=True).get(bone.name)
+                if bone is not None else None)
+        if pose is not None:
+            to_bone = (pose @ bone.matrix_local).inverted()
     out = []
     for obj in blender_export.armature_meshes(context.scene, arm_obj):
-        m = to_bone @ to_arm @ obj.matrix_world
+        m = to_arm @ obj.matrix_world
         me = obj.data
+        by_group = {g.index: moves[g.name] for g in obj.vertex_groups if g.name in moves}
+
+        def place(v):
+            co, on = m @ v.co, [(by_group[x.group], x.weight) for x in v.groups
+                                if x.group in by_group and x.weight > 0]
+            total = sum(w for _x, w in on)
+            return tuple(to_bone @ (sum(((x @ co) * (w / total) for x, w in on),
+                                        mathutils.Vector()) if on else co))
+
         if mine is None:
-            by_group = {g.index: moves[g.name] for g in obj.vertex_groups if g.name in moves}
-            for v in me.vertices:
-                co, on = m @ v.co, [(by_group[x.group], x.weight) for x in v.groups
-                                    if x.group in by_group and x.weight > 0]
-                total = sum(w for _x, w in on)
-                out.append(tuple(sum(((x @ co) * (w / total) for x, w in on),
-                                     mathutils.Vector()) if on else co))
+            out += [place(v) for v in me.vertices]
             continue
         groups = {g.index for g in obj.vertex_groups if g.name in mine}
         on = [any(x.group in groups and x.weight > 0 for x in v.groups) for v in me.vertices]
@@ -1195,7 +1208,7 @@ def _hull_points(context, arm_obj, bone, whole):
         for p in me.polygons:
             if any(on[i] for i in p.vertices):
                 used.update(p.vertices)
-        out += [tuple(m @ me.vertices[i].co) for i in sorted(used)]
+        out += [place(me.vertices[i]) for i in sorted(used)]
     return out
 
 

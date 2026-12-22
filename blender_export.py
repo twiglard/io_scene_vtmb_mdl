@@ -8618,6 +8618,20 @@ def first_frame_moves(source, solid=None):
     return {b.name: x for b, x in zip(was.bones, moves)}
 
 
+def is_prop(arm_obj, content=None):
+    """Whether the `.phy` of the armature's import is a prop's: one solid, named for no bone."""
+    source = arm_obj.get("vtmb_source")
+    if not source or not arm_obj.get("vtmb_phy_solids"):
+        return False
+    try:
+        _where, data = donor_phy(source, content)
+        labels = [] if data is None else phy_mod.solid_names(data)
+        return len(labels) == 1 and labels[0].lower() not in {
+            b.name.lower() for b in mdl_mod.Mdl(source).bones}
+    except (OSError, ValueError, struct.error, phy_mod.PhyError):
+        return False
+
+
 def first_frame_pose(source, d, m):
     """{file bone name: the 3x4 from the space of the bone `d` holds to model space as the
     donor's first sequence poses it in its first frame}, at rest with no sequence. A bone the
@@ -9179,12 +9193,16 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
     at = {r.name: k for k, r in enumerate(d.bones)}
     pieces = [o for o in objs if o.get("vtmb_phy_piece")]
     body = [o for o in objs if o not in pieces]
-    if pieces and len(body) == 1 and body[0].parent_type != "BONE":
+    # The one hull of an imported prop is its body on a bone too, as `read_hulls` has it.
+    on_bone = (len(body) == 1 and body[0].parent_type == "BONE" and body[0].parent_bone in at
+               and is_prop(arm_obj, content))
+    if pieces and len(body) == 1 and (on_bone or body[0].parent_type != "BONE"):
         _hull_pieces.update(o.name for o in pieces)
         objs = body
     else:
         pieces = []
-    whole = [o for o in objs if o.parent_type != "BONE"]
+    whole = objs if on_bone and len(objs) == 1 else [
+        o for o in objs if o.parent_type != "BONE"]
     if len(whole) > 1 and len(whole) == len(objs):
         names = [o.name for o in whole]
         got = ask("several_hulls_on_armature", arm_obj.name,
@@ -9225,13 +9243,15 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
             objs, whole = on_bones, []
     if whole:
         o = whole[0]
+        pose = (first_frame_pose(source or arm_obj.get("vtmb_source"), d, build_mod._skeleton(d))
+                if pieces or on_bone else {})
         try:
             more, dents = _piece_ledges(
-                [(p, p.parent_bone if p.parent_type == "BONE" else None) for p in pieces], scale,
-                first_frame_pose(source or arm_obj.get("vtmb_source"), d,
-                                 build_mod._skeleton(d)) if pieces else {}, _no_phy_choice())
+                [(p, p.parent_bone if p.parent_type == "BONE" else None) for p in pieces],
+                scale, pose, _no_phy_choice())
             surf, bad = hull_surface(o, scale, with_dents_filled=True,
-                                     phy_choice=_no_phy_choice(), pieces=more)
+                                     phy_choice=_no_phy_choice(),
+                                     move=pose[o.parent_bone] if on_bone else None, pieces=more)
         except _HullsNotWritten:
             return None
         dents += [(o.name, n, c) for n, c in bad]
