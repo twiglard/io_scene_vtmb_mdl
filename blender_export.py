@@ -3811,6 +3811,117 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
 
 
 
+def _shape_keys_off_file(d, bi, mi, obj, local, scale):
+    """({vertices}, [key names]) that the shape keys of `obj` move otherwise than the flex
+    records of the model at (bi, mi) of `d`, keys the scene no longer has included. `local` is
+    {vertex: (the file's mesh, index in it)}."""
+    me = obj.data
+    blocks = list(me.shape_keys.key_blocks)
+    base = [tuple(v.co) for v in blocks[0].data]
+    names = list(obj.get("vtmb_flex_names") or [])
+    descs, targets = obj.get("vtmb_flex_descs"), obj.get("vtmb_flex_targets") or []
+    held = build_mod.flex_groups(d, bi, mi)
+    verts, edited, claimed, normals = set(), [], set(), None
+    for kb in blocks[1:]:
+        co = key_coordinates(obj, kb, base)
+        fd, t = key_flex(kb.name, names, descs, targets)
+        group = fd, build_mod.flex_target_key(build_mod.FLEX_TARGET if t is None else t)
+        claimed.add(group)
+        recs, total = held.get(group, ((), {}))
+        off = {vi for vi in range(len(base))
+               if _is_off(co, base, vi, total.get(local.get(vi), NO_DELTA), scale)}
+        if off and recs and all(vi in local for vi in off):
+            if normals is None:
+                me.calc_loop_triangles()
+                weld = _seam_weld_map(me, base)
+                normals = _vertex_normals(me, base, weld)
+            deltas = key_deltas(me, co, base, normals, moved_vertices(co, base), scale, weld)
+            if _is_written_key(recs, off, deltas, local):
+                off = set()
+        if off:
+            verts |= off
+            edited.append(kb.name)
+    for key, fd, step, _n in _unclaimed(held, claimed, names, descs, targets):
+        total = [held[at][1] for at in held if at[0] == fd][step - 1]
+        verts |= {vi for vi, at in local.items() if at in total}
+        edited.append("%s, deleted or renamed" % key)
+    return verts, edited
+
+
+def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale, is_rebuilt):
+    """[(option, number of vertices, [shape key names])] for each mesh option not ticked that
+    would write an edit of `obj`, compared with the model at (bi, mi) of the donor.
+
+    `fields` and `write_flexes` are the options ticked, and `held` is
+    `_mesh_at_file_placement`'s, so a move in Object mode is no edit. A rebuilt model is
+    written at the scene's positions and weights whatever is ticked.
+    """
+    from . import blender_scratch as scratch_mod
+    mo = m.bodyparts[bi].models[mi]
+    donor, num = m.vertices(mo), len(obj.data.vertices)
+    left = [f for f in ("normals", "uvs") + (() if is_rebuilt else ("positions", "weights"))
+            if f not in fields]
+    has_keys = not write_flexes and has_shape_keys(obj) and not prestamp_flexes(obj)
+    if not left and not has_keys:
+        return []
+    spans = []
+    runs = (scratch_mod.original_runs(obj, obj.data, carry=spans)
+            if is_rebuilt or has_keys else None)
+    if is_rebuilt and runs is None:
+        return []
+    file_vertex = {j: j for j in range(num)}
+    if is_rebuilt:
+        file_vertex = {vi: j for j, vi in scratch_mod.identity_map(obj, obj.data).items()
+                       if j < len(donor)}
+    out = []
+    with _mesh_at_file_placement(obj, held):
+        me = obj.data
+        if "positions" in left:
+            out.append(("Positions", sum(
+                1 for v, x in zip(me.vertices, donor)
+                if (v.co - mathutils.Vector(x.pos)).length > build_mod.PLACED_POSITION_TOL), []))
+        if "normals" in left and (is_rebuilt or mesh_mod.supported(mo.filetype, left)[0]):
+            # `_one_normal` keeps a zero normal, so an added vertex counts as no edit.
+            stash = [donor[file_vertex[vi]].normal if vi in file_vertex else (0.0, 0.0, 0.0)
+                     for vi in range(num)]
+            out.append(("Normals", _one_normal(me, num, stash)[1], []))
+        layer = uv_layer_of(obj)[0]
+        if "uvs" in left and layer is not None:
+            moved = set()
+            for loop in me.loops:
+                j = file_vertex.get(loop.vertex_index)
+                if j is not None:
+                    (u, w), (x, y) = layer.data[loop.index].uv, donor[j].uv
+                    if max(abs(u - x), abs(1.0 - w - y)) > UV_TOL * max(1.0, abs(x), abs(y)):
+                        moved.add(j)
+            out.append(("UVs", len(moved), []))
+        if "weights" in left:
+            out.append(("Weights", _num_reweighted(obj, mo, donor, m, arm_obj), []))
+        if has_keys and runs is not None:
+            local = {vi: (k, j) for k, ((_slot, members), (_n, kept_at))
+                     in enumerate(zip(runs, spans)) for vi, j in zip(members, kept_at)}
+            verts, names = _shape_keys_off_file(d, bi, mi, obj, local, scale)
+            out.append(("Shape keys as flexes", len(verts), names))
+    return [row for row in out if row[1] or row[2]]
+
+
+def _num_reweighted(obj, mo, donor, m, arm_obj):
+    """How many vertices of `obj` the scene binds otherwise than the file's `donor` vertices."""
+    bone_index = {b.name: b.index for b in m.bones}
+    # A bone renamed in Blender renames its vertex group too.
+    for pb in arm_obj.pose.bones:
+        if pb.get("vtmb_bone_name") in bone_index:
+            bone_index.setdefault(pb.name, bone_index[pb["vtmb_bone_name"]])
+    if mo.filetype in mdl_mod.QUANT_MAX:
+        return off_bone0(obj, mo, bone_index)
+    parent, n = parent_bone_index(obj, bone_index), 0
+    for v, x in zip(obj.data.vertices, donor):
+        weights, bones, _count, is_unbound = _one_skin(
+            v, obj.vertex_groups, bone_index, (x.weights, x.bones, x.numbones), parent)
+        n += is_unbound or _skinning(weights, bones) != _skinning(x.weights, x.bones)
+    return n
+
+
 def has_shape_keys(obj):
     """Whether `obj` has a shape key past the first, which only gives the rest positions."""
     keys = obj.data.shape_keys
@@ -11197,7 +11308,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "flex_carried": [], "flex_gone": [], "flex_unkeyed": [],
             "stray_groups": [], "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
-            "left_out_meshes": []}
+            "left_out_meshes": [], "edits_left_out": []}
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
     scene_objs = mesh_objects(m, source)
@@ -11254,6 +11365,19 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     for key in faceless_emptied | kept_models:
         cells.pop(key, None)
         rebuild.pop(key, None)
+    for (bi, mi), obj in sorted(scene_objs.items()) if not anim_only else ():
+        if (bi, mi) in faceless_emptied | kept_models:
+            continue
+        held = place = place_of.get((bi, mi))
+        if obj.as_pointer() in _scene_mesh_by_object:
+            held = None if place and place == placed.get(obj.name) else obj.get(PLACEMENT_KEY)
+        elif place:
+            # `placed` has moved the scene's own mesh here, so the move is taken off it.
+            held = [x for row in mathutils.Matrix(place).inverted_safe() for x in row]
+        left = edits_left_out(d, m, bi, mi, obj, mesh_fields, write_flexes, held, arm_obj,
+                              scale, (bi, mi) in rebuild)
+        if left:
+            mesh["edits_left_out"].append((obj.name, left))
     for bi, mi, name in blank or ():
         drops[(bi, mi)] = set(range(len(d.bodyparts[bi].kids[mi].kids)))
         mesh["blanked" if blanks else "unmeshed"].append(name)

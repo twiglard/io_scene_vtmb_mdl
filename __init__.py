@@ -2206,6 +2206,15 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_restored_normals(self, objs)
         _report_placed(self, moved, mesh)
         _report_modifiers(self, objs)
+        for name, left in mesh["edits_left_out"]:
+            self.report({"WARNING"}, "%s has edits the file does not hold, since the option that "
+                                     "writes each is not ticked: %s"
+                        % (name, "; ".join(
+                            "%s, %d vert%s%s" % (option, n, "ex" if n == 1 else "ices",
+                                                 " (%s%s)" % (", ".join(keys[:4]), ""
+                                                              if len(keys) <= 4 else " and %d more"
+                                                              % (len(keys) - 4)) if keys else "")
+                            for option, n, keys in left)))
         if mesh.get("blanked"):
             self.report({"INFO"}, "%d model%s of %s written with no vertex, the object "
                                   "deleted from the scene: %s"
