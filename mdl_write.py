@@ -165,7 +165,7 @@ def unwind_signs(poses):
     return poses
 
 
-def quantise(m, poses, scales, drop_zero_pos=True, drop_bind_rot=True):
+def quantise(m, poses, scales, drop_zero_pos=True, drop_bind_rot=True, keep=()):
     """Float local poses to int16 channels, against the scales they will be decoded by.
 
     An all-zero translation channel is dropped and an all-zero rotation channel is not.
@@ -176,6 +176,7 @@ def quantise(m, poses, scales, drop_zero_pos=True, drop_bind_rot=True):
 
     A rotation component that never leaves the bind value is dropped instead, which is
     what the shipped files do and what keeps a re-authored animation the donor's size.
+    The channels in `keep`, as (bone, channel), are written all the same.
     """
     chan = {}
     nframes = len(poses)
@@ -197,8 +198,9 @@ def quantise(m, poses, scales, drop_zero_pos=True, drop_bind_rot=True):
                  for f in range(nframes)]
             # Against the bind float, not its int16: rounding both first lets noise either
             # side of .5 emit a channel that then never drops again.
-            if drop_bind_rot and all(abs(poses[f][b.index][1][c] - b.quat[c]) <= 0.5 * s
-                                     for f in range(nframes)):
+            if drop_bind_rot and (b.index, 3 + c) not in keep and all(
+                    abs(poses[f][b.index][1][c] - b.quat[c]) <= 0.5 * s
+                    for f in range(nframes)):
                 continue
             chan[(b.index, 3 + c)] = v
     return chan
@@ -211,11 +213,12 @@ DONOR_TOLERANCE = 2e-4
 
 def keep_donor_values(poses, t, old, new, tol=DONOR_TOLERANCE):
     """Put the donor's decoded value from `t` into `poses` wherever it lies within `tol`, on
-    the bones whose name, bind and scales are the donor's. Returns how many were put back."""
+    the bones whose name, bind and scales are the donor's. Returns the (bone, channel) of
+    each rotation channel the donor has whose every value was put back."""
     if t.numframes != len(poses):
-        return 0
+        return set()
     by_name = dict((o.name, o) for o in old)
-    kept = 0
+    kept = set()
     for b in new:
         o = by_name.get(b.name)
         if o is None or [list(o.pos), list(o.quat), list(o.posscale), list(o.rotscale)] != \
@@ -231,19 +234,22 @@ def keep_donor_values(poses, t, old, new, tol=DONOR_TOLERANCE):
                   for f in range(len(poses)) for c in range(4))
         # Negated whole: flipping single frames would undo unwind_signs.
         sign = -1.0 if dot < 0.0 else 1.0
+        whole = True
         for f, (wpos, wquat) in enumerate(want):
             pos, quat = poses[f][b.index]
             pos, quat = list(pos), [sign * x for x in quat]
             for c in range(3):
                 if abs(pos[c] - wpos[c]) <= tol:
                     pos[c] = wpos[c]
-                    kept += 1
             # All four or none: a quaternion mixing the donor's components with new ones
             # is off unit length, and the next import reads it up to 2.1e-4 off.
             if all(abs(quat[c] - wquat[c]) <= tol for c in range(4)):
                 quat = list(wquat)
-                kept += 4
+            else:
+                whole = False
             poses[f][b.index] = (pos, quat)
+        if whole:
+            kept.update((b.index, 3 + c) for c in range(4) if qc[c])
     return kept
 
 

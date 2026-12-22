@@ -10499,7 +10499,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         rate = float(fps or stored_rate(action) or scene_rate(context.scene))
         i = build_mod.add_animation(d, action.name, poses, rate,
                                     int(action.get("vtmb_flags") or 0), movements)
-        build_mod.add_sequence(d, action.name, i, action.get("vtmb_activity"),
+        build_mod.add_sequence(d, action.name, i, str(action.get("vtmb_activity") or ""),
                                int(action.get("vtmb_seq_flags") or 0))
         added.append((i, action.name, nframes, len(movements)))
 

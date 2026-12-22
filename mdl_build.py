@@ -3567,30 +3567,34 @@ def quantise(d):
         return 0
     m = _skeleton(d)
     old = W.file_scales(m)
-    filled = []
+    filled, keep = [], []
     for r in pending:
         out = []
         for f in r.extra["poses"]:
             out.append([f[b.index] if f[b.index] is not None else (b.pos, b.quat)
                         for b in m.bones])
-        donor = r.extra.pop("donor", None)
+        donor, kept = r.extra.pop("donor", None), ()
         if donor:
             block, hdr, bones = donor
-            W.keep_donor_values(out, W.read_tracks(_Block(block, bones), hdr), bones, m.bones)
+            # A donor channel under half a step off the bind would be dropped, so a second
+            # export of the same scene would not write the first one's bytes.
+            kept = W.keep_donor_values(out, W.read_tracks(_Block(block, bones), hdr), bones,
+                                       m.bones) or ()
         filled.append(out)
+        keep.append(kept)
     scales = W.fit_scales(m, filled)
     for k, br in enumerate(d.bones):
         struct.pack_into("<3f", br.raw, 0x3c, *scales[k][:3])
         struct.pack_into("<4f", br.raw, 0x48, *scales[k][3:])
         m.bones[k].posscale = scales[k][:3]
         m.bones[k].rotscale = scales[k][3:]
-    for r, poses in zip(pending, filled):
+    for r, poses, kept in zip(pending, filled, keep):
         t = W.Tracks()
         t.name, t.numframes = r.name, len(poses)
         t.fps = struct.unpack_from("<f", r.raw, 0x04)[0]
         t.flags = struct.unpack_from("<i", r.raw, 0x08)[0]
         t.weights = dict((b.index, 1.0) for b in m.bones)
-        t.chan = W.quantise(m, poses, scales)
+        t.chan = W.quantise(m, poses, scales, keep=kept)
         r.extra["block"] = W._anim_block(m, t)
         r.extra["block_bones"] = len(d.bones)
         r.extra["poses"] = None
