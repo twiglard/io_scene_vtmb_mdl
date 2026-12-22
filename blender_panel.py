@@ -2948,6 +2948,15 @@ class VTMB_PT_armature(bpy.types.Panel):
                                "edited, which sets all three")
 
 
+def _frame_rate_get(action):
+    return float(action.get("vtmb_fps") or bpy.context.scene.render.fps)
+
+
+def _frame_rate_set(action, value):
+    # Blender applies the property's `min` to a typed value and not to a script's.
+    action["vtmb_fps"] = max(0.01, value)
+
+
 def draw_action_fields(lay, act, arm_obj=None):
     """The per-action fields, wherever they are hosted.
 
@@ -2964,6 +2973,11 @@ def draw_action_fields(lay, act, arm_obj=None):
     col.prop(act, "vtmb_root_motion_choice", text="")
     if act.get(blender_export.MODE_ATTR) is None:
         col.label(text="    → " + _fallback_line(act))
+
+    col = lay.column(align=True)
+    col.prop(act, "vtmb_frame_rate")
+    if act.get("vtmb_fps") is None:
+        col.label(text="    → the scene's rate, or the file's for an animation it replaces")
 
     col = lay.column(align=True)
     col.prop(act, "vtmb_loops")
@@ -4468,6 +4482,10 @@ def register_props():
                     "not. 525 bones over 4268 shipped models carry it and every one is "
                     "named <bip> Spine1 -- but 251 of 776 Spine1s do not, so this is "
                     "the flag and never the name. Off where no flags are stashed")
+    bpy.types.Action.vtmb_frame_rate = bpy.props.FloatProperty(
+        name="Frame rate", get=_frame_rate_get, set=_frame_rate_set, min=0.01, soft_max=60.0,
+        description="Frames per second the game plays this animation at. An import sets it "
+                    "from the file, and the scene's frame rate does not change it")
     bpy.types.Action.vtmb_loops = bpy.props.BoolProperty(
         name="Loops", get=_loops_get, set=_loops_set,
         description="Bit 0 of the sequence flags, which is what the engine reads to play "
@@ -4515,7 +4533,8 @@ def unregister_props():
         if hasattr(bpy.types.Object, attr):
             delattr(bpy.types.Object, attr)
     for attr in ("vtmb_root_motion_choice", "vtmb_loops", "vtmb_activity_text",
-                 "vtmb_seq_flags_other") + tuple(a for a, _b, _n, _d in SEQ_FLAG_BITS):
+                 "vtmb_seq_flags_other", "vtmb_frame_rate",
+                 *(a for a, _b, _n, _d in SEQ_FLAG_BITS)):
         if hasattr(bpy.types.Action, attr):
             delattr(bpy.types.Action, attr)
     if hasattr(bpy.types.PoseBone, "vtmb_from_root"):
