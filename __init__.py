@@ -31,6 +31,7 @@ from . import (checksum, cloth, mdl, mdl_build, mdl_rebuild, mdl_write, mesh_wri
                blender_templates,
                blender_panel)
 
+import contextlib
 import importlib
 import json
 import os
@@ -772,6 +773,29 @@ def _target_items(self, context):
 _ANSWERS_KEY = "vtmb_answers"
 _pending = {}
 _question_items = []
+_outer_report = None
+
+
+@contextlib.contextmanager
+def _reports_to(op):
+    """Sends the reports of every export run inside to `op`, or to the operator of an
+    enclosing `_reports_to`."""
+    global _outer_report
+    was = _outer_report
+    _outer_report = was or op.report
+    try:
+        yield
+    finally:
+        _outer_report = was
+
+
+class _ReportsToCaller:
+    # A nested bpy.ops call never shows its reports to the user, and raises its errors.
+    # `__getattribute__`, because Blender ignores a `report` method defined on the class.
+    def __getattribute__(self, name):
+        if name == "report" and _outer_report is not None:
+            return _outer_report
+        return super().__getattribute__(name)
 
 
 def _remembered(context):
@@ -808,9 +832,9 @@ def _op_values(op):
 
 
 def _question(op, context, exc):
-    """Reports the refusal and, with a window, asks the user instead."""
-    op.report({"ERROR"}, "refused: %s" % exc)
+    """Asks the user in a message box, or without a window reports the refusal."""
     if context.window is None or bpy.app.background:
+        op.report({"ERROR"}, "refused: %s" % exc)
         return {"CANCELLED"}
     values = _op_values(op)
     values["answers"] = json.dumps(dict(blender_export.answers))
@@ -820,8 +844,10 @@ def _question(op, context, exc):
     _pending[token] = {"op": type(op).bl_idname, "values": values, "site": exc.site,
                        "key": exc.key}
     _question_items[:] = [tuple(c) for c in exc.choices]
-    bpy.ops.vtmb.export_question("INVOKE_DEFAULT", token=token, lines=str(exc))
-    return {"CANCELLED"}
+    with _reports_to(op):
+        got = bpy.ops.vtmb.export_question("INVOKE_DEFAULT", token=token, lines=str(exc))
+    # FINISHED only when a script answered the box in advance (`skip_dialogs`).
+    return {"FINISHED"} if "FINISHED" in got else {"CANCELLED"}
 
 
 class VTMB_OT_export_question(bpy.types.Operator):
@@ -875,8 +901,8 @@ class VTMB_OT_export_question(bpy.types.Operator):
         given[pend["key"]] = self.choice
         values["answers"] = json.dumps(given)
         group, name = pend["op"].split(".")
-        getattr(getattr(bpy.ops, group), name)("EXEC_DEFAULT", **values)
-        return {"FINISHED"}
+        with _reports_to(self):
+            return getattr(getattr(bpy.ops, group), name)("EXEC_DEFAULT", **values)
 
 
 def _refused():
@@ -1171,7 +1197,7 @@ class VTMB_OT_mismatched_vtx(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class EXPORT_OT_vtmb_mdl(bpy.types.Operator, ExportHelper):
+class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
     bl_idname = "export_scene.vtmb_mdl"
     bl_label = "Export VTMB Model " + VERSION
     bl_options = {"REGISTER", "UNDO"}
@@ -2974,7 +3000,7 @@ def _scratch_actions(arm_obj=None):
     return out
 
 
-class EXPORT_OT_vtmb_mdl_scratch(bpy.types.Operator, ExportHelper):
+class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHelper):
     bl_idname = "export_scene.vtmb_mdl_scratch"
     bl_label = "Export VTMB Model, no donor " + VERSION
     bl_options = {"REGISTER", "UNDO"}
