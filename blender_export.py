@@ -4578,9 +4578,9 @@ def spring_end_bone(arm_obj, end):
     return hits[0] if len(hits) == 1 else None
 
 
-def spring_endbone(k, start, end, m):
+def spring_endbone(k, start, end, m, have):
     """The `mstudiospringbone_t.endbone` a named end bone resolves to, or None where the user
-    kept the file's end bone.
+    kept `have`, the file's.
 
     -1 is the sentinel and the only value 600 of 600 shipped records carry: the chain
     descends first-child from its start bone, `client.dll 0x100ac243`. A name takes the
@@ -4597,8 +4597,9 @@ def spring_endbone(k, start, end, m):
             break
     else:
         ask("spring_end_bone_not_in_file", str(k),
-            "spring bone chain %d ends at %r, which the file has no bone called. Empty "
-            "means the chain runs to the leaf" % (k, end), _SPRING_END_BONE_CHOICES)
+            "spring bone chain %d ends at %r, %s. Empty means the chain runs to the leaf"
+            % (k, end, "which was deleted in the scene" if end in getattr(m, "gone", ())
+               else "which the file has no bone called"), _keep_spring_end_choices(m, have))
         return None
     up, steps = j, 0
     while up >= 0 and up != start and steps <= len(m.bones):
@@ -4609,14 +4610,20 @@ def spring_endbone(k, start, end, m):
             "spring bone chain %d starts at %r and ends at %r, which is not below it. The "
             "engine walks up from the end bone and stops at the start bone's index, so "
             "the chain it builds would not contain %r"
-            % (k, m.bones[start].name, end, m.bones[start].name), _SPRING_END_BONE_CHOICES)
+            % (k, m.bones[start].name, end, m.bones[start].name),
+            _keep_spring_end_choices(m, have))
         return None
     return j
 
 
-_SPRING_END_BONE_CHOICES = [("keep", "Keep the file's end bone",
-                             "The chain keeps the end bone the file gives it, as "
-                             "deleting vtmb_spring_end does")]
+def _keep_spring_end_choices(m, have):
+    if have < 0:
+        return [("keep", "Run the chain to the leaf",
+                 "The chain is written with no end bone, as an empty vtmb_spring_end gives, "
+                 "so it runs from its start bone's first child to the leaf")]
+    return [("keep", "Keep the file's end bone %r" % m.bones[have].name,
+             "The chain keeps the end bone the file gives it, as deleting vtmb_spring_end "
+             "does")]
 
 
 def spring_chains(arm_obj):
@@ -4745,7 +4752,7 @@ def apply_springbones(d, m, arm_obj):
                 out["end_renamed"].append((k, str(end), eb.name))
             # +0x00 carries the start bone as -1-bone when the chain starts disabled, and
             # want0 is the form this export is writing rather than the one it read.
-            want = spring_endbone(k, want0 if want0 >= 0 else -1 - want0, fname, m)
+            want = spring_endbone(k, want0 if want0 >= 0 else -1 - want0, fname, m, have)
             if want is None:
                 want = have
             else:
