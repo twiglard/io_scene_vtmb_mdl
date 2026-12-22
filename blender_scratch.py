@@ -1332,6 +1332,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
             flags = int(act.get("vtmb_flags", 0))
             written.append((act, build_mod.add_animation(d, act.name, poses, fps, flags,
                                                          movements)))
+    d.unkeyed_pose = sampler.unkeyed_pose
     seqs = scene_sequences(d, arm_obj, written, bone_index or {})
     cited = set()
     for rec in d.seqs:
@@ -1784,7 +1785,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "bones": len(d.bones), "phy": phy,
             "hull_inverted": export_mod.inverted_axes(d),
             "with_root_motion": moved, "unfitted": unfitted,
-            "unkeepable": unkeepable,
+            "unkeepable": unkeepable, "unkeyed_pose": d.unkeyed_pose,
             "bodyparts": len(d.bodyparts), "materials": len(d.textures),
             # Every material here is one this export added -- there is no donor to have
             # carried a texture record -- so the caller writing .vmt files needs the names

@@ -416,6 +416,13 @@ def _report_unfitted(op, names):
                  + ("" if len(names) <= 3 else " and %d more" % (len(names) - 3))))
 
 
+def _report_unkeyed_pose(op, got):
+    if got:
+        op.report({"WARNING"}, "not written: %s. The written animation holds them at rest "
+                               "where it has no key; key them to write the pose"
+                  % blender_export.unkeyed_pose_text(*got))
+
+
 def _section(lay, idname, title, icon="NONE"):
     """A real collapsible header where Blender offers one, else a captioned box.
 
@@ -1944,6 +1951,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             blender_export.picked_model_objects.clear()
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
+        _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         if target != NONE:
             written = set(actions.values()) | set(adds)
             if chained_actions == "write":
@@ -3418,6 +3426,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             blender_export.answers = {}
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
+        _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_placed(self, moved, None, set())
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:

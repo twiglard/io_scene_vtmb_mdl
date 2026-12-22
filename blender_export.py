@@ -469,43 +469,152 @@ def _without_scale(mat):
     return mathutils.Matrix.LocRotScale(loc, rot, None)
 
 
+_POSE_FIELDS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axis_angle",
+                "scale")
+_POSE_CHANNEL = re.compile(r'pose\.bones\["(?:[^"\\]|\\.)*"\]\.(?:%s)$' % "|".join(_POSE_FIELDS))
+_POSED_EPS = 1e-3
+
+
+def _assigned_curves(ad):
+    """The curves Blender evaluates for the assigned action, its slot's where it has slots."""
+    if not hasattr(ad.action, "layers"):
+        return list(ad.action.fcurves)
+    return [fc for layer in ad.action.layers for strip in layer.strips
+            for bag in getattr(strip, "channelbags", ())
+            if bag.slot_handle == ad.action_slot_handle for fc in bag.fcurves]
+
+
+def _channel(obj, path):
+    """(owner, name, is a custom property) of an animated path. Raises ValueError where it
+    resolves to nothing."""
+    custom = path.endswith('"]')
+    if custom:
+        at = path.rindex('["')
+        owner, name = path[:at], bpy.utils.unescape_identifier(path[at + 2:-2])
+    else:
+        owner, _dot, name = path.rpartition(".")
+    obj.path_resolve(path)
+    return (obj.path_resolve(owner) if owner else obj), name, custom
+
+
+def _posed_channels(arm_obj):
+    """[(bone, data path)] of each transform a bone holds away from rest, but for a driven
+    one."""
+    ad, out = arm_obj.animation_data, []
+    driven = {fc.data_path for fc in ad.drivers} if ad is not None else ()
+    for pb in arm_obj.pose.bones:
+        loc, rot, scale = pb.matrix_basis.decompose()
+        turned = {"QUATERNION": "rotation_quaternion",
+                  "AXIS_ANGLE": "rotation_axis_angle"}.get(pb.rotation_mode, "rotation_euler")
+        for field, posed in (("location", max(map(abs, loc)) > _POSED_EPS),
+                             (turned, max(map(abs, rot[1:])) > _POSED_EPS),
+                             ("scale", max(abs(x - 1.0) for x in scale) > _POSED_EPS)):
+            path = 'pose.bones["%s"].%s' % (bpy.utils.escape_identifier(pb.name), field)
+            if posed and path not in driven:
+                out.append((pb.name, path))
+    return out
+
+
+def unkeyed_pose_text(action_name, bones):
+    return "the pose of %s%s, which %r does not key" % (
+        ", ".join(bones[:4]), "" if len(bones) <= 4 else " and %d more" % (len(bones) - 4),
+        action_name)
+
+
 class ActionSampler:
-    """Assigns actions to an armature for `read_poses`, and on exit puts back what the
-    sampling changed. A `with` block that assigns no action changes nothing."""
+    """Assigns actions to an armature for `read_poses`, each from the rest pose with the NLA
+    off, and on exit puts back what the sampling changed. A `with` block that assigns no
+    action changes nothing.
+
+    `unkeyed_pose` is (action name, bones) where the armature's own action was sampled and
+    leaves a transform the user posed without a key, which is written at rest. Else None.
+    """
 
     def __init__(self, context, arm_obj):
         self.scene, self.arm_obj = context.scene, arm_obj
-        self.saved = None
+        self.saved = self.unkeyed_pose = None
+        self.others = {}
 
     def __enter__(self):
         return self
 
     def _save(self):
         ad, arm = self.arm_obj.animation_data, self.arm_obj.data
-        self.saved = (ad is not None, ad.action if ad is not None else None,
+        self.shown = ad.action if ad is not None else None
+        self.posed = _posed_channels(self.arm_obj)
+        self.pose = [(pb, [tuple(getattr(pb, f)) for f in _POSE_FIELDS])
+                     for pb in self.arm_obj.pose.bones]
+        # An action cannot be assigned while a strip is being tweaked.
+        tweaked = ad is not None and ad.use_tweak_mode
+        if tweaked:
+            ad.use_tweak_mode = False
+        self.saved = (ad is not None and (ad.action, getattr(ad, "action_slot", None),
+                                          ad.use_nla, tweaked),
                       arm.pose_position, self.scene.frame_current, self.scene.frame_subframe)
         if ad is None:
-            self.arm_obj.animation_data_create()
+            ad = self.arm_obj.animation_data_create()
+        ad.use_nla = False
         # Rest Position evaluates every bone at its bind, whatever the action keys.
         if arm.pose_position != "POSE":
             arm.pose_position = "POSE"
 
     def assign(self, action):
+        from . import blender_import
         if self.saved is None:
             self._save()
-        self.arm_obj.animation_data.action = action
+        self._put_back_others()
+        ad = self.arm_obj.animation_data
+        ad.action = action
+        blender_import._bind_slot(self.arm_obj, action)
+        keyed = {fc.data_path for fc in _assigned_curves(ad)}
+        # A constraint's influence or a custom property keyed by one action holds its last
+        # value for every action after it that leaves it unkeyed.
+        for path in keyed:
+            if path in self.others or _POSE_CHANNEL.match(path):
+                continue
+            try:
+                owner, name, custom = _channel(self.arm_obj, path)
+            except ValueError:
+                continue
+            v = owner[name] if custom else getattr(owner, name)
+            self.others[path] = tuple(v) if hasattr(v, "__len__") and not isinstance(v, str) else v
+        for pb, _fields in self.pose:
+            pb.matrix_basis = mathutils.Matrix()
+        if action == self.shown:
+            bones = list(dict.fromkeys(b for b, path in self.posed if path not in keyed))
+            self.unkeyed_pose = (action.name, bones) if bones else None
+
+    def _put_back_others(self):
+        for path, v in self.others.items():
+            owner, name, custom = _channel(self.arm_obj, path)
+            if custom:
+                owner[name] = v
+            else:
+                setattr(owner, name, v)
 
     def __exit__(self, *exc):
         if self.saved is None:
             return
-        had_animation_data, action, position, frame, subframe = self.saved
-        if had_animation_data:
-            self.arm_obj.animation_data.action = action
+        was, position, frame, subframe = self.saved
+        ad = self.arm_obj.animation_data
+        if was:
+            action, slot, use_nla, tweaked = was
+            ad.action = action
+            if action is not None and hasattr(ad, "action_slot"):
+                ad.action_slot = slot
+            ad.use_nla = use_nla
+            if tweaked:
+                ad.use_tweak_mode = True
         else:
             self.arm_obj.animation_data_clear()
         if self.arm_obj.data.pose_position != position:
             self.arm_obj.data.pose_position = position
         self.scene.frame_set(frame, subframe=subframe)
+        # After the frame change, which overwrites a pose the user has not keyed yet.
+        self._put_back_others()
+        for pb, fields in self.pose:
+            for f, v in zip(_POSE_FIELDS, fields):
+                setattr(pb, f, v)
 
 
 def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_keys=False,
@@ -3009,6 +3118,8 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 d = build_mod.apply_anims(build_mod.from_bytes(bytes(m.d)), edits, inc)
                 drop = leave_out_parts_not_carried(d)
                 files.append((dest, build_mod.emit(d, checksum=d.checksum, drop=drop)))
+            if sampler.unkeyed_pose and sampler.unkeyed_pose[0] in [a for _n, a in wrote]:
+                why.append(unkeyed_pose_text(*sampler.unkeyed_pose))
             out.append((dest, wrote, "; ".join(why) or None))
     return out, files
 
@@ -9215,7 +9326,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                              if k not in ("object", "origins", "carry"))
                         for x in appended]
     return {"wrote": wrote, "added": added, "dropped": dropped, "unfitted": unfitted,
-            "unkeepable": unkeepable, "bones": len(m.bones),
+            "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose, "bones": len(m.bones),
             "mesh": mesh, "scene": scene, "bytes": len(data), "was": len(m.d),
             "anims": len(m.anims), "sequences": len(d.seqs),
             "vtx": vtx, "removed": removed, "added_bones": added_bones,
