@@ -1561,7 +1561,7 @@ def draw_hull(lay, obj):
         lay.label(text="replaces the file's hull of %r, deleted; its values are kept"
                   % obj.get("vtmb_phy_name", ""), icon="INFO")
     # Unticked, the next export asks again.
-    for key, text in (("vtmb_phy_left_out", "Left out of the .phy, as answered"),
+    for key, text in (("vtmb_phy_left_out", "Left out of the .phy, as answered or with its bone"),
                       ("vtmb_phy_piece", "A piece of the body's solid, as answered")):
         if obj.get(key) is not None:
             lay.prop(obj, '["%s"]' % key, text=text)

@@ -113,7 +113,8 @@ _ignored_stale_objects = set()
 _faceless_objects_left_out = set()
 
 # Names of the hull objects the running export leaves out of the `.phy` by an answer, given
-# now or, on an object carrying `vtmb_phy_left_out`, in an earlier export in place.
+# now or, on an object carrying `vtmb_phy_left_out`, in an earlier export in place. A hull
+# whose solid an earlier one dropped with its bone carries it too.
 _hulls_left_out = set()
 # The same for the hulls it writes as further pieces of a prop's one solid, which an export in
 # place stamps `vtmb_phy_piece`.
@@ -9626,19 +9627,23 @@ def restamp_hulls(arm_obj, data, ordinals):
     donor's, would set it: `ordinals` is ({ordinal in the donor: ordinal now or None}, {name
     of a hull object with no stamp yet: its ordinal}). A hull stamped here first gets its
     joint's limits as written, any other only those it lacks, and one with no solid loses the
-    stamp."""
+    stamp. Answers the hulls that lost it on a bone the armature has not got."""
     remap, stamped = ordinals
     joints = phy_mod.text_values(data)[1]
+    dropped = []
     for o in hull_objects(arm_obj):
         k = stamped.get(o.name, remap.get(o.get("vtmb_phy_solid")))
         if k is not None:
             o["vtmb_phy_solid"] = k
         elif "vtmb_phy_solid" in o:
             del o["vtmb_phy_solid"]
+            if o.parent_type == "BONE" and o.parent_bone not in arm_obj.data.bones:
+                dropped.append(o)
         o.pop("vtmb_phy_replaces", None)
         for key in JOINT_KEYS if k in joints else ():
             if key in joints[k] and (o.name in stamped or o.get("vtmb_phy_" + key) is None):
                 o["vtmb_phy_" + key] = float(joints[k][key])
+    return dropped
 
 
 def phy_left_out(arm_obj, source, dest, content):
@@ -10596,13 +10601,18 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # After the .mdl, so a write that fails there leaves the donor's `.phy` as it was.
     phy_rewrite = write_phy(dest, phy_rewrite)
     # A save-as leaves the armature describing the donor, which has no such model.
+    hulls_dropped = []
     if same_file(source, dest):
         if phy_rewrite is not None and phy_rewrite["data"] is not None:
-            restamp_hulls(arm_obj, phy_rewrite["data"], phy_rewrite["ordinals"])
+            hulls_dropped = [o for o in restamp_hulls(arm_obj, phy_rewrite["data"],
+                                                      phy_rewrite["ordinals"])
+                             if o.name not in _hulls_left_out]
             if built is not None:
                 arm_obj["vtmb_phy_solids"] = 1
         if hulls or built is not None:
             stamp_answered_hulls(arm_obj)
+        for o in hulls_dropped:
+            o["vtmb_phy_left_out"] = True
         follow_deleted_bones(m, arm_obj, scale)
         follow_written_bones(d, arm_obj)
         for name, model in eye_models.items():
@@ -10659,6 +10669,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                             for x in cloth_added], "cloth_not_added": cloth_not_added,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],
+            "hulls_dropped": sorted(o.name for o in hulls_dropped),
             "hull_pieces": sorted(_hull_pieces) if hulls or built is not None else [],
             "phy": phy_left_out(arm_obj, source, dest, content) if hulls_alone and built is None
             else phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,

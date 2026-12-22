@@ -2376,6 +2376,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "no ragdoll segment of its own"
                             % (phy["file"], "" if len(phy["dropped"]) == 1 else "s",
                                ", ".join(repr(n) for n in phy["dropped"])))
+            names = r["hulls_dropped"]
+            if names:
+                self.report({"INFO"},
+                            "%s lost %s with a deleted bone and %s now marked as left out of "
+                            "the .phy, so the next export does not ask about %s"
+                            % ((", ".join(names),) + (("its solid", "is", "it")
+                               if len(names) == 1 else ("their solids", "are", "them"))))
             if phy["joined"]:
                 _report_joined(self, phy["file"], phy["joined"])
             for a, b in phy["moved"]:
@@ -3016,10 +3023,11 @@ def _report_joined(op, name, joined):
 
 
 def _report_answered_hulls(op, r):
-    for names, what in ((r["hulls_left_out"], "left out of the .phy"),
-                        (r["hull_pieces"], "written as part of the body's solid")):
+    for names, what in ((r["hulls_left_out"], "left out of the .phy, as answered or as an "
+                                              "earlier export in place marked it"),
+                        (r["hull_pieces"], "written as part of the body's solid, as answered")):
         if names:
-            op.report({"INFO"}, "%s %s %s, as answered"
+            op.report({"INFO"}, "%s %s %s"
                       % (", ".join(names), "is" if len(names) == 1 else "are", what))
 
 
