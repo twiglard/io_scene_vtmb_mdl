@@ -9352,12 +9352,11 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
 def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
     """`read_hulls` over the donor's `.phy`, or None when the armature has no hull object,
     the donor no `.phy`, or none of its solids is left, and `hulls_phy` then makes one from
-    the hull objects. Raises
-    `SceneRefused` on an import that did not give every solid its object, so no hull can be
-    matched to its solid. {} where the user kept the donor's `.phy`, which is also the only
-    answer when the import made the hulls and every one is gone. With no hull object and
-    every solid's bone deleted no `.phy` can be written, and that answer raises
-    `_HullsNotWritten`."""
+    the hull objects. An import that did not give every solid its object, so that no hull can
+    be matched to its solid, asks while a solid is left. {} where the user kept the donor's
+    `.phy`, which is also the only answer when the import made the hulls and every one is
+    gone. With no hull object and every solid's bone deleted no `.phy` can be written, and
+    that answer raises `_HullsNotWritten`."""
     objs = hull_objects(arm_obj)
     try:
         _where, data = donor_phy(source, content)
@@ -9365,7 +9364,7 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
         data = None
     if data is None:
         return None
-    if not objs:
+    if not objs or not arm_obj.get("vtmb_phy_solids"):
         try:
             # A lone solid named for no bone is a prop's; several are what an export in place
             # that wrote no `.phy` left beside the model.
@@ -9373,6 +9372,8 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
             phy_mod.drop_solids(data, list(getattr(m, "gone", ())) + [
                 n for n in labels if len(labels) > 1 and n.lower() not in low], moves)
         except phy_mod.NoSolidLeft:
+            if objs:
+                return None
             ask("no_hull_and_no_solid_left", None,
                 "the armature has no collision hull object, and every bone that a solid of the "
                 "file's .phy is named for was deleted, so no solid is left to write. Hull from "
