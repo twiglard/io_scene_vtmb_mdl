@@ -9576,7 +9576,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # Before the geometry, so a rebuilt model regenerates no cloth the scene removed.
     cloth_removed = remove_cloth(d, m, source) if write_cloth else []
     mesh = {"fields": tuple(mesh_fields), "verts": 0, "models": 0,
-            "missing": [], "unsupported": [], "normals": 0, "rebuilt": [],
+            "missing": [], "unsupported": [], "normals": 0, "rebuilt": [], "in_place": [],
             "unskinned": 0, "renumbered": 0, "crowded": [], "blind_normals": 0,
             "rebuilt_uvs": 0, "rebuilt_added": 0, "rebuilt_deleted": 0, "blanked": [],
             "flex_dropped": 0, "flex_emptied": 0, "uv_spare": [], "tangents": 0,
@@ -9671,6 +9671,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["verts"] += n
         mesh["tangents"] += t
     mesh["models"] = len(cells)
+    mesh["in_place"] = [scene_objs[key].name for key in sorted(cells)]
     bone_index = {b.name: b.index for b in m.bones}
     cloth_maps, numbering, flexes_left_out, remade_cloth = {}, {}, set(), set()
     # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.

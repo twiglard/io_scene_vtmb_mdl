@@ -388,23 +388,46 @@ def _report_other_characters(op, acts):
                      "" if len(acts) <= 3 else " and %d more" % (len(acts) - 3)))
 
 
-def _report_placed(op, moved, fields, whole):
-    """Name each object `placed` baked, or the unticked field that kept the file's own
-    placement. `fields` is None on the no-donor path, which writes every field, and an
-    appended object in `whole` is written whole on the donor path too."""
+def _report_placed(op, moved, mesh=None):
+    """Say of each object `placed` baked what the file holds of its move. `mesh` is the donor
+    path's report, and None on the no-donor path, which writes every field of every object.
+
+    A rebuilt model is written at the scene's positions, and an unedited normal turned with
+    the object, whatever is ticked."""
+    rebuilt = {row[0] for row in mesh["rebuilt"]} if mesh else set()
+    in_place = set(mesh["in_place"]) if mesh else set()
+    whole = {row["object"] for row in moved} if mesh is None else \
+        rebuilt | {row["name"] for row in mesh.get("appended") or ()}
     for row in moved:
         name = row["object"]
-        kept = fields is not None and name not in whole
-        if kept and "positions" not in fields:
+        has_normals = name in whole or "normals" in mesh["fields"]
+        if name not in whole and "positions" not in mesh["fields"]:
             op.report({"WARNING"}, "%s is moved in Object mode, but Positions is not "
-                                   "ticked, so the file keeps its old placement" % name)
+                                   "ticked, so the file keeps its old placement%s"
+                      % (name, ", with its normals turned as the object is, since Normals "
+                               "is ticked" if name in in_place and row["turned"]
+                         and has_normals else ""))
+            continue
+        if name not in whole and name not in in_place:
+            op.report({"WARNING"}, "%s is moved in Object mode, but no vertex of it is "
+                                   "written, so the file does not hold the move" % name)
             continue
         op.report({"INFO"}, "%s is written where it stands in Object mode, relative to "
                             "the armature" % name)
-        if kept and row["turned"] and "normals" not in fields:
-            op.report({"WARNING"}, "%s is turned in Object mode, but Normals is not "
-                                   "ticked, so its normals keep the file's direction" % name)
-        if row["stretched"]:
+        unticked = [label for label, is_moved in (("Positions", True),
+                                                  ("Normals", row["turned"]))
+                    if is_moved and name in rebuilt and label.lower() not in mesh["fields"]]
+        if unticked:
+            op.report({"WARNING"}, "%s %s not ticked, but %s is rebuilt from the scene, so "
+                                   "its vertices are written where they stand%s"
+                      % (" and ".join(unticked), "is" if len(unticked) == 1 else "are", name,
+                         " and its normals are turned with them" if row["turned"] else ""))
+        if not has_normals:
+            if row["turned"]:
+                op.report({"WARNING"}, "%s is turned in Object mode, but Normals is not "
+                                       "ticked, so its normals keep the file's direction"
+                          % name)
+        elif row["stretched"]:
             op.report({"WARNING"}, "%s has a non-uniform scale, which bends its custom "
                                    "normals as Ctrl+A would" % name)
 
@@ -2038,8 +2061,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 _report_skipped(self, [a for a in blender_export.skipped_actions(obj, src)
                                        if a not in written], src)
         mesh = r["mesh"]
-        _report_placed(self, moved, mesh["fields"],
-                       {row["name"] for row in mesh.get("appended") or ()})
+        _report_placed(self, moved, mesh)
         if mesh.get("blanked"):
             self.report({"INFO"}, "%d model%s of %s written with no vertex, the object "
                                   "deleted from the scene: %s"
@@ -3533,7 +3555,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             a.name for a in dict.fromkeys(blender_export.armature_actions(obj))
             if a not in _scratch_actions(obj)
             and blender_export.is_moving_object(blender_import.action_fcurves(a))])
-        _report_placed(self, moved, None, set())
+        _report_placed(self, moved)
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:
             self.report({"INFO"}, "wrote %d skin families" % r["skin_families"])
