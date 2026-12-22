@@ -653,7 +653,7 @@ PIN_GROUP = "vtmb_pinned"
 
 def cloth_params(obj, nth=0):
     """(preset, sigma, slack, scale, pin group) for a mesh marked as cloth, else None. `nth` is
-    `cloth.scene_name`'s.
+    `cloth.nth_cloth_name`'s.
 
     A preset that is none of the 17 asks whether to write the mesh as an ordinary one,
     which answers None, or as cloth with no preset.
@@ -661,7 +661,7 @@ def cloth_params(obj, nth=0):
     if not obj.get("vtmb_cloth"):
         return None
     preset, sigma, slack, scale, group = [
-        obj.get(cloth_mod.scene_name("vtmb_cloth_" + key, nth))
+        obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth))
         for key in ("preset", "sigma", "slack", "scale", "pin_group")]
     preset = str(preset or "") or None
     if preset is not None and preset not in cloth_mod.PRESETS:
@@ -676,7 +676,7 @@ def cloth_params(obj, nth=0):
         if got == "ordinary":
             return None
         preset = None
-    return preset, sigma, slack, scale, str(group or cloth_mod.scene_name(PIN_GROUP, nth))
+    return preset, sigma, slack, scale, str(group or cloth_mod.nth_cloth_name(PIN_GROUP, nth))
 
 
 def pin_first(obj, verts, faces, group, scale=1.0):
@@ -740,7 +740,7 @@ def flip_flags(obj, origins, nth=0):
     The object key is what an authored sheet and a `.blend` saved before the attribute
     shipped have, and it covers every vertex.
     """
-    per_vertex = _point_ints(obj.data, cloth_mod.scene_name("vtmb_cloth_flip", nth))
+    per_vertex = _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_flip", nth))
     if per_vertex is None:
         return is_flip_normals_on(obj)
     return [bool(per_vertex[vi]) for vi in origins]
@@ -749,7 +749,7 @@ def flip_flags(obj, origins, nth=0):
 def stamped_particles(obj, nth=0):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
     and None for one an edit added. None for a mesh no import with cloth made."""
-    stamps = _point_ints(obj.data, cloth_mod.scene_name("vtmb_cloth_particle", nth))
+    stamps = _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
     tags, home = stamped_tags(obj.data), obj.get("vtmb_orig_co")
     if stamps is None or tags is None or home is None:
         return stamps
@@ -773,7 +773,7 @@ def sigma_edges(obj, origins, faces, nth=0):
     reads the edge it was split from.
     """
     me = obj.data
-    att = me.attributes.get(cloth_mod.scene_name("vtmb_cloth_sigma", nth))
+    att = me.attributes.get(cloth_mod.nth_cloth_name("vtmb_cloth_sigma", nth))
     if att is None or att.domain != "EDGE" or len(att.data) != len(me.edges):
         return None
     buf = [0.0] * len(me.edges)

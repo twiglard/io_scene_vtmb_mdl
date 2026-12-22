@@ -588,9 +588,9 @@ def with_column(cl, more):
             "meshes": meshes}
 
 
-def scene_name(name, nth):
-    """The name a mesh object holds `name`'s value under for the model's `nth` cloth object of
-    row 0: `name` itself for the first, the only one on 59 of the 60 shipped cloth models."""
+def nth_cloth_name(name, nth):
+    """The name under which a mesh object holds the property, attribute or vertex group `name`
+    of the model's `nth` cloth object of row 0: `name` itself for the first, counted as 0."""
     return "%s_%d" % (name, nth) if nth else name
 
 

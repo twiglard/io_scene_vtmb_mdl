@@ -2155,7 +2155,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
     if mo.cloths:
         from . import blender_import
         for nth in range(sum(c.row == 0 for c in mo.cloths)):
-            _set_points(me, cloth_mod.scene_name("vtmb_cloth_particle", nth), "value", 1, own,
+            _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "value", 1, own,
                         [[x] for x in blender_import.cloth_particle_stamps(mo, len(verts), nth)])
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
     # A placement an earlier export wrote stands between the file's normals and the mesh's.
@@ -6103,7 +6103,7 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     as on every shipped object, so the model's own vertices keep their order. A part of the
     mesh connected to no pinned vertex takes owner 0xff and is drawn rigidly. On an imported
     cloth the particles are the file's, as `stamped_particles` has them, and so is each cloth
-    object after the first, `nth` being `cloth.scene_name`'s.
+    object after the first, `nth` being `cloth.nth_cloth_name`'s.
 
     {particles, pinned, rigid, meshes, flips}, `rigid` counting that part's vertices, `meshes`
     the bound ones and `flips` the bit per Blender vertex of a two-sided sheet, whose sides

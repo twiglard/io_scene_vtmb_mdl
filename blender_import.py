@@ -1262,7 +1262,7 @@ def _stamp_sigma(obj, c, verts, fallback, stamps, nth=0):
     for q, k in keys.items():
         w0, w1 = c.springs[q][2], c.springs[q][3]
         buf[at[k]] = (w0 - w1) / 2.0
-    att = me.attributes.new(cloth_mod.scene_name("vtmb_cloth_sigma", nth), "FLOAT", "EDGE")
+    att = me.attributes.new(cloth_mod.nth_cloth_name("vtmb_cloth_sigma", nth), "FLOAT", "EDGE")
     att.data.foreach_set("value", buf)
     return len(missed)
 
@@ -1284,7 +1284,7 @@ def cloth_particle_stamps(model, nvert, nth=0):
 
 def _stamp_cloth(obj, model, verts, nth=0):
     """The model's row-0 cloth objects from the `nth` on put on the mesh object, each under
-    `cloth.scene_name`'s names, and what would not fit.
+    `cloth.nth_cloth_name`'s names, and what would not fit.
 
     Row 0 is what the importer draws, and 59 of the 60 shipped cloth models carry exactly
     one object there. `scale` is exact, `slack` is the median group-1 ratio and reproduces a
@@ -1303,7 +1303,7 @@ def _stamp_cloth(obj, model, verts, nth=0):
         return []
 
     def named(name):
-        return cloth_mod.scene_name(name, nth)
+        return cloth_mod.nth_cloth_name(name, nth)
 
     out = []
     if nth == 1:
