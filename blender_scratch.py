@@ -19,6 +19,7 @@ it converges rather than accumulating.
 
 import math
 import os
+import re
 import struct
 import types
 
@@ -1501,6 +1502,21 @@ def _ordered(actions):
     return [a for _i, a in sorted(zip(idx, actions), key=lambda p: p[0])]
 
 
+def written_names(actions):
+    """{action: its animation's name}: the action's own, less the ".001" that Blender adds to
+    a name already taken where the file it came from has none. An action keeps the number
+    where another one is written by the name without it."""
+    names = {act: act.name for act in actions}
+    taken = {name.lower() for name in names.values()}
+    for act in actions:
+        stem = re.sub(r"\.\d{3,}$", "", act.name)
+        if stem != act.name and stem.rpartition("|")[2] == str(
+                act.get("vtmb_anim_name") or "").rpartition("|")[2] and stem.lower() not in taken:
+            names[act] = stem
+            taken.add(stem.lower())
+    return names
+
+
 def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
                 activity="ACT_IDLE", root_motion="extract", bone_index=None):
     """`root_motion` is what becomes of the root bone's path. "extract" takes its net
@@ -1515,6 +1531,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     Every action becomes an animation; the sequences come after, out of
     `scene_sequences`, and an action no imported sequence cites gets one of its own."""
     moved, unfitted, unkeepable, written, spans = 0, [], [], [], {}
+    names = written_names(actions)
     with export_mod.ActionSampler(context, arm_obj) as sampler:
         for act in _ordered(actions):
             mode = export_mod.root_motion_mode(act, root_motion, donor=False,
@@ -1539,7 +1556,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
                 unkeepable.append(act.name)
             fps = export_mod.stored_rate(act) or export_mod.scene_rate(context.scene)
             flags = int(act.get("vtmb_flags", 0))
-            a = build_mod.add_animation(d, act.name, poses, fps, flags, movements)
+            a = build_mod.add_animation(d, names[act], poses, fps, flags, movements)
             written.append((act, a))
             first = context.scene.frame_start if use_range else export_mod.action_frames(act)[0]
             spans[a] = (first, first + len(poses) - 1)
@@ -1555,7 +1572,8 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
         # `get(key, default)` and not `or`: an imported action carries "" where its
         # sequence claimed no activity, and that is a value, not a gap for the
         # dialog to fill.
-        build_mod.add_sequence(d, act.name, a, act.get("vtmb_activity", activity),
+        label = act.name if any(r.name == names[act] for r in d.seqs) else names[act]
+        build_mod.add_sequence(d, label, a, act.get("vtmb_activity", activity),
                                int(act.get("vtmb_seq_flags", 0)))
     # Sequence 0 is the one a prop plays by itself, and an added event must not change it.
     if seqs["added"]:
