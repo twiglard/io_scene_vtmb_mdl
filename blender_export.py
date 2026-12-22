@@ -8267,10 +8267,11 @@ def _keep_phy_choice():
             "The .phy is written as the file has it, and no hull edit is")
 
 
-def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choice=None):
+def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choice=None,
+                 move=None):
     """`obj`'s loose parts as one surface, each part's convex hull one ledge, the points
-    rounded to the floats the file holds before they are hulled: (surface, [(part, vertices
-    inside its hull)]). A part with a vertex deeper inside its hull than `phy.DENT_TOL` of
+    taken through `move`, a 3x4 in HL inches, and rounded to the floats the file holds
+    before they are hulled: (surface, [(part, vertices inside its hull)]). A part with a vertex deeper inside its hull than `phy.DENT_TOL` of
     its size is one the ledge would fill, and stays out of the surface unless
     `with_dents_filled`.
 
@@ -8298,6 +8299,8 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choi
         for i in part:
             x, y, z = co[3 * i:3 * i + 3]
             hl = [(r[0] * x + r[1] * y + r[2] * z + r[3]) / scale for r in m[:3]]
+            if move is not None:
+                hl = [r[0] * hl[0] + r[1] * hl[1] + r[2] * hl[2] + r[3] for r in move]
             pts.append(tuple(phy_mod._f32(c) for c in phy_mod.hl_to_ivp(hl)))
         try:
             tris, deep = phy_mod.part_hull(pts, faces[n])
@@ -8604,12 +8607,12 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             # The donor's tag; `rewrite_phy` tags every solid of a file with more than one.
             try:
                 surf, bad = hull_surface(o, scale, s.dummy[8:], with_dents_filled=True,
-                                         phy_choice=_keep_phy_choice())
+                                         phy_choice=_keep_phy_choice(),
+                                         move=first_frame_pose(source, d, m)[fb]
+                                         if moved else None)
             except _HullsNotWritten:
                 return {}
             dents += [(o.name, label, n, c) for n, c in bad]
-            if surf is not None and moved:
-                surf = phy_mod.move_surface(surf, first_frame_pose(source, d, m)[fb])
             if surf is not None and phy_mod.surface_bytes(surf) != phy_mod.surface_bytes(s):
                 out["surfaces"][k] = surf
                 if "volume" in kv and "volume" not in vals:
