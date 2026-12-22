@@ -111,6 +111,10 @@ answers = {}
 _ignored_stale_objects = set()
 # Pointers of the mesh objects with no faces that the running export writes as if deleted.
 _faceless_objects_left_out = set()
+
+# Names of the hull objects the running export leaves out of the `.phy` by an answer, given
+# now or, on an object carrying `vtmb_phy_left_out`, in an earlier export in place.
+_hulls_left_out = set()
 # Pointers of the objects the user picked, for the running export, to write a model that
 # several objects claim. The other claimants are left out.
 picked_model_objects = set()
@@ -8378,6 +8382,7 @@ def _pick_hull_on_bone(hulls):
                 "the scene has it" % (n, bone, " and ".join(x for x in names if x != n)
                                       + (" is" if len(names) == 2 else " are")))
                for n in names[:3]])
+    _leave_out(h for h in hulls if h.name != got)
     return hulls[names.index(got)]
 
 
@@ -8397,6 +8402,40 @@ def _convex_hull_choice():
 def _leave_hull_out_choice(obj):
     return ("leave", "Leave it out", "%s is left out of the .phy, as deleting it would, and "
             "the rest is written as the scene has it" % obj.name)
+
+
+def _leave_out(objs):
+    _hulls_left_out.update(o.name for o in objs)
+
+
+def _without_left_out(objs, obj_of=lambda x: x):
+    """`objs` less those an earlier export in place left out, or all of them when it left out
+    every one: the hull it wrote is gone, so the question is open again."""
+    used = [x for x in objs if not obj_of(x).get("vtmb_phy_left_out")]
+    if not used:
+        return objs
+    _leave_out(obj_of(x) for x in objs if obj_of(x).get("vtmb_phy_left_out"))
+    return used
+
+
+def _ask_about_hull(site, obj, text, choices=()):
+    """`ask` about `obj` with Leave it out among the choices, which is the answer without
+    asking where an earlier export in place had it."""
+    got = ("leave" if obj.get("vtmb_phy_left_out") else
+           ask(site, obj.name, text, list(choices) + [_leave_hull_out_choice(obj)]))
+    if got == "leave":
+        _leave_out([obj])
+    return got
+
+
+def stamp_left_out_hulls(arm_obj):
+    """`vtmb_phy_left_out` on each hull this export in place left out by an answer, so the
+    next one does not ask again, and off every other."""
+    for o in hull_objects(arm_obj):
+        if o.name in _hulls_left_out:
+            o["vtmb_phy_left_out"] = True
+        else:
+            o.pop("vtmb_phy_left_out", None)
 
 
 def first_frame_pose(source, d, m):
@@ -8476,15 +8515,16 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
         if o.parent_type == "BONE" and fb is None:
             if k is not None:
                 gone_bone.add(k)
+            if o.get("vtmb_phy_left_out"):
+                _leave_out([o])
             continue
         if k is None:
             new.append((o, fb))
         else:
             claims.setdefault(k, []).append((o, fb))
-    prop = (len(solids) == 1 and low.get(solids[0].get("name", "").lower()) is None
-            and solids[0].get("name", "").lower() not in
-            {b.lower() for b in getattr(m, "gone", ())})
+    new.sort(key=lambda x: bool(x[0].get("vtmb_phy_left_out")))
     for k, objs in sorted(claims.items()):
+        claims[k] = objs = _without_left_out(objs, lambda x: x[0])
         if len(objs) > 1:
             names_k = [o.name for o, _ in objs]
             own = low.get(solids[k].get("name", "").lower())
@@ -8531,6 +8571,8 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             if got == "add_others":
                 got = on_own[0]
                 new += [x for x in objs if x[0].name != got]
+            else:
+                _leave_out(o for o, _ in objs if o.name != got)
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
            "deleted": [], "limits": {}, "rebuilt": [], "edited": []}
@@ -8538,14 +8580,15 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
         # vampire.dll's PhysModelCreate (0x1002e3a0) takes `solids[0]` whatever the count.
         body = claims[0][0][0].name
         for o, _fb in new:
-            ask("second_hull_on_prop", o.name,
+            _ask_about_hull(
+                "second_hull_on_prop", o,
                 "%s would be a second solid, and the game makes a prop's body from its .phy's "
                 "first solid alone, which is %s. To add it to that body, select it, then %s, "
                 "and press Ctrl+J: each loose part of the hull is a piece of the body. Nothing "
-                "was written" % (o.name, body, body),
-                [_leave_hull_out_choice(o)])
+                "was written" % (o.name, body, body))
         new = []
     if prop and new and 0 not in claims:
+        new = _without_left_out(new, lambda x: x[0])
         names_k = [o.name for o, _ in new]
         got = names_k[0] if len(new) == 1 else ask(
             "several_hulls_for_one_solid", arm_obj.name,
@@ -8556,6 +8599,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
               "%s is written as the prop's one solid, the others left out of the .phy, and "
               "the rest as the scene has it" % n) for n in names_k[:3]])
         claims[0] = [new[names_k.index(got)]]
+        _leave_out(o for o, _ in new if o.name != got)
         out["taken"][got] = 0
         new = []
     free = {}
@@ -8645,16 +8689,18 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     taken -= {n.lower() for n in out["drop"]}
     for o, fb in new:
         if fb is None:
-            ask("hull_not_parented_to_bone", o.name,
+            _ask_about_hull(
+                "hull_not_parented_to_bone", o,
                 "%s is a collision hull parented to the armature itself, and a solid is "
                 "named for its bone: parent it to one (Ctrl+P > Bone). Nothing was written"
-                % o.name, [_leave_hull_out_choice(o)])
+                % o.name)
             continue
         if fb.lower() in taken:
-            ask("second_solid_on_bone", o.name,
+            _ask_about_hull(
+                "second_solid_on_bone", o,
                 "%s would be a second solid on bone %r, and the engine finds a bone's solid "
                 "by name, first match winning: delete one of the two hulls. Nothing was "
-                "written" % (o.name, fb), [_leave_hull_out_choice(o)])
+                "written" % (o.name, fb))
             continue
         taken.add(fb.lower())
         try:
@@ -8741,13 +8787,14 @@ def add_hull_solids(data, adds, m, rest, limits=None):
                     "%s is written as a solid jointed to that of %r with the limits the hull "
                     "carries, 0 (rigid) where it has none, and the rest is written as the "
                     "scene has it" % (o.name, names[parent])))
-            if ask("hull_with_no_ancestor_solid", o.name,
-                   "%s on bone %r would be a solid with no parent solid, a ragdoll in pieces: "
-                   "%s. Nothing was written"
-                   % (o.name, fb, "give one of the bones above it a hull first"
-                      if m.bones[at[fb]].parent >= 0 else
-                      "it is a root bone, so there is no bone above it to give a hull"),
-                   choices + [_leave_hull_out_choice(o)]) == "leave":
+            if _ask_about_hull(
+                    "hull_with_no_ancestor_solid", o,
+                    "%s on bone %r would be a solid with no parent solid, a ragdoll in pieces: "
+                    "%s. Nothing was written"
+                    % (o.name, fb, "give one of the bones above it a hull first"
+                       if m.bones[at[fb]].parent >= 0 else
+                       "it is a root bone, so there is no bone above it to give a hull"),
+                    choices) == "leave":
                 placed.pop(fb, None)
                 continue
         vol = phy_mod.surface_volume(surf)
@@ -8864,7 +8911,7 @@ def hull_mass_share(arm_obj, obj, scale=1.0):
     """The mass `hulls_phy` gives `obj` while it carries no `vtmb_phy_mass`: its share of
     the armature's total mass by volume times massbias among the armature's hulls, the
     order theirs by bone. None when a hull makes no surface."""
-    objs = hull_objects(arm_obj)
+    objs = [o for o in hull_objects(arm_obj) if o == obj or not o.get("vtmb_phy_left_out")]
     total = float(arm_obj.get("vtmb_phy_totalmass", PHY_TOTALMASS))
     try:
         if obj.parent_type != "BONE":
@@ -8915,7 +8962,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
     VTMB makes a piece of, "joined": (root solid, [solids joined to it]) or None,
     "objects": [each solid's hull object's name], "gone": [the donor `.phy`'s solids]}"""
-    objs = hull_objects(arm_obj)
+    objs = _without_left_out(hull_objects(arm_obj))
     if not objs:
         return None
     _where, data = donor_phy(source, content) if source else (None, None)
@@ -8948,6 +8995,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
                    for n in names[:3]] + [_no_phy_choice()])
         if got == "no_phy":
             return None
+        _leave_out(o for o in whole if o.name != got)
         objs = whole = [whole[names.index(got)]]
     if whole and len(objs) > 1:
         text = ("%s is a collision hull on the armature itself, a single-body prop's one "
@@ -8966,8 +9014,10 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
                             "bones are written as the ragdoll's solids"))
         if ask("hull_on_armature_beside_others", whole[0].name, text,
                choices) == "armature_hull":
+            _leave_out(on_bones)
             objs = whole
         else:
+            _leave_out(whole)
             objs, whole = on_bones, []
     if whole:
         o = whole[0]
@@ -9004,10 +9054,11 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
     for o in objs:
         k = at.get(o.parent_bone)
         if k is None:
-            ask("hull_bone_not_in_armature", o.name,
+            _ask_about_hull(
+                "hull_bone_not_in_armature", o,
                 "%s is a collision hull on bone %r, which the armature has not got, and a "
                 "solid is named for its bone: parent it to one (Ctrl+P > Bone). Nothing was "
-                "written" % (o.name, o.parent_bone), [_leave_hull_out_choice(o)])
+                "written" % (o.name, o.parent_bone))
             continue
         on_bone.setdefault(k, []).append(o)
     owner, dents = {}, []
@@ -10297,6 +10348,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             restamp_hulls(arm_obj, phy_rewrite["data"], phy_rewrite["ordinals"])
             if built is not None:
                 arm_obj["vtmb_phy_solids"] = 1
+        if hulls or built is not None:
+            stamp_left_out_hulls(arm_obj)
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
         stamp_appended(d, appended, arm_obj)
@@ -10350,6 +10403,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "cloth_added": [(x["name"], x["model"], x["particles"], x["pinned"], x["rigid"])
                             for x in cloth_added], "cloth_not_added": cloth_not_added,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
+            "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],
             "phy": phy_left_out(arm_obj, source, dest, content) if hulls_alone and built is None
             else phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,
                               content)}
@@ -10357,6 +10411,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
 @functools.wraps(_export_actions)
 def export_actions(*args, **kwargs):
+    _hulls_left_out.clear()
     try:
         return _export_actions(*args, **kwargs)
     finally:
