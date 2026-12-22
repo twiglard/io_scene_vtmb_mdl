@@ -509,6 +509,18 @@ def event_frame(action, cycle):
     return first + int(round(cycle * max(1, last - first)))
 
 
+def played_slots(ad):
+    """{action: the slot of it the armature plays}, the assigned action's before a strip's."""
+    if ad is None or not hasattr(ad, "action_slot"):
+        return {}
+    out = {ad.action: ad.action_slot} if ad.action else {}
+    for tr in ad.nla_tracks:
+        for s in tr.strips:
+            if s.action and out.get(s.action) is None:
+                out[s.action] = s.action_slot
+    return out
+
+
 def _assigned_curves(ad):
     """The curves Blender evaluates for the assigned action, its slot's where it has slots."""
     if not hasattr(ad.action, "layers"):
@@ -595,6 +607,8 @@ class ActionSampler:
         ad, arm = self.arm_obj.animation_data, self.arm_obj.data
         self.shown = ad.action if ad is not None else None
         self.posed = _posed_channels(self.arm_obj)
+        # Assigning another action loses which slot of the first one the armature plays.
+        self.slots = played_slots(ad)
         self.pose = [(pb, [tuple(getattr(pb, f)) for f in _POSE_FIELDS])
                      for pb in self.arm_obj.pose.bones]
         # An action cannot be assigned while a strip is being tweaked.
@@ -618,7 +632,10 @@ class ActionSampler:
         self._put_back_others()
         ad = self.arm_obj.animation_data
         ad.action = action
-        blender_import._bind_slot(self.arm_obj, action)
+        if self.slots.get(action) is not None:
+            ad.action_slot = self.slots[action]
+        else:
+            blender_import._bind_slot(self.arm_obj, action)
         curves = _assigned_curves(ad)
         keyed = {fc.data_path for fc in curves}
         moves, scales = is_moving_object(curves), is_moving_object(curves, _OBJECT_SCALES)
