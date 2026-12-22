@@ -7353,9 +7353,11 @@ def _float_changed(value, text):
         return True
 
 
-def read_hulls(arm_obj, m, data, scale, names, source, d):
+def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     """What the armature's collision hulls change in the donor's `.phy` bytes `data`, or
-    None when the import did not give every solid its object (`vtmb_phy_solids`).
+    None when the import did not give every solid its object (`vtmb_phy_solids`), or when no
+    solid of the file is left: each one's hull is deleted or on another bone, or its bone is
+    gone and `moves` (`phy_moves`) has no other for it.
 
     `names` is {armature bone name: file bone name} over the bones being written. A hull
     on a bone the armature lost is left to `drop_solids`. A part that makes no convex piece
@@ -7440,6 +7442,19 @@ def read_hulls(arm_obj, m, data, scale, names, source, d):
             claims[k] = [(o, fb)]
             out["taken"][o.name] = k
             new.remove((o, fb))
+    labels = [kv.get("name", "") for kv in solids]
+    off = [n for k, n in enumerate(labels) if k not in gone_bone
+           and (k not in claims or not prop and claims[k][0][1] != low.get(n.lower()))]
+    if len(off) + len(gone_bone) == len(solids):
+        unhulled = {n.lower() for k, n in enumerate(labels)
+                    if k not in claims and k not in gone_bone}
+        try:
+            phy_mod.drop_solids(data, list(getattr(m, "gone", ())) + off, {
+                b: v for b, v in (moves or {}).items() if b.lower() not in unhulled})
+        except phy_mod.RagdollSplit:
+            pass
+        except phy_mod.NoSolidLeft:
+            return None
     dents = []
     for k, (s, kv) in enumerate(zip(f.solids, solids)):
         if k in gone_bone:
@@ -7737,7 +7752,7 @@ def hull_mass_share(arm_obj, obj, scale=1.0):
     return next((m for (_k, o), m in zip(bone, share) if o == obj), None)
 
 
-def hulls_phy(arm_obj, d, scale, stem):
+def hulls_phy(arm_obj, d, scale, stem, source=None, content=None):
     """A `.phy` of the armature's collision hulls alone, for a model with no donor, or a
     donor with no `.phy`, as studiomdl writes one (source-2003 `collisionmodel.cpp:2100`),
     or None when it has no hull. A hull parented to a bone of `d`, named as Blender names
@@ -7762,14 +7777,32 @@ def hulls_phy(arm_obj, d, scale, stem):
     more than one solid with no parent whether to joint them to the heaviest, which goes
     first, or write no `.phy`.
 
+    With `source`, a donor whose `.phy` has no solid left, its collision text and `totalmass`
+    stand in for ones the armature does not carry. Its `jointmerge` pairs name solids that are
+    gone, so none is written, and a `rootname` naming one is written empty, as on 2905 of the
+    2929 shipped.
+
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
     VTMB makes a piece of, "joined": (root solid, [solids joined to it]) or None,
-    "objects": [each solid's hull object's name]}"""
+    "objects": [each solid's hull object's name], "gone": [the donor `.phy`'s solids]}"""
     objs = hull_objects(arm_obj)
     if not objs:
         return None
-    tail = scene_collision_text(arm_obj) or b""
+    _where, data = donor_phy(source, content) if source else (None, None)
+    gone, edit = [], {}
+    if data is not None:
+        gone, edit = phy_mod.solid_names(data), phy_mod.text_values(data)[2]
+    tail = scene_collision_text(arm_obj, source, content)
+    if tail is None:
+        tail = phy_mod.collision_text(data).encode("latin-1") if data is not None else b""
+    totalmass = float(arm_obj.get("vtmb_phy_totalmass", edit.get("totalmass", PHY_TOTALMASS)))
+    rootname = str(arm_obj.get("vtmb_phy_rootname", ""))
+
+    def root_of(written):
+        return ("" if rootname.lower() in {n.lower() for n in gone} - {n.lower() for n in written}
+                else rootname)
+
     at = {r.name: k for k, r in enumerate(d.bones)}
     whole = [o for o in objs if o.parent_type != "BONE"]
     if len(whole) > 1 and len(whole) == len(objs):
@@ -7818,7 +7851,6 @@ def hulls_phy(arm_obj, d, scale, stem):
                        _dents_text([(o.name, n, c) for n, c in bad]),
                        [_convex_hull_choice(), _no_phy_choice()]) == "no_phy":
             return None
-        totalmass = float(arm_obj.get("vtmb_phy_totalmass", PHY_TOTALMASS))
         vol = phy_mod.surface_volume(surf)
 
         def num1(key, default):
@@ -7833,12 +7865,12 @@ def hulls_phy(arm_obj, d, scale, stem):
                  "inertia": num1("inertia", 1.0), "volume": vol,
                  "massbias": (None if o.get("vtmb_phy_massbias") is None
                               else num1("massbias", 1.0))}
-        text = phy_mod.text_half([solid], (), str(arm_obj.get("vtmb_phy_rootname", "")),
-                                 totalmass, concave=len(surf.ledges) > 1)
+        text = phy_mod.text_half([solid], (), root_of([name]), totalmass,
+                                 concave=len(surf.ledges) > 1)
         return {"surfaces": [surf], "text": text[:-1] + tail + b"\0", "solids": [name],
                 "joints": 0, "totalmass": totalmass, "parts": len(surf.ledges),
                 "breaks": phy_mod.break_count(tail), "joined": None,
-                "objects": [o.name]}
+                "objects": [o.name], "gone": gone}
     on_bone = {}
     for o in objs:
         k = at.get(o.parent_bone)
@@ -7874,7 +7906,6 @@ def hulls_phy(arm_obj, d, scale, stem):
             p = struct.unpack_from("<i", d.bones[p].raw, 0x04)[0]
         return p
 
-    totalmass = float(arm_obj.get("vtmb_phy_totalmass", PHY_TOTALMASS))
     vols = {k: phy_mod.surface_volume(owner[k][1]) for k in order}
 
     def num(o, key, default):
@@ -7930,17 +7961,19 @@ def hulls_phy(arm_obj, d, scale, stem):
             joints.append((ordinal[p], i, [num(o, key, 0.0) for key in JOINT_KEYS]))
     surfaces = [owner[k][1] for k in order]
     parts = sum(len(s.ledges) for s in surfaces)
-    text = phy_mod.text_half(solids, joints, str(arm_obj.get("vtmb_phy_rootname", "")),
-                             totalmass, concave=parts > len(surfaces))
+    text = phy_mod.text_half(solids, joints, root_of([s["name"] for s in solids]), totalmass,
+                             concave=parts > len(surfaces))
     return {"surfaces": surfaces, "text": text[:-1] + tail + b"\0",
             "solids": [s["name"] for s in solids], "joints": len(joints),
             "totalmass": totalmass, "parts": parts, "breaks": phy_mod.break_count(tail),
-            "joined": joined, "objects": [owner[k][0].name for k in order]}
+            "joined": joined, "objects": [owner[k][0].name for k in order],
+            "gone": gone}
 
 
-def scene_hulls(arm_obj, m, source, content, scale, d):
-    """`read_hulls` over the donor's `.phy`, or None when the armature has no hull object
-    or the donor no `.phy`, which `hulls_phy` then makes from the hull objects. Raises
+def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
+    """`read_hulls` over the donor's `.phy`, or None when the armature has no hull object,
+    the donor no `.phy`, or none of its solids is left, and `hulls_phy` then makes one from
+    the hull objects. Raises
     `SceneRefused` on an import that did not give every solid its object, so no hull can be
     matched to its solid. {} where the user kept the donor's `.phy`, which is also the only
     answer when the import made the hulls and every one is gone."""
@@ -7974,7 +8007,7 @@ def scene_hulls(arm_obj, m, source, content, scale, d):
               "deleting them would do")])
         return {}
     names = {v: k for k, v in bone_map(m, arm_obj).items()}
-    return read_hulls(arm_obj, m, data, scale, names, source, d)
+    return read_hulls(arm_obj, m, data, scale, names, source, d, moves)
 
 
 def bone_rests(d, m):
@@ -8133,14 +8166,15 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
 
 
 def built_phy(checksum, built):
-    """`rewrite_phy`'s result for a `.phy` `hulls_phy` made, the donor having none."""
+    """`rewrite_phy`'s result for a `.phy` `hulls_phy` made, the donor having none or none
+    of its solids being left."""
     return {"data": phy_mod.phy_file(checksum, built["surfaces"], built["text"]),
             "renamed": [], "dropped": [], "moved": [], "added": [], "rebuilt": [],
             "edited": [], "collision": None, "copied": None, "joined": built["joined"],
             "placed": {}, "error": None,
             "ordinals": ({}, {n: k for k, n in enumerate(built["objects"])}),
             "built": {k: built[k] for k in ("solids", "joints", "totalmass", "parts",
-                                            "breaks")}}
+                                            "breaks", "gone")}}
 
 
 def write_phy(dest, rewrite):
@@ -8175,6 +8209,15 @@ def restamp_hulls(arm_obj, data, ordinals):
         for key in JOINT_KEYS if k in joints else ():
             if key in joints[k] and (o.name in stamped or o.get("vtmb_phy_" + key) is None):
                 o["vtmb_phy_" + key] = float(joints[k][key])
+
+
+def phy_left_out(arm_obj, source, dest, content):
+    """What an answer that leaves every hull out of the export left: {"left_out": how many
+    hull objects the scene has, "stale": the `.phy` the engine still loads or None}."""
+    stale = phy_path(dest)
+    if not os.path.isfile(stale):
+        stale = donor_phy(source, content)[0] if same_file(source, dest) else None
+    return {"left_out": len(hull_objects(arm_obj)), "stale": stale}
 
 
 def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, content=None):
@@ -9008,20 +9051,25 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                            + [x["object"] for x in appended if x["object"].get("vtmb_cloth")]]
     # Before `before_write`, which writes `.vmt` files: a question about the hulls or the
     # `.phy` says that nothing was written.
-    if anim_only:
-        hulls = built = collision = None
-    else:
-        hulls = scene_hulls(arm_obj, m, source, content, scale, d)
-        # A donor with no `.phy`: the hull objects are the whole of it (the user, 2026-10-29).
-        built = (hulls_phy(arm_obj, d, scale, os.path.splitext(os.path.basename(dest))[0])
-                 if hulls is None else None)
-        collision = scene_collision_text(arm_obj, source, content) if built is None else None
+    hulls = built = collision = None
+    hulls_alone = False
+    moves = phy_moves(d, m, donor_pose)
+    if not anim_only:
+        hulls = scene_hulls(arm_obj, m, source, content, scale, d, moves)
+        # A donor with no `.phy`, or with none of its solids left: the hull objects are the
+        # whole of it (the user, 2026-10-29).
+        hulls_alone = hulls is None and bool(hull_objects(arm_obj))
+        if hulls_alone:
+            built = hulls_phy(arm_obj, d, scale, os.path.splitext(os.path.basename(dest))[0],
+                              source, content)
+        else:
+            collision = scene_collision_text(arm_obj, source, content)
     drawn = drawn_names(d)
     scene["eye_record_materials"] = [n for n in dict.fromkeys(eye_names) if n not in drawn]
-    phy_rewrite = rewrite_phy(source, dest, bone_pairs, content,
-                              [g["name"] for g in removed], phy_moves(d, m, donor_pose),
-                              hulls, m, bone_rests(d, m) if hulls and hulls["add"] else None,
-                              collision, None if anim_only else arm_obj.get("vtmb_phy_totalmass"))
+    phy_rewrite = None if hulls_alone else rewrite_phy(
+        source, dest, bone_pairs, content, [g["name"] for g in removed], moves, hulls, m,
+        bone_rests(d, m) if hulls and hulls["add"] else None, collision,
+        None if anim_only else arm_obj.get("vtmb_phy_totalmass"))
     if phy_rewrite is not None and (phy_rewrite["dropped"] or phy_rewrite["moved"]
                                     or phy_rewrite["added"]):
         build_mod.set_physicsbones(d, phy_mod.solid_names(phy_rewrite["data"]))
@@ -9121,7 +9169,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "cloth_added": [(x["name"], x["model"], x["particles"], x["pinned"], x["rigid"])
                             for x in cloth_added], "cloth_not_added": cloth_not_added,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
-            "phy": phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,
+            "phy": phy_left_out(arm_obj, source, dest, content) if hulls_alone and built is None
+            else phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,
                               content)}
 
 

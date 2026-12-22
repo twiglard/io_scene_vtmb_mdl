@@ -2214,18 +2214,24 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"WARNING"}, "%s beside the model still describes the old "
                                      "geometry and was not rewritten" % name)
         phy = r.get("phy")
-        if phy is not None:
+        if phy is not None and "left_out" in phy:
+            _report_scratch_phy(self, phy)
+        elif phy is not None:
             if phy["copied"]:
                 self.report({"INFO"}, "%s copied beside the model from %s"
                             % (phy["file"], phy["copied"]))
             if phy["built"]:
                 b = phy["built"]
-                n = len(b["solids"])
+                n, gone = len(b["solids"]), b["gone"]
+                why = ("since the model written over has no .phy" if not gone else
+                       "since the file's %d solid%s (%s) lost the hull or the bone, with "
+                       "studiomdl's settings where a hull has none"
+                       % (len(gone), "" if len(gone) == 1 else "s",
+                          ", ".join(repr(g) for g in gone)))
                 self.report({"INFO"},
-                            "%s written from the collision hull objects, since the model "
-                            "written over has no .phy: %d solid%s and %d joint%s, %d convex "
-                            "piece%s, total mass %g, %d break piece%s"
-                            % (phy["file"], n, "" if n == 1 else "s", b["joints"],
+                            "%s written from the collision hull objects, %s: %d solid%s and "
+                            "%d joint%s, %d convex piece%s, total mass %g, %d break piece%s"
+                            % (phy["file"], why, n, "" if n == 1 else "s", b["joints"],
                                "" if b["joints"] == 1 else "s", b["parts"],
                                "" if b["parts"] == 1 else "s", b["totalmass"], b["breaks"],
                                "" if b["breaks"] == 1 else "s"))
@@ -2857,8 +2863,8 @@ def _report_scratch_phy(op, phy):
         if phy["stale"] is None:
             op.report({"INFO"}, why + ": the model has no collision and no ragdoll")
         else:
-            op.report({"WARNING"}, "%s, and %s from before is beside the model, left as it "
-                                   "was: the engine loads it with this model"
+            op.report({"WARNING"}, "%s, and %s is left as it was: the engine loads it with "
+                                   "this model"
                       % (why, phy["stale"]))
     else:
         n = len(phy["solids"])

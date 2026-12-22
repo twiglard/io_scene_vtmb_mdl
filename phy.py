@@ -54,6 +54,10 @@ class PhyError(ValueError):
     pass
 
 
+class NoSolidLeft(PhyError):
+    """`drop_solids` would drop every solid."""
+
+
 class RagdollSplit(PhyError):
     """`drop_solids` would leave more solids with no parent than the file had.
 
@@ -1254,7 +1258,7 @@ def drop_solids(data, names, moves=None, join=False):
     parent first.
 
     Returns (bytes, {old ordinal: new ordinal or None}, [dropped solid names], [(moved solid
-    name, name now)]). Raises `PhyError` when every solid would be dropped, and its
+    name, name now)]). Raises `NoSolidLeft` when every solid would be dropped, and
     `RagdollSplit` when a drop without `join` would leave more solids with no parent than the
     file had.
     """
@@ -1314,7 +1318,7 @@ def drop_solids(data, names, moves=None, join=False):
     gone = [k for k in named if k not in to]
     keep = [k for k in range(count) if k not in gone]
     if not keep:
-        raise PhyError("every solid would be dropped, and a .phy holds at least one")
+        raise NoSolidLeft("every solid would be dropped, and a .phy holds at least one")
     remap = {k: None for k in gone}
     remap.update((k, i) for i, k in enumerate(keep))
 
