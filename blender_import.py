@@ -730,12 +730,17 @@ def _bone_child(obj, arm_obj, bone):
 
     Measured on Blender 5.2: with both matrices identity a bone child lands at
     `bone.matrix_local @ Translation((0, bone.length, 0))`, so this inverse is what makes
-    `matrix_basis` mean bone space and nothing else.
+    `matrix_basis` mean bone space and nothing else. On a bone still at its import's head and
+    tail the length is the import's, which `blender_export.bone_space` compares exactly:
+    each bone deletion derives `bone.length` again.
     """
+    length = bone.length
+    if export_mod.has_import_ends(arm_obj, bone.name):
+        length = arm_obj.pose.bones[bone.name].get("vtmb_rest_length", length)
     obj.parent = arm_obj
     obj.parent_type = "BONE"
     obj.parent_bone = bone.name
-    obj.matrix_parent_inverse = mathutils.Matrix.Translation((0.0, -bone.length, 0.0))
+    obj.matrix_parent_inverse = mathutils.Matrix.Translation((0.0, -length, 0.0))
 
 
 def build_accessories(context, m, arm_obj, name, scale):
