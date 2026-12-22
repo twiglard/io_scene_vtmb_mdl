@@ -4736,10 +4736,14 @@ def draw_action_sequence(lay, context, act):
     """
     arm_obj = _action_armature(context, act)
     if arm_obj is None:
-        if _new_sequence_armature(context, act) is None:
+        added_to = _new_sequence_armature(context, act)
+        if added_to is None:
             lay.label(text="no imported sequence names this action", icon="INFO")
         else:
-            lay.label(text="no sequence yet: an export that adds this action gives it one",
+            is_in_file = blender_export.same_file(
+                act.get("vtmb_source"), added_to.get("vtmb_source"))
+            lay.label(text="no sequence plays this animation" if is_in_file else
+                      "no sequence yet: an export that adds this action gives it one",
                       icon="INFO")
             lay.operator("vtmb.add_sequence", icon="ADD")
         obj = context.object
