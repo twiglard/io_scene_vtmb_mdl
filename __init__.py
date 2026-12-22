@@ -858,8 +858,9 @@ _QUESTION_ROWS = 23
 class VTMB_OT_export_question(bpy.types.Operator):
     """What the export does with something it cannot write as the scene has it"""
     bl_idname = "vtmb.export_question"
-    bl_label = "The export cannot write this as it stands"
-    bl_options = {"INTERNAL"}
+    # Blender pushes no undo step for the export run inside this one, so this one takes it.
+    bl_label = "Export VTMB Model " + VERSION
+    bl_options = {"INTERNAL", "UNDO"}
 
     choice: bpy.props.EnumProperty(
         name="Choice", options={"SKIP_SAVE"},
@@ -875,7 +876,8 @@ class VTMB_OT_export_question(bpy.types.Operator):
         if blender_dialogs.skip_dialogs:
             return blender_dialogs.answer(self, context)
         return context.window_manager.invoke_props_dialog(
-            self, width=560, title=self.bl_label, confirm_text="Export")
+            self, width=560, title="The export cannot write this as it stands",
+            confirm_text="Export")
 
     def draw(self, context):
         col = self.layout.column()
