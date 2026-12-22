@@ -19,6 +19,7 @@ it converges rather than accumulating.
 
 import os
 import struct
+import types
 
 import bpy  # noqa: F401
 
@@ -260,7 +261,7 @@ def wound(corners):
 
 
 def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None,
-               empty=(), place_by_slot=False):
+               empty=(), place_by_slot=False, missing_uv=None):
     """([(material slot, verts, faces), ...], unskinned, kept, why, edits, origins).
 
     The format stores one normal, one UV and one skin per vertex, so a seam or a hard edge
@@ -288,7 +289,8 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
     delete keep the file's own numbering for every vertex that survived. It is None per run
     on the rebuilt partition, where no output vertex has an original.
 
-    `empty` is `original_runs`'s.
+    `empty` is `original_runs`'s. `missing_uv` is the UV of every corner of a mesh with no UV
+    layer, which is refused without it.
 
     `place_by_slot` writes each triangle in the run of its material slot, copying in any
     corner whose original sits in another run, where two of the reasons `why` names would
@@ -300,8 +302,11 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
     if not me.polygons:
         raise Refused("%s has no faces" % obj.name)
     uv_layer = export_mod.uv_layer_of(obj)[0]
-    if uv_layer is None:
+    if uv_layer is None and missing_uv is None:
         raise Refused("%s has no UV layer" % obj.name)
+    if uv_layer is None:
+        corner_uv = types.SimpleNamespace(uv=missing_uv)
+        uv_layer = types.SimpleNamespace(data=[corner_uv] * len(me.loops))
     me.calc_loop_triangles()
     normals = me.corner_normals
     # Custom split normals round-trip through two 16-bit angles, come back up to 9.2e-03
@@ -793,12 +798,14 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
             export_mod.ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name,
                            [_leave_mesh_out_choice(obj)])
             continue
-        if export_mod.uv_layer_of(obj)[0] is None:
-            export_mod.ask("mesh_without_uv_layer", obj.name, "%s has no UV layer" % obj.name,
-                           [_leave_mesh_out_choice(obj)])
+        if (export_mod.uv_layer_of(obj)[0] is None
+                and export_mod.ask("mesh_without_uv_layer", obj.name,
+                                   "%s has no UV layer" % obj.name,
+                                   [_leave_mesh_out_choice(obj), _zero_uvs_choice(obj)])
+                == "leave"):
             continue
-        runs, unskinned, kept, _why, _edits, origins = split_mesh(obj, bone_index,
-                                                                  scale)
+        runs, unskinned, kept, _why, _edits, origins = split_mesh(
+            obj, bone_index, scale, missing_uv=(0.0, 0.0))
         total_unskinned += unskinned
         total_kept += kept
         over = export_mod.crowded_vertices(obj, bone_index)
@@ -889,6 +896,13 @@ def _leave_mesh_out_choice(obj):
     return ("leave", "Leave it out",
             "%s is not written, as the export with a donor leaves out an appended mesh it "
             "cannot write, and the rest is written as the scene has it" % obj.name)
+
+
+def _zero_uvs_choice(obj):
+    return ("zero", "Write it with every UV at 0, 0",
+            "%s is written whole, each corner of its faces at the image's bottom left corner, "
+            "so the game draws it in one color of its texture, and the rest as the scene has "
+            "it" % obj.name)
 
 
 def _ordinary_mesh_choice(obj):
