@@ -3518,7 +3518,8 @@ def key_deltas(me, co, base, base_n, moved, scale=1.0, weld_map=None):
     return out
 
 
-def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=()):
+def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=(), carry=(),
+                     copied=None, emptied=()):
     """Rebuild one model's flexes from its shape keys. (keys, records, skipped, why, two).
 
     The vertanim key is mesh-local and the reader adds it to the mesh's own first vertex,
@@ -3530,9 +3531,11 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
 
     The file's own flexes go first. A key that still moves every vertex by what its
     records say is unedited, and those records go back byte for byte, normal deltas and
-    all, except on a mesh where it moves a copy. That mesh, and every mesh of any other key,
-    is written as the scene's morph entire: a shape key holds coordinates only, so the
-    normal delta is recomputed from the morphed geometry and the file's own is gone.
+    all. A copy the key moves as its original gets the original's record, and any other
+    vertex the edit added gets the key's delta. Every mesh of any other key is written as
+    the scene's morph entire: a shape key holds coordinates only, so the normal delta is
+    recomputed from the morphed geometry and the file's own is gone. `carry`, `copied` and
+    `emptied` are `mdl_build.copy_flexes`'s.
 
     `two` names the keys carried whole. `gone` names each of the file's (flexdesc,
     target) records no key claims any more, which go unwritten, and `unkeyed` is how many
@@ -3579,6 +3582,9 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
     descs = obj.get("vtmb_flex_descs")
     # Read before the clear: the file's records are already on the written numbering.
     held = build_mod.flex_groups(d, bi, mi)
+    from_emptied = _emptied_flex_groups(d, emptied)
+    in_emptied = {vi for _kids, at in emptied for vi in at.values()}
+    copied = copied or {}
     meshes = d.bodyparts[bi].kids[mi].kids
     # Each record's place in its mesh, so a key the file carried goes back where the file
     # had it. Key order differs from the file's on 71 of the 195 flexed models.
@@ -3592,32 +3598,52 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
         moved = moved_vertices(co, base)
         fd, t = key_flex(kb.name, names, descs, targets)
         # A key with no stamp claims no file record: it is one the user made.
-        group = (held.get((fd, build_mod.flex_target_key(t)))
-                 if descs is not None and t is not None else None)
+        name = (fd, build_mod.flex_target_key(t)) if descs is not None and t is not None else None
+        group = held.get(name, ([], {}) if name in from_emptied else None)
         # Before the no-move test: the two eyelid records of a pair can cancel exactly, and
         # a key holding their sum then moves nothing.
-        slot, rewritten, deltas = {}, range(len(meshes)), None
+        slot, deltas = {}, None
         if group is not None:
             claimed.add((fd, build_mod.flex_target_key(t)))
             recs, total = group
             for k, rec in recs:
                 slot.setdefault(k, place[id(rec)])
-            off = _meshes_off_sum(co, base, local, total, scale)
+            off = _vertices_off_sum(co, base, local, total, scale)
             if off and moved:
                 deltas = key_deltas(me, co, base, base_n, moved, scale, weld)
-            if not off or (deltas and all(_is_written_key(k, recs, deltas, local) for k in off)):
-                at = set(moved)
-                rewritten = off | {k for vi in copies if vi in at or local.get(vi) in total
-                                   for k, _j in copies[vi]} if moved else set()
+            if not off or (deltas and _is_written_key(recs, off, deltas, local)):
                 for k, rec in recs:
-                    if k not in rewritten:
-                        meshes[k].kids.append(rec)
-                        rank[id(rec)] = (0, place[id(rec)])
-                        nrec += struct.unpack_from("<i", rec.raw, 0x14)[0] & 0xFFFF
+                    meshes[k].kids.append(rec)
+                    rank[id(rec)] = (0, place[id(rec)])
+                heads, sums = from_emptied.get(name, (set(), {}))
+                heads = heads | {bytes(rec.raw[:0x14]) for _k, rec in recs}
+                own = set()
+                for vi in copies:
+                    was = copied.get(vi, vi)
+                    want = ([(a - b) / scale for a, b in zip(co[was], base[was])]
+                            if was in local else
+                            sums.get(was, NO_DELTA) if was in in_emptied else None)
+                    if want is None or _is_off(co, base, vi, want, scale):
+                        own.add(vi)
+                if copies:
+                    build_mod.copy_flexes(d, bi, mi, origins, carry, copied, emptied, heads, own)
+                if own and moved:
+                    if deltas is None:
+                        deltas = key_deltas(me, co, base, base_n, moved, scale, weld)
+                    mine = {}
+                    for vi, delta, ndelta in deltas:
+                        for k, j in copies[vi] if vi in own else ():
+                            mine.setdefault(k, []).append((j, delta, ndelta))
+                    for k in sorted(mine):
+                        build_mod.extend_flex(d, bi, mi, k, fd, sorted(mine[k]), t, heads)
+                for mesh in meshes:
+                    for rec in mesh.kids:
+                        if bytes(rec.raw[:0x14]) in heads:
+                            nrec += struct.unpack_from("<i", rec.raw, 0x14)[0] & 0xFFFF
+                        rank.setdefault(id(rec), (1, nnew))
                 two["carried"].append(kb.name)
-                if not rewritten:
-                    nkeys += 1
-                    continue
+                nkeys += 1
+                continue
             else:
                 for k, rec in recs:
                     if k in meshes_not_in_scene:
@@ -3632,8 +3658,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
             at = ([local[vi]] if vi in local else []) + copies.get(vi, [])
             skipped += not at
             for k, j in at:
-                if k in rewritten:
-                    per_mesh.setdefault(k, []).append((j, delta, ndelta))
+                per_mesh.setdefault(k, []).append((j, delta, ndelta))
         if not per_mesh:
             continue
         nkeys += 1
@@ -3691,27 +3716,56 @@ def _file_order(meshes, rank):
         mesh.kids.sort(key=lambda rec: rank[id(rec)])
 
 
-def _meshes_off_sum(co, base, local, total, scale, tol=1e-3):
-    """The meshes on which a shape key moves an original by other than `total`, the summed
-    records the import built it from."""
-    out = set()
-    for vi, at in local.items():
-        want = total.get(at, (0.0, 0.0, 0.0))
-        if any(abs((co[vi][c] - base[vi][c]) / scale - want[c]) > tol for c in range(3)):
-            out.add(at[0])
-    return out
+NO_DELTA = (0.0, 0.0, 0.0)
 
 
-def _is_written_key(k, recs, deltas, local):
-    """Whether mesh `k`'s one record in `recs` is what an earlier export wrote of the key now
-    in the scene: the 8-byte form rounds a delta by more than `_meshes_off_sum` allows."""
-    mine = [rec for at, rec in recs if at == k]
-    if len(mine) != 1:
+def _is_off(co, base, vi, want, scale, tol=1e-3):
+    """Whether a shape key moves Blender vertex `vi` by other than `want`, in file units."""
+    return any(abs((co[vi][c] - base[vi][c]) / scale - want[c]) > tol for c in range(3))
+
+
+def _vertices_off_sum(co, base, local, total, scale):
+    """The originals a shape key moves by other than `total`, the summed records the import
+    built it from."""
+    return [vi for vi, at in local.items()
+            if _is_off(co, base, vi, total.get(at, NO_DELTA), scale)]
+
+
+def _is_written_key(recs, off, deltas, local):
+    """Whether each vertex in `off` has the record an earlier export wrote of the key now in
+    the scene: the 8-byte form rounds a delta by more than `_is_off` allows."""
+    by_mesh = {}
+    for k, rec in recs:
+        by_mesh.setdefault(k, []).append(rec)
+    if any(len(by_mesh.get(local[vi][0], ())) != 1 for vi in off):
         return False
-    records = sorted((local[vi][1], delta, ndelta) for vi, delta, ndelta in deltas
-                     if vi in local and local[vi][0] == k)
-    form = struct.unpack_from("<i", mine[0].raw, 0x1c)[0] & 0xFFFF
-    return bytes(build_mod._flex_records(records, form)) == mine[0].extra.get("payload")
+    entries = {k: build_mod.flex_entries(rec[0]) for k, rec in by_mesh.items()}
+    now = {vi: (delta, ndelta) for vi, delta, ndelta in deltas}
+    for vi in off:
+        k, j = local[vi]
+        form = struct.unpack_from("<i", by_mesh[k][0].raw, 0x1c)[0] & 0xFFFF
+        want = build_mod._flex_records([(j, *now[vi])], form) if vi in now else None
+        if entries[k].get(j) != want:
+            return False
+    return True
+
+
+def _emptied_flex_groups(d, emptied):
+    """{(flexdesc name, target): (first 20 bytes of each record, {Blender vertex: summed
+    delta})} of `emptied`, `mdl_build.copy_flexes`'s records of meshes written empty."""
+    out = {}
+    for kids, at in emptied:
+        for fx in kids:
+            fd = struct.unpack_from("<i", fx.raw, 0)[0]
+            if not 0 <= fd < len(d.flexdescs):
+                continue
+            heads, sums = out.setdefault(
+                (d.flexdescs[fd].name, struct.unpack_from("<4f", fx.raw, 4)), (set(), {}))
+            heads.add(bytes(fx.raw[:0x14]))
+            for j, delta, _ndelta in build_mod.flex_record_deltas(fx):
+                if delta is not None and j in at:
+                    sums[at[j]] = [a + b for a, b in zip(sums.get(at[j], NO_DELTA), delta)]
+    return out
 
 
 # PR #2 corrected the packed position on 2026-08-20. A `.blend` saved by an import older
@@ -10984,6 +11038,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     mesh["in_place"] = [scene_objs[key].name for key in sorted(cells)]
     bone_index = {b.name: b.index for b in m.bones}
     cloth_maps, numbering, flexes_left_out, remade_cloth = {}, {}, set(), set()
+    flex_sources = {}
     # The eyeball records whose lid morphs went with a rebuild the user answered.
     lids_dropped = []
     # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.
@@ -11040,6 +11095,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if "cloth_map" in edits:
             cloth_maps[(bi, mi)] = edits["cloth_map"]
         numbering[(bi, mi)] = (edits["origins"], edits["carry"], [x[1:3] for x in new])
+        flex_sources[(bi, mi)] = (edits["carry"], edits["copied"], edits["emptied_flexes"])
         if not write_flexes:
             copied, unmatched = build_mod.copy_flexes(d, bi, mi, edits["origins"],
                                                       edits["carry"], edits["copied"],
@@ -11138,7 +11194,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                   if (bi, mi) in held_of and (bi, mi) in cells else contextlib.nullcontext()):
                 k, r, skipped, why, two = shape_key_flexes(
                     d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0],
-                    set(drops.get((bi, mi), ())) | eyes_from_file.get((bi, mi), set()))
+                    set(drops.get((bi, mi), ())) | eyes_from_file.get((bi, mi), set()),
+                    *flex_sources.get((bi, mi), ()))
             mesh["flex_carried"].extend(two["carried"])
             mesh["flex_gone"].extend((obj.name,) + g for g in two["gone"])
             if two["unkeyed"]:

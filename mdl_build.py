@@ -3268,13 +3268,43 @@ def mesh_flexes(mr, ks, place=None):
     return [(struct.unpack_from("<i", x.raw, 0x0c)[0], x.kids) for x in kept.kids]
 
 
-def copy_flexes(d, bi, mi, origins, carry, copied=None, emptied=()):
+def flex_entries(fx):
+    """{mesh-local index: its bytes} of one flex record's payload."""
+    w = 8 if struct.unpack_from("<i", fx.raw, 0x1c)[0] & 0xFFFF else 20
+    pay = fx.extra.get("payload") or b""
+    return {struct.unpack_from("<h", pay, at)[0]: bytes(pay[at:at + w])
+            for at in range(0, len(pay) - w + 1, w)}
+
+
+def extend_flex(d, bi, mi, k, name, records, target, heads):
+    """`records`, as `add_flex` takes them, put into mesh `k`'s flex record whose first 20
+    bytes are in `heads`, or into a new one where there is none or its form cannot hold one
+    of the deltas. A vertex such a record names already gets none."""
+    kids = d.bodyparts[bi].kids[mi].kids[k].kids
+    has = {j for rec in kids if bytes(rec.raw[:0x14]) in heads for j in flex_entries(rec)}
+    records = [x for x in records if x[0] not in has]
+    if not records:
+        return
+    for rec in kids:
+        form = struct.unpack_from("<i", rec.raw, 0x1c)[0] & 0xFFFF
+        if bytes(rec.raw[:0x14]) in heads and (not form or all(
+                sum(c * c for c in delta) ** 0.5 <= MAX_VERTANIM1_DELTA
+                for _j, delta, _ndelta in records)):
+            rec.extra["payload"] += _flex_records(records, form)
+            struct.pack_into("<i", rec.raw, 0x14,
+                             len(rec.extra["payload"]) // (8 if form else 20))
+            return
+    add_flex(d, bi, mi, k, name, records, target)
+
+
+def copy_flexes(d, bi, mi, origins, carry, copied=None, emptied=(), heads=None, skip=()):
     """Every flex record of an original given to the vertices the edit copied from it, those
     with None in `carry` whose entry in `origins` is the original's, or is a key of `copied`
     naming it. `origins` and `carry` are one list per mesh of the model as written, `carry`
     None for a mesh numbered afresh, whose records are left alone. `emptied` holds (flex
     records, {the mesh-local index they name: the `origins` entry}) for each mesh written
-    with no vertex, whose vertices other meshes can draw.
+    with no vertex, whose vertices other meshes can draw. `heads`, where given, holds the
+    first 20 bytes of the records to copy, and an `origins` entry in `skip` gets none.
 
     Returns how many vertices got one, and the `origins` entries of those with no original in
     the file, empty for a model with no flex record."""
@@ -3282,7 +3312,7 @@ def copy_flexes(d, bi, mi, origins, carry, copied=None, emptied=()):
     copies, got, new = {}, set(), []
     for k, run in enumerate(origins):
         for j, vi in enumerate(run if carry[k] is not None else ()):
-            if carry[k][j] is None:
+            if carry[k][j] is None and vi not in skip:
                 copies.setdefault(copied.get(vi, vi), []).append((k, j))
     if not any(mesh.kids for mesh in meshes) and not any(kids for kids, _at in emptied):
         return 0, []
@@ -3292,10 +3322,7 @@ def copy_flexes(d, bi, mi, origins, carry, copied=None, emptied=()):
     unmatched = [vi for vi, at in copies.items() if vi not in originals for _at in at]
 
     def entries(fx):
-        w = 8 if struct.unpack_from("<i", fx.raw, 0x1c)[0] & 0xFFFF else 20
-        pay = fx.extra.get("payload") or b""
-        return {struct.unpack_from("<h", pay, at)[0]: pay[at:at + w]
-                for at in range(0, len(pay) - w + 1, w)}
+        return flex_entries(fx) if heads is None or bytes(fx.raw[:0x14]) in heads else {}
 
     # Read whole first: a copy's own record would otherwise be copied again.
     for k, mesh in enumerate(meshes):
@@ -3315,7 +3342,7 @@ def copy_flexes(d, bi, mi, origins, carry, copied=None, emptied=()):
             if to is None:
                 to = Rec(bytearray(fx.raw), None, None, {"payload": b""})
                 meshes[k].kids.append(to)
-            added[key] = (to, set(entries(to)))
+            added[key] = (to, set(flex_entries(to)))
         to, has = added[key]
         if j not in has:
             to.extra["payload"] += struct.pack("<h", j) + rec[2:]
