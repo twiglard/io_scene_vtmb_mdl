@@ -3260,6 +3260,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         for k in without:
             n, at = struct.unpack_from("<2i", mr.kids[k].raw, 0x08)
             edits["deleted"] -= sum(1 for b in ident if at <= b < at + n)
+    copies = _cloth_copies_in_other_mesh(obj, mr, runs, origins, carry) if kept else ()
     faces, edits["tangents"], flex, edits["cloth"] = build_mod.replace_model(
         d, bi, mi, meshes, donor_tris=donor_tris,
         carry=carry if kept else None, flips=flips, place=place)
@@ -3272,6 +3273,10 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     edits["flex_emptied"] = flex[1] - sum(len(kids) for kids, _at in edits["emptied_flexes"])
     edits["origins"], edits["carry"], edits["new_runs"] = all_origins, all_carry, new_runs
     edits["remake_cloth"], edits["without"] = remake, without
+    cl = mr.extra.get("cloth")
+    edits["rigid_copies"] = sum(
+        k not in cl["meshes"] or cl["data"][cl["meshes"][k][0][0] + i] == 0xff
+        for k, i in copies) if cl else 0
     edits["copied"] = scratch_mod.copied_vertices(obj, obj.data) if kept else {}
     if lost:
         edits["left_out"] = (lost, asked, drop_flexes)
@@ -3360,6 +3365,24 @@ def _has_cloth_copies_in_other_mesh(obj, origins, carry, cloths):
             for vi, o in zip(origins[k], was) if o is not None}
     return any(o is None and vi in on_cloth and home.get(vi) != k
                for k, was in enumerate(carry) for vi, o in zip(origins[k], was))
+
+
+def _cloth_copies_in_other_mesh(obj, mr, runs, origins, carry):
+    """{(mesh, vertex)} of a split that kept the numbering: the added vertices of each face whose
+    corners all copy ones the file's cloth binds in another mesh. Unlike
+    `_has_cloth_copies_in_other_mesh` it needs no particle stamp."""
+    from . import blender_scratch as scratch_mod
+    cl, ident = mr.extra.get("cloth"), scratch_mod.identity_map(obj, obj.data)
+    if not cl or not ident or not obj.get("vtmb_cloth", 1):
+        return set()
+    bound = {}
+    for k, ((own_at, _p34, _p38), n) in cl["meshes"].items():
+        at = struct.unpack_from("<i", mr.kids[k].raw, 0x0c)[0]
+        bound.update((ident[at + j], k) for j in range(n)
+                     if cl["data"][own_at + j] != 0xff and at + j in ident)
+    return {(k, i) for k, (_slot, _verts, tris) in enumerate(runs) for t in tris
+            if all(bound.get(origins[k][i], k) != k for i in t)
+            for i in t if carry[k][i] is None}
 
 
 def _runs_by_file_mesh(obj, runs, origins, empty, count):
@@ -11239,6 +11262,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         ce = edits.get("cloth")
         if ce and ce.get("rigid"):
             mesh["cloth_rigid"].append((obj.name, ce["rigid"], ce["why"]))
+        if edits["rigid_copies"]:
+            mesh["cloth_rigid"].append((obj.name, edits["rigid_copies"], [
+                ("on another mesh's material slot, and " + (
+                    "the import of this scene did not record the cloth's vertices, which "
+                    "importing the model again does" if write_cloth
+                    else "Cloth from the scene is off"), edits["rigid_copies"])]))
         if ce and ce.get("promoted"):
             mesh["cloth_promoted"].append((obj.name, ce))
         elif ce and ce.get("carried"):
