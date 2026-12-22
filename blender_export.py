@@ -8318,9 +8318,9 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choi
                  move=None):
     """`obj`'s loose parts as one surface, each part's convex hull one ledge, the points
     taken through `move`, a 3x4 in HL inches, and rounded to the floats the file holds
-    before they are hulled: (surface, [(part, vertices inside its hull)]). A part with a vertex deeper inside its hull than `phy.DENT_TOL` of
-    its size is one the ledge would fill, and stays out of the surface unless
-    `with_dents_filled`.
+    before they are hulled: (surface, [(part, vertices inside its hull)]). A part with a
+    vertex deeper inside its hull than `phy.DENT_TOL` of its size is one the ledge would
+    fill, and stays out of the surface unless `with_dents_filled`.
 
     A part that makes no convex piece, or parts that make no surface, raise `SceneRefused`
     when `phy_choice` is None. Otherwise the export asks, offering to leave the part out
