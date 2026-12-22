@@ -862,15 +862,15 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
                 face["eye_meshes"] += eye_slots(obj, bi, [s for s, _v, _f in runs])
             if cloth is not None:
                 places = set(tuple(round(c, 5) for c in v[0]) for v in cverts)
-                flexed = bool(d.bodyparts[bi].kids[0].kids[0].kids)
+                # A pin beside no free particle is unbound on all 1496 shipped ones.
+                moved = set(p for f in cfaces if max(f) >= npin for p in f)
                 reached = cloth_mod.bfs(cloth_mod.adjacency(cloth_mod.tri_edges(cfaces),
                                                             len(cverts)), range(npin))
                 rings = [reached.get(p, 0) for p in range(len(cverts))]
                 # `add_cloth` can't share a particle between a seam's copies, leave a vertex
                 # unbound or order the particles by distance from the pins.
                 if (len(places) < len(cverts) or len(reached) < len(cverts)
-                        or rings != sorted(rings)
-                        or flexed and any(max(f) < npin for f in cfaces)):
+                        or rings != sorted(rings) or len(moved) < len(cverts)):
                     got = export_mod.author_cloth(d, bi, 0, obj, [corig], [cfaces], scale)
                     if got is not None:
                         cloths.append((obj.name, got["pinned"], got["particles"],
