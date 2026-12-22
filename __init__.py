@@ -2323,12 +2323,19 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (mesh["flexes"], "" if mesh["flexes"] == 1 else "s",
                            mesh["flex_records"],
                            "" if mesh["flex_records"] == 1 else "s"))
-        for name, n in mesh.get("flex_copies") or ():
-            self.report({"INFO"},
-                        "%s: %d vert%s copied for faces on another material slot or at a new "
-                        "seam move%s with the file's morph targets as the original%s"
-                        % (name, n, "ex" if n == 1 else "ices", "s" if n == 1 else "",
-                           " does" if n == 1 else "s do"))
+        for name, n, unmatched in mesh.get("flex_copies") or ():
+            texts = []
+            if n:
+                texts.append("%d vert%s copied for faces on another material slot or at a new "
+                             "seam move%s with the file's morph targets as the original%s"
+                             % (n, "ex" if n == 1 else "ices", "s" if n == 1 else "",
+                                " does" if n == 1 else "s do"))
+            if unmatched:
+                texts.append("%d added vert%s no copy of a vertex of the file, so with "
+                             "Shape keys as flexes off no morph target moves %s"
+                             % (unmatched, "ex is" if unmatched == 1 else "ices are",
+                                "it" if unmatched == 1 else "them"))
+            self.report({"INFO"}, "%s: %s" % (name, ". ".join(texts)))
         if mesh["flex_skipped"]:
             self.report({"WARNING"},
                         "%d shape-key delta%s sat on a vertex the file has not got, so "

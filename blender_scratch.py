@@ -172,6 +172,19 @@ def identity_map(obj, me):
     return out
 
 
+def copied_vertices(obj, me):
+    """{Blender vertex: the original it is a copy of}, for the copies a split, an extrusion or a
+    duplicate left, whose tags name the original as well."""
+    tags, ident = _point_ints(me, "vtmb_orig"), identity_map(obj, me)
+    if ident is None:
+        return {}
+    stashes = [s for s in (_point_vectors(me, "vtmb_normal", 3), _point_vectors(me, "vtmb_uv", 2))
+               if s is not None]
+    # A subdivided edge's new vertex has one end's tag too, but its stash is interpolated.
+    return {vi: ident[o] for vi, o in enumerate(tags)
+            if ident.get(o, vi) != vi and all(s[vi] == s[ident[o]] for s in stashes)}
+
+
 def original_runs(obj, me, why=None, carry=None, empty=(), place_by_slot=True):
     """The file's mesh partition as [(material slot, [Blender vertex, ...]), ...].
 

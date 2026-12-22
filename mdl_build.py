@@ -3256,17 +3256,25 @@ def flexed_cloth_vertices(d, vtx):
             for gi, (stuck, moved) in counts.items() if stuck]
 
 
-def copy_flexes(d, bi, mi, origins, carry):
+def copy_flexes(d, bi, mi, origins, carry, copied=None):
     """Every flex record of an original given to the vertices the edit copied from it, those
-    with the same entry in `origins` and None in `carry`. Both are one list per mesh of the
-    model as written, `carry` None for a mesh numbered afresh, whose records are left alone.
-    Returns how many vertices got one."""
-    meshes = d.bodyparts[bi].kids[mi].kids
+    with None in `carry` whose entry in `origins` is the original's, or is a key of `copied`
+    naming it. `origins` and `carry` are one list per mesh of the model as written, `carry`
+    None for a mesh numbered afresh, whose records are left alone.
+
+    Returns how many vertices got one, and the `origins` entries of those with no original in
+    the file, empty for a model with no flex record."""
+    meshes, copied = d.bodyparts[bi].kids[mi].kids, copied or {}
     copies, got, new = {}, set(), []
     for k, run in enumerate(origins):
         for j, vi in enumerate(run if carry[k] is not None else ()):
             if carry[k][j] is None:
-                copies.setdefault(vi, []).append((k, j))
+                copies.setdefault(copied.get(vi, vi), []).append((k, j))
+    if not any(mesh.kids for mesh in meshes):
+        return 0, []
+    originals = {vi for run, was in zip(origins, carry) if was is not None
+                 for vi, j in zip(run, was) if j is not None}
+    unmatched = [vi for vi, at in copies.items() if vi not in originals for _at in at]
 
     def entries(fx):
         w = 8 if struct.unpack_from("<i", fx.raw, 0x1c)[0] & 0xFFFF else 20
@@ -3295,7 +3303,7 @@ def copy_flexes(d, bi, mi, origins, carry):
             struct.pack_into("<i", to.raw, 0x14, len(to.extra["payload"]) // len(rec))
             has.add(j)
             got.add((k, j))
-    return len(got)
+    return len(got), unmatched
 
 
 def set_model_name(d, bi, mi, name):

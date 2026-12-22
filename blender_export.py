@@ -3131,6 +3131,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     edits["flex_dropped"], edits["flex_emptied"] = flex
     edits["origins"], edits["carry"], edits["new_runs"] = all_origins, all_carry, new_runs
     edits["remake_cloth"], edits["without"] = remake, without
+    edits["copied"] = scratch_mod.copied_vertices(obj, obj.data) if kept else {}
     if lost:
         edits["left_out"] = (lost, asked, drop_flexes)
     if d.bodyparts[bi].kids[mi].extra.get("cloth"):
@@ -3143,6 +3144,17 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             "carry": carry if kept else None,
             "regenerated": isinstance(outcome, dict) and "renumbered" not in outcome}
     return faces, unskinned, kept, edits
+
+
+def moved_by_shape_keys(obj, members):
+    """The entries of `members`, Blender vertices of `obj`, that a shape key moves. All of
+    them where `obj` has no shape key to tell by."""
+    keys = obj.data.shape_keys
+    if keys is None or not members:
+        return members
+    base, *others = [[tuple(v.co) for v in kb.data] for kb in keys.key_blocks]
+    moved = {vi for co in others for vi in moved_vertices(co, base)}
+    return [vi for vi in members if vi in moved]
 
 
 def _carry_with_copies(mr, runs, carry, edits):
@@ -10797,9 +10809,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             cloth_maps[(bi, mi)] = edits["cloth_map"]
         numbering[(bi, mi)] = (edits["origins"], edits["carry"], [x[1:3] for x in new])
         if not write_flexes:
-            copied = build_mod.copy_flexes(d, bi, mi, edits["origins"], edits["carry"])
-            if copied:
-                mesh["flex_copies"].append((obj.name, copied))
+            copied, unmatched = build_mod.copy_flexes(d, bi, mi, edits["origins"],
+                                                      edits["carry"], edits["copied"])
+            unmatched = len(moved_by_shape_keys(obj, unmatched))
+            if copied or unmatched:
+                mesh["flex_copies"].append((obj.name, copied, unmatched))
         if edits["remake_cloth"]:
             remade_cloth.add((bi, mi))
         if "left_out" in edits:
