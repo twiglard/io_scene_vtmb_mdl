@@ -1472,40 +1472,73 @@ def _transform_applied(obj):
 
 def _restore_applied_normals(obj, move, stash):
     """(vertices restored, vertices kept): each vertex whose custom normal is the imported one,
-    but for the bend that Object > Apply gave it with `move`, loses the bend, and any other
-    keeps what the scene shows. None where `move` bends no normal. Undoing it on a copy of the
-    mesh undoes the bend, and the stashed positions undo what an edited vertex did to it."""
+    but for the bend that a mirror or a non-uniform scale of the mesh gave it with `move`,
+    loses the bend, and any other keeps what the scene shows. None where `move` bends no
+    normal. A copy of the mesh takes the `stash` normals at the stashed positions, and then
+    the scene's positions, which bends them as Blender did."""
     from . import blender_scratch as scratch_mod
     me = obj.data
     mirrored = move.determinant() < 0
     if not me.has_custom_normals or not (mirrored or _has_nonuniform_scale(move)):
         return None
-    before = me.copy()
+    copied = me.copy()
     try:
-        before.transform(move.inverted())
         if mirrored:
-            before.flip_normals()
-        was = _corner_normals(before)
-        home = obj["vtmb_orig_co"]
-        for v, j in zip(before.vertices, scratch_mod._point_ints(before, "vtmb_orig")):
+            copied.flip_normals()
+        order = _flipped_corners(me) if mirrored else range(len(me.loops))
+        unmoved = array.array("f", _moved_points(move.inverted(), [c for v in me.vertices
+                                                                  for c in v.co]))
+        now_at = array.array("f", [0.0]) * len(unmoved)
+        me.vertices.foreach_get("co", now_at)
+        home, home_at = obj["vtmb_orig_co"], unmoved[:]
+        near = 1e-5 * max(1.0, max(abs(c) for c in home))
+        for i, j in enumerate(scratch_mod._point_ints(me, "vtmb_orig")):
             if 0 <= j and j * 3 + 3 <= len(home):
-                v.co = home[j * 3:j * 3 + 3]
-        before.update()
-        imported = _corner_normals(before)
+                at = home_at[i * 3:i * 3 + 3] = array.array("f", home[j * 3:j * 3 + 3])
+                # The rounding left by `move` and back turns a face of almost no area.
+                if all(abs(a - b) <= near for a, b in zip(at, unmoved[i * 3:i * 3 + 3])):
+                    unmoved[i * 3:i * 3 + 3] = at
+
+        def normals_at(co):
+            copied.vertices.foreach_set("co", co)
+            copied.update()
+            return _corner_normals(copied)
+
+        # An added vertex has no stashed normal, so its own loses the bend.
+        was = normals_at(unmoved)
+        imported = normals_at(home_at)
+        copied.normals_split_custom_set([
+            at if any(at) else was[i * 3:i * 3 + 3] for i, at in enumerate(
+                stash[loop.vertex_index * 3:loop.vertex_index * 3 + 3] for loop in copied.loops)])
+        unbent = normals_at(unmoved)
+        if mirrored:
+            copied.flip_normals()
+        bent = normals_at(now_at)
     finally:
-        bpy.data.meshes.remove(before)
-    order = _flipped_corners(me) if mirrored else range(len(me.loops))
-    dead, kept = _dead_loops(me), set()
+        bpy.data.meshes.remove(copied)
+
+    def is_near(a, b, eps=NORMAL_EPS):
+        return all(abs(x - y) <= eps for x, y in zip(a, b))
+
+    now, dead, kept = _corner_normals(me), _dead_loops(me), set()
     corner_verts = [loop.vertex_index for loop in me.loops]
+    # Undoing the bend can enlarge the rounding of an unedited normal that was set again, and
+    # the bend can shrink a small edit, so an edited one is off both ways.
     for i, (vi, k) in enumerate(zip(corner_verts, order)):
         want = stash[vi * 3:vi * 3 + 3]
-        if i not in dead and any(want) and any(
-                abs(a - b) > NORMAL_EPS for a, b in zip(imported[k * 3:k * 3 + 3], want)):
+        if (i not in dead and any(want) and not is_near(imported[k * 3:k * 3 + 3], want)
+                and not is_near(now[i * 3:i * 3 + 3], bent[i * 3:i * 3 + 3], NORMAL_NOISE)):
             kept.add(vi)
-    now, turned = _corner_normals(me), _turned_normals(move, was)
-    me.normals_split_custom_set(
-        [now[i * 3:i * 3 + 3] if vi in kept or i in dead else turned[k * 3:k * 3 + 3]
-         for i, (vi, k) in enumerate(zip(corner_verts, order))])
+    moved, unbent = _turned_normals(move, stash), _turned_normals(move, unbent)
+    out = []
+    for i, (vi, k) in enumerate(zip(corner_verts, order)):
+        n = now[i * 3:i * 3 + 3]
+        if vi not in kept and i not in dead:
+            n, at_import = unbent[k * 3:k * 3 + 3], moved[vi * 3:vi * 3 + 3]
+            if any(at_import) and is_near(n, at_import):
+                n = at_import
+        out.append(n)
+    me.normals_split_custom_set(out)
     return len(set(corner_verts)) - len(kept), len(kept)
 
 
