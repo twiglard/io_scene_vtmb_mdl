@@ -1535,7 +1535,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
             elif mode == "keep" and export_mod.lost_travel(act, movements):
                 # Only a forced "keep" reaches this: a stamped one became "extract" above.
                 unkeepable.append(act.name)
-            fps = float(act.get("vtmb_fps", context.scene.render.fps))
+            fps = export_mod.stored_rate(act) or export_mod.scene_rate(context.scene)
             flags = int(act.get("vtmb_flags", 0))
             written.append((act, build_mod.add_animation(d, act.name, poses, fps, flags,
                                                          movements)))

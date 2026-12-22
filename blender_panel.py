@@ -3079,7 +3079,7 @@ class VTMB_PT_armature(bpy.types.Panel):
 
 
 def _frame_rate_get(action):
-    return float(action.get("vtmb_fps") or bpy.context.scene.render.fps)
+    return blender_export.stored_rate(action) or blender_export.scene_rate(bpy.context.scene)
 
 
 def _frame_rate_set(action, value):

@@ -497,6 +497,16 @@ _POSE_CHANNEL = re.compile(r'pose\.bones\["(?:[^"\\]|\\.)*"\]\.(?:%s)$' % "|".jo
 _POSED_EPS = 1e-3
 
 
+def stored_rate(action):
+    """The frame rate stamped on the action, no lower than its field allows, or None."""
+    fps = action.get("vtmb_fps")
+    return None if fps is None else max(0.01, float(fps))
+
+
+def scene_rate(scene):
+    return scene.render.fps / scene.render.fps_base
+
+
 def action_frames(action):
     """(first, last) frame of the action an export writes where Scene range is off."""
     lo, hi = action.frame_range
@@ -3912,7 +3922,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 if poses is None:
                     continue
                 edits[index] = {"poses": poses, "movements": movements,
-                                "fps": act.get("vtmb_fps"), "flags": act.get("vtmb_flags")}
+                                "fps": stored_rate(act), "flags": act.get("vtmb_flags")}
                 wrote.append((names[index], act.name))
             if edits:
                 d = build_mod.apply_anims(build_mod.from_bytes(bytes(m.d)), edits, inc)
@@ -10305,7 +10315,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if mode == "extract" and lost_travel(action, movements):
                 unfitted.append(action.name)
             edits[index] = {"poses": poses, "movements": movements,
-                            "fps": fps if fps else action.get("vtmb_fps"),
+                            "fps": fps if fps else stored_rate(action),
                             "flags": action.get("vtmb_flags")}
             wrote.append((index, anim.name, action.name, len(frames),
                           len(anim.movements if movements is None else movements)))
@@ -10457,7 +10467,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     added = []
     for action, poses, movements, nframes in pending:
-        rate = float(fps or action.get("vtmb_fps") or context.scene.render.fps)
+        rate = float(fps or stored_rate(action) or scene_rate(context.scene))
         i = build_mod.add_animation(d, action.name, poses, rate,
                                     int(action.get("vtmb_flags") or 0), movements)
         build_mod.add_sequence(d, action.name, i, action.get("vtmb_activity"),
