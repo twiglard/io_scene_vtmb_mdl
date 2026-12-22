@@ -427,8 +427,9 @@ def _report_placed(op, moved, mesh=None):
                                        "ticked, so its normals keep the file's direction"
                           % name)
         elif row["stretched"]:
-            op.report({"WARNING"}, "%s has a non-uniform scale, which bends its custom "
-                                   "normals as Ctrl+A would" % name)
+            op.report({"INFO"}, "%s has a non-uniform scale, and its normals are written as "
+                                "the viewport shades it. Object > Apply would bend its custom "
+                                "normals" % name)
 
 
 def _report_unfitted(op, names):
