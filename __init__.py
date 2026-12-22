@@ -398,6 +398,19 @@ def _report_placed(op, moved, mesh=None):
     in_place = set(mesh["in_place"]) if mesh else set()
     whole = {row["object"] for row in moved} if mesh is None else \
         rebuilt | {row["name"] for row in mesh.get("appended") or ()}
+    for name, (num_restored, num_kept) in blender_export.restored_normals.items():
+        if num_restored:
+            op.report({"INFO"}, "Object > Apply of a mirror or a non-uniform scale bent the "
+                                "custom normals of %s, so the export set them to the imported "
+                                "ones, moved with the mesh" % name)
+        if num_kept:
+            op.report({"WARNING"}, "%d vertices of %s were mirrored or scaled in the mesh, and "
+                                   "their normals are not the imported ones as Object > Apply "
+                                   "bends them, so what the scene shows is written. Where that "
+                                   "is wrong, undo the Apply and leave the scale, negative for "
+                                   "a mirror, on the object"
+                      % (num_kept, name))
+    blender_export.restored_normals.clear()
     for row in moved:
         name = row["object"]
         has_normals = name in whole or "normals" in mesh["fields"]

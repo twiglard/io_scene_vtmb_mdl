@@ -124,6 +124,9 @@ _hull_pieces = set()
 picked_model_objects = set()
 # {object pointer: its own mesh} while `placed` has a temporary copy of that mesh on the object.
 _scene_mesh_by_object = {}
+# {object name: `_restore_applied_normals`' counts} for each mesh whose custom normals it set. An
+# answered question reruns the export, so they stay here until one reports them.
+restored_normals = {}
 
 
 def _scene_mesh(obj):
@@ -1320,9 +1323,50 @@ def _transform_applied(obj):
     return None
 
 
+def _restore_applied_normals(obj, move, stash):
+    """(vertices restored, vertices kept): each vertex whose custom normal is the imported one,
+    but for the bend that Object > Apply gave it with `move`, loses the bend, and any other
+    keeps what the scene shows. None where `move` bends no normal. Undoing it on a copy of the
+    mesh undoes the bend, and the stashed positions undo what an edited vertex did to it."""
+    from . import blender_scratch as scratch_mod
+    me = obj.data
+    mirrored = move.determinant() < 0
+    if not me.has_custom_normals or not (mirrored or _has_nonuniform_scale(move)):
+        return None
+    before = me.copy()
+    try:
+        before.transform(move.inverted())
+        if mirrored:
+            before.flip_normals()
+        was = _corner_normals(before)
+        home = obj["vtmb_orig_co"]
+        for v, j in zip(before.vertices, scratch_mod._point_ints(before, "vtmb_orig")):
+            if 0 <= j and j * 3 + 3 <= len(home):
+                v.co = home[j * 3:j * 3 + 3]
+        before.update()
+        imported = _corner_normals(before)
+    finally:
+        bpy.data.meshes.remove(before)
+    order = _flipped_corners(me) if mirrored else range(len(me.loops))
+    dead, kept = _dead_loops(me), set()
+    corner_verts = [loop.vertex_index for loop in me.loops]
+    for i, (vi, k) in enumerate(zip(corner_verts, order)):
+        want = stash[vi * 3:vi * 3 + 3]
+        if i not in dead and any(want) and any(
+                abs(a - b) > NORMAL_EPS for a, b in zip(imported[k * 3:k * 3 + 3], want)):
+            kept.add(vi)
+    now, turned = _corner_normals(me), _turned_normals(move, was)
+    me.normals_split_custom_set(
+        [now[i * 3:i * 3 + 3] if vi in kept or i in dead else turned[k * 3:k * 3 + 3]
+         for i, (vi, k) in enumerate(zip(corner_verts, order))])
+    return len(set(corner_verts)) - len(kept), len(kept)
+
+
 def _take_applied_transform(obj):
     """What Object > Apply leaves behind when it moves the vertices, moved with them: the
-    stashed normals, the stashed positions, and the placement the file holds the mesh at."""
+    stashed normals, the stashed positions, and the placement the file holds the mesh at.
+    The custom normals the Apply bent are restored in the scene's mesh, so the next export
+    reads the same."""
     move = _transform_applied(obj)
     if move is None or not move.determinant():
         return
@@ -1331,6 +1375,9 @@ def _take_applied_transform(obj):
     if att is not None and att.data_type == "FLOAT_VECTOR":
         nor = array.array("f", [0.0]) * (len(att.data) * 3)
         att.data.foreach_get("vector", nor)
+        counts = _restore_applied_normals(obj, move, nor)
+        if counts is not None:
+            restored_normals[obj.name] = counts
         att.data.foreach_set("vector", _turned_normals(move, nor))
     for o in [obj] + _mesh_sharers(obj):
         if o.get("vtmb_orig_co") is None:
