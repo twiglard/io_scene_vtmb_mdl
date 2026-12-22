@@ -2761,6 +2761,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
 
     Faces on a slot naming no file mesh come back in `edits["new_runs"]`, a run per slot for
     `add_new_meshes`. Only where the numbering is lost does that ask first.
+
+    `edits["without"]` holds the file meshes that no face is on and the user answered to
+    leave out, written with no vertex as those in `empty` are.
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -2775,6 +2778,12 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         missing_uv=(0.0, 0.0))
     mr = d.bodyparts[bi].kids[mi]
     count = len(mr.kids)
+    without, gone = ([], "") if kept else _meshes_without_faces(mr, obj, empty)
+    if without:
+        carry, empty = [], {*empty, *without}
+        runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
+            obj, bone_index, 1.0, fields, carry, empty, place_by_slot=True,
+            missing_uv=(0.0, 0.0))
     for k in meshes_from_file if kept else ():
         verts, faces = _file_mesh_run(d, bi, mi, k, donor_tris, place)
         runs[k] = (runs[k][0], verts, faces)
@@ -2807,10 +2816,11 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             carries.append("a cloth binding, which is one entry per vertex per row")
         if carries:
             asked = ("%s: the file's own vertex numbering could not be recovered -- %s -- "
-                     "and this model carries %s%s"
+                     "and this model carries %s%s%s"
                      % (obj.name, why, " and ".join(carries),
                         ". The scene has %s, which names no mesh of the file" % new_faces
-                        if new_faces else ""))
+                        if new_faces else "",
+                        ". No face is on the material slot of %s" % gone if without else ""))
             choices = [("keep", "Keep the file's mesh",
                         "%s's model is written as the file has it, and the rest as the scene "
                         "has it" % obj.name)]
@@ -2822,7 +2832,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                     ("its morph targets", has_flexes),
                     ("the lid flexes of %d eyeball%s naming them"
                      % (len(lidded), "" if len(lidded) == 1 else "s"), bool(lidded)),
-                    ("its cloth binding", bool(cloth))) if on)
+                    ("its cloth binding", bool(cloth)), (gone, bool(without))) if on)
                 asked = _offer_rebuild_within_vertex_limit(asked, choices, (
                     "rebuild", "Rebuild it without them",
                     "%s's model is rebuilt from the scene, and the file then lacks %s%s"
@@ -2835,7 +2845,20 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         ask("mesh_count_changed", obj.name, "%s: %s" % (obj.name, mismatch),
             [_keep_file_mesh_choice(obj.name)])
         return None
-    if new_faces and asked is None:
+    if without and asked is None:
+        if ask("mesh_count_changed", obj.name,
+               "%s: no face is on the material slot of %s%s"
+               % (obj.name, gone, ", and the scene has %s, which names no mesh of the file"
+                  % new_faces if new_faces else ""),
+               [("without_mesh", "Write the model without %s"
+                 % ("that mesh" if len(without) == 1 else "those meshes"),
+                 "%s's model is written from the scene, and the file then lacks %s. The "
+                 "texture and the skin table stay as they are%s"
+                 % (obj.name, gone, ". A new mesh holds the %s" % new_faces
+                    if new_faces else "")),
+                _keep_file_mesh_choice(obj.name)]) == "keep":
+            return None
+    elif new_faces and asked is None:
         if ask("mesh_count_changed", obj.name,
                "%s: the file's own vertex numbering could not be recovered -- %s -- and the "
                "scene has %s, which names no mesh of the file" % (obj.name, why, new_faces),
@@ -2891,7 +2914,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         carry=carry if kept else None, flips=flips, place=place)
     edits["flex_dropped"], edits["flex_emptied"] = flex
     edits["origins"], edits["carry"], edits["new_runs"] = all_origins, all_carry, new_runs
-    edits["remake_cloth"] = remake
+    edits["remake_cloth"], edits["without"] = remake, without
     if lost:
         edits["left_out"] = (lost, asked, drop_flexes)
     if d.bodyparts[bi].kids[mi].extra.get("cloth"):
@@ -2938,6 +2961,24 @@ def _carry_with_copies(mr, runs, carry, edits):
                 edits["deleted"] -= 1
         out.append(was)
     return out
+
+
+def _meshes_without_faces(mr, obj, empty):
+    """([file mesh], their names for a message): the meshes outside `empty` that have vertices
+    in the file and no face on their slot. None where one is an eyeball's, which the eyeball
+    questions settle, or where `vtmb_meshes` holds another mesh count."""
+    stash = obj.get("vtmb_meshes") or ()
+    if len(stash) != len(mr.kids):
+        return [], ""
+    moves, used = slot_moves(obj)[0], {p.material_index for p in obj.data.polygons}
+    out = [j for j, (_slot, n) in enumerate(stash)
+           if int(n) and j not in empty and slot_of(stash, moves, j) not in used]
+    if any(struct.unpack_from("<i", mr.kids[j].raw, 0x18)[0] == 1 for j in out):
+        return [], ""
+    names = [str(x) for x in obj.get("vtmb_slot_mats") or ()]
+    return out, listed("file mesh %d%s" % (j, " (%s)" % names[int(stash[j][0])]
+                                           if int(stash[j][0]) < len(names) else "")
+                       for j in out)
 
 
 def _runs_by_file_mesh(obj, runs, origins, empty, count):
@@ -9855,7 +9896,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "flexes": 0, "flex_records": 0, "flex_skipped": 0, "flex_refused": [],
             "flex_carried": [], "flex_gone": [], "flex_unkeyed": [],
             "stray_groups": [], "dequantised": [], "rebased": [], "unstamped": [],
-            "unmeshed": [], "new_meshes": [], "flex_copies": []}
+            "unmeshed": [], "new_meshes": [], "flex_copies": [],
+            "left_out_meshes": []}
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
     scene_objs = mesh_objects(m, source)
@@ -9973,8 +10015,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             kept_models.add((bi, mi))
             continue
         faces, unskinned, kept, edits = rebuilt
-        if (bi, mi) in eye_drops:
-            drops[(bi, mi)] = set(eye_drops[(bi, mi)])
+        if (bi, mi) in eye_drops or edits["without"]:
+            drops[(bi, mi)] = {*eye_drops.get((bi, mi), ()), *edits["without"]}
         for k, tris in enumerate(faces):
             revised[(bi, mi, k)] = tris
         new = add_new_meshes(d, obj, bi, mi, edits, family, scene["added_materials"],
@@ -9986,6 +10028,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if on_cloth:
                 mesh["cloth_rigid"].append((obj.name, on_cloth, [
                     (NEW_MESH_WITHOUT_CLOTH % material, on_cloth)]))
+        for k in edits["without"]:
+            mesh["left_out_meshes"].append((obj.name, k))
         now = sum(struct.unpack_from("<i", x.raw, 0x08)[0]
                   for x in d.bodyparts[bi].kids[mi].kids)
         mesh["rebuilt"].append((obj.name, was, now))

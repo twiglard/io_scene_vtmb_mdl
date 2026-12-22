@@ -2096,6 +2096,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, was, now in mesh["rebuilt"]:
             self.report({"INFO"}, "%s was rebuilt: %d vertices -> %d, and the "
                                   ".dx80.vtx rewritten with it" % (name, was, now))
+        for name, k in mesh.get("left_out_meshes") or ():
+            self.report({"INFO"}, "%s: written without file mesh %d, which no face is on"
+                        % (name, k))
         for name, material, n, drawn in mesh.get("new_meshes") or ():
             self.report({"INFO"}, "%s: the %d triangle%s on %r %s written as a new mesh of its "
                                   "model%s" % (name, n, "" if n == 1 else "s", material,
