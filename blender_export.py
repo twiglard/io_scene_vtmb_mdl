@@ -594,6 +594,12 @@ def object_scale_text(names):
             % (", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3)))
 
 
+def scaled_motion_text(names):
+    return ("the armature object is scaled in %s%s, and the movement written there is divided by "
+            "that scale, in proportion to the body, which the file holds at its own size"
+            % (", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3)))
+
+
 def object_motion_text(names):
     return "the armature object's own movement in %s%s" % (
         ", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3))
@@ -657,15 +663,16 @@ class ActionSampler:
     leaves a transform the user posed without a key, which is written at rest. Else None.
     `object_motion` is True where the assigned action moves the armature object and the user
     chose to write that. `moving_object` names those whose object motion is left out,
-    `scaling_object` those that scale the object, which no animation holds, and `unwritable`
-    those `assign` returned False for.
+    `scaling_object` those that scale the object, which no animation holds, `scaled_motion`
+    those whose object motion is written off a scaled object, and `unwritable` those `assign`
+    returned False for.
     """
 
     def __init__(self, context, arm_obj):
         self.scene, self.arm_obj = context.scene, arm_obj
         self.saved = self.unkeyed_pose = None
         self.others, self.moving_object, self.object_motion = {}, [], False
-        self.scaling_object, self.unwritable = [], []
+        self.scaling_object, self.scaled_motion, self.unwritable = [], [], []
 
     def __enter__(self):
         return self
@@ -712,6 +719,10 @@ class ActionSampler:
             self.moving_object.append(action.name)
         if scales:
             self.scaling_object.append(action.name)
+        if self.object_motion:
+            self.scene.frame_set(action_frames(action)[0])
+            if any(abs(x - 1.0) > POSE_SCALE_EPS for x in self.arm_obj.matrix_world.to_scale()):
+                self.scaled_motion.append(action.name)
         # A constraint's influence or a custom property keyed by one action holds its last
         # value for every action after it that leaves it unkeyed.
         for path in keyed:
@@ -4184,6 +4195,9 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
             scaling = [a for _n, a in wrote if a in sampler.scaling_object]
             if scaling:
                 why.append(object_scale_text(scaling))
+            scaled = [a for _n, a in wrote if a in sampler.scaled_motion]
+            if scaled:
+                why.append(scaled_motion_text(scaled))
             out.append((dest, wrote, "; ".join(why) or None))
     return out, files
 
@@ -11242,7 +11256,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     return {"wrote": wrote, "added": added, "dropped": dropped, "unfitted": unfitted,
             "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose,
             "moving_object": sampler.moving_object, "unwritable": sampler.unwritable,
-            "scaling_object": sampler.scaling_object,
+            "scaling_object": sampler.scaling_object, "scaled_motion": sampler.scaled_motion,
             "bones": len(m.bones),
             "mesh": mesh, "scene": scene, "bytes": len(data), "was": len(m.d),
             "anims": len(m.anims), "sequences": len(d.seqs),
