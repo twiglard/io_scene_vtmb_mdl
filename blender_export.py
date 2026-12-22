@@ -5478,7 +5478,7 @@ def stamp_added_cloth(added):
             x["object"]["vtmb_cloth_rigid_slots"] = x["rigid_slots"]
         if x["flips"] is None:
             continue
-        me = x["object"].data
+        me = _scene_mesh(x["object"])
         att = me.attributes.new("vtmb_cloth_flip", "BOOLEAN", "POINT")
         att.data.foreach_set("value", [x["flips"].get(vi, False)
                                        for vi in range(len(me.vertices))])
