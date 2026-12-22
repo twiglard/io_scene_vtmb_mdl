@@ -2029,6 +2029,35 @@ def ask_about_faceless_meshes(m, source, deletion_blanks):
     return out, kept
 
 
+def kept_models_missing_an_eye(d, m, source, fields, write_cloth, placed, settled):
+    """{(bodypart, model)} of the models outside `settled` whose scene mesh lost an eye's
+    faces and whose rebuild is answered with the file's mesh. `rebuild_cell` asks on a copy of
+    `d` here, because `apply_face` takes the eyeball out before the geometry pass."""
+    gone = {}
+    for (bi, mi), at in eye_mesh_parts(m, source).items():
+        if (bi, mi) not in settled:
+            gone[bi, mi] = {x.materialparam for x in m.bodyparts[bi].models[mi].meshes
+                            if x.materialtype == 1} - set(at)
+    drops = eye_mesh_drops(m, source, gone)
+    if not drops:
+        return set()
+    trial = copy.deepcopy(d)
+    if write_cloth:
+        remove_cloth(trial, m, source)
+    objs = mesh_objects(m, source)
+    bone_index = {b.name: b.index for b in m.bones}
+    out = set()
+    for (bi, mi), empty in sorted(drops.items()):
+        extra = trial.bodyparts[bi].kids[mi].extra
+        extra["eyes"] = [e for i, e in enumerate(extra.get("eyes") or ())
+                         if i not in gone[bi, mi]]
+        obj = objs[bi, mi]
+        if rebuild_cell(trial, obj, bi, mi, bone_index, fields,
+                        place=(placed or {}).get(obj.name), empty=empty) is None:
+            out.add((bi, mi))
+    return out
+
+
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                  donor_tris=None, place=None, empty=()):
     """One model's geometry replaced from the scene, its per-mesh triangles and its edits.
@@ -8006,6 +8035,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scene["cloth_two_bone"] = vol.get("two_bone") or []
         # Deleting every box empty writes numhitboxsets 0, which nothing else would say.
         scene["hitboxsets"] = len(d.hitboxsets)
+        if arm_obj.get("vtmb_eyeballs"):
+            kept_models |= kept_models_missing_an_eye(d, m, source, mesh_fields, write_cloth,
+                                                      placed, kept_models | faceless_emptied)
         face = apply_face(d, m, arm_obj, scale, source, eye_models, kept_models)
         scene["face"] = face["changed"]
         scene["eyes_added"] = face["eyes_added"]
