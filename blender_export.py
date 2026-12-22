@@ -1448,8 +1448,9 @@ def mdl_digest(data):
 
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
-    `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, with (slot, skinref)
-    for each new mesh. [(object, why not)]."""
+    `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, an origin None for a
+    vertex the scene has not got, with (slot, skinref) for each new mesh.
+    [(object, why not)]."""
     w = mdl_mod.Mdl(source, data)
     written = {(bi, mi): mo for bi, mi, _bp, mo in mesh_mod.models_of(w)}
     jobs = []
@@ -1504,9 +1505,10 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote):
         homes = [0 if carry[k] is None else sum(1 for x in carry[k] if x is not None)
                  for k in range(len(origins))]
         flat = [(b, i < homes[k]) for k in kept for i, b in enumerate(origins[k])]
-        own = {b: j for j, (b, home) in enumerate(flat) if home}
+        own = {b: j for j, (b, home) in enumerate(flat) if home and b is not None}
         for j, (b, _home) in enumerate(flat):
-            own.setdefault(b, j)
+            if b is not None:
+                own.setdefault(b, j)
         if spec is not None and len(spec) + len(new_slots) == len(origins):
             stamped = [int(slot) for slot, _n in spec] + _stamp_added_slots(obj, new_slots)
             rows = [[stamped[k], n] for k, n in zip(kept, counts)]
@@ -2398,8 +2400,29 @@ def _set_scene_lid_flexes(d, m, arm_obj, eyes, gone):
         extra["eyes"] = left
 
 
+def _file_mesh_run(d, bi, mi, k, donor_tris, place):
+    """File mesh `k`'s (vertices, faces) as `split_mesh` gives a run, moved by `place`."""
+    mr = d.bodyparts[bi].kids[mi]
+    n, off = struct.unpack_from("<2i", mr.kids[k].raw, 0x08)
+    filetype = struct.unpack_from("<i", mr.raw, 0x9c)[0]
+    vs = mdl_mod.decode_vertices(
+        filetype, mr.extra["verts"], off * mdl_mod.VERTEX_STRIDE[filetype], n,
+        struct.unpack_from("<3f", mr.raw, 0xa0), struct.unpack_from("<3f", mr.raw, 0xac))
+    pos = [c for v in vs for c in v.pos]
+    nor = [c for v in vs for c in v.normal]
+    if place is not None:
+        rel = mathutils.Matrix(place)
+        pos, nor = _moved_points(rel, pos), _turned_normals(rel, nor)
+    verts = [(tuple(pos[i * 3:i * 3 + 3]), tuple(nor[i * 3:i * 3 + 3]), v.uv,
+              list(zip(v.bones, v.weights))[:v.numbones] or [(0, 1.0)])
+             for i, v in enumerate(vs)]
+    return verts, [tuple(i - off for i in t) for t in donor_tris or ()
+                   if all(off <= i < off + n for i in t)]
+
+
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
-                 donor_tris=None, place=None, empty=(), remake_cloth=False):
+                 donor_tris=None, place=None, empty=(), remake_cloth=False,
+                 meshes_from_file=()):
     """One model's geometry replaced from the scene, its per-mesh triangles and its edits.
 
     Refuses a renumbering the file cannot absorb rather than dropping what it would break:
@@ -2428,7 +2451,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     reversed changes Blender's corner normal on every vertex it touches, and the split
     would take that as an edit and write it -- on an export that never asked for normals.
 
-    `empty` names file meshes written with no vertex, for the caller to drop. None where the
+    `empty` names file meshes written with no vertex, for the caller to drop, and
+    `meshes_from_file` those of them written as the file has them instead. None where the
     user kept the file's mesh. Where the user answered Rebuild, `edits["left_out"]` is
     (what the model was written without, the question's text, whether its flexes went).
 
@@ -2449,6 +2473,11 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         obj, bone_index, 1.0, fields, carry, empty, place_by_slot=True)
     mr = d.bodyparts[bi].kids[mi]
     count = len(mr.kids)
+    for k in meshes_from_file if kept else ():
+        verts, faces = _file_mesh_run(d, bi, mi, k, donor_tris, place)
+        runs[k] = (runs[k][0], verts, faces)
+        carry[k], origins[k] = list(range(len(verts))), [None] * len(verts)
+        edits["deleted"] -= len(verts)
     drop_cloth = drop_flexes = False
     # A cloth object `author_cloth` made from this mesh can be made from it again.
     remake = bool(remake_cloth and mr.extra.get("cloth")
@@ -2517,7 +2546,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     # `origins` is one list per run and the written model-local numbering is the runs
     # concatenated in that order, which is the order `replace_model` is handed.
     vertex = [vi for run in origins for vi in run]
-    meshes, flips = [(None, v, f) for _slot, v, f in runs], cloth_flip_bits(obj, vertex)
+    meshes = [(None, v, f) for _slot, v, f in runs]
+    flips = cloth_flip_bits(obj, vertex) if mr.extra.get("cloth") else None
     stop = None if drop_cloth else build_mod.cloth_rebuild_stop(
         d, bi, mi, meshes, carry if kept else None, flips)
     if stop is not None:
@@ -2773,7 +2803,7 @@ def key_deltas(me, co, base, base_n, moved, scale=1.0, weld_map=None):
     return out
 
 
-def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=()):
+def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_from_file=()):
     """Rebuild one model's flexes from its shape keys. (keys, records, skipped, why, two).
 
     The vertanim key is mesh-local and the reader adds it to the mesh's own first vertex,
@@ -2793,6 +2823,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=()):
     target) records no key claims any more, which go unwritten, and `unkeyed` is how many
     records a model with no shape key at all keeps as the file had them. Keys an import
     before 2026-10-15 made ask (`prestamp_flexes`), and Keep leaves the file's records.
+    An edited key keeps the file's records on `meshes_from_file`, which is `rebuild_cell`'s.
     """
     from . import blender_scratch as scratch_mod
     me = obj.data
@@ -2808,10 +2839,9 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=()):
               "%s's flex records are written as the file has them, as unticking Write flexes "
               "would for this object alone" % obj.name)])
         return 0, 0, 0, None, two
-    runs = scratch_mod.original_runs(obj, me)
+    why = []
+    runs = scratch_mod.original_runs(obj, me, why, empty=meshes_from_file)
     if runs is None:
-        why = []
-        scratch_mod.original_runs(obj, me, why)
         return 0, 0, 0, (why[0] if why else "the file's partition was not recoverable"), two
     me.calc_loop_triangles()
     local = {}
@@ -2821,7 +2851,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=()):
     copies = {}
     for k, run in enumerate(origins):
         for j, vi in enumerate(run):
-            if local.get(vi) != (k, j):
+            if vi is not None and local.get(vi) != (k, j):
                 copies.setdefault(vi, []).append((k, j))
 
     blocks = list(keys.key_blocks)
@@ -2872,6 +2902,11 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=()):
                 if not rewritten:
                     nkeys += 1
                     continue
+            else:
+                for k, rec in recs:
+                    if k in meshes_from_file:
+                        meshes[k].kids.append(rec)
+                        rank[id(rec)] = (0, place[id(rec)])
         if not moved:
             continue
         per_mesh = {}
@@ -5816,7 +5851,8 @@ class _Named(object):
         self.name = name
 
 
-def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
+def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
+               has_file_triangles=True):
     """The eyeball records and the one mouth record, written only where they differ.
 
     Answers `{changed, materials, radius_keys, lid_targets, eye_empties, eye_records,
@@ -5835,6 +5871,8 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
     land on is a guess. `source` is what finds the mesh objects whose `vtmb_eye_slots`
     point a mesh at its eyeball; without it no mesh is touched. `kept` holds the (bodypart,
     model) keys written with the file's mesh, whose eye meshes are the file's too.
+    `has_file_triangles` is whether the donor's own `.vtx` was found, without which an eye's
+    mesh cannot be kept.
 
     Every index a scene holds is a NAME here and is resolved against this file: the two
     materials against mstudiotexture_t, the eight lid flexes and the mouth's flex against
@@ -5853,7 +5891,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
            "eye_empties": [], "eye_records": [], "eye_records_answered": [],
            "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "mouth_added": False,
            "eyes_removed": [], "mouth_removed": False, "eye_gone": {}, "eye_at": {},
-           "eyes_added_at": {}}
+           "eyes_added_at": {}, "eye_meshes_from_file": {}}
     stray = stray_eyeballs(m, arm_obj)
     if stray:
         ask("eyeball_empty_unparented", None,
@@ -5903,15 +5941,24 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=()):
                 # 4 of the 602 shipped records are drawn by no mesh, so only one the donor
                 # drew has a mesh to lose.
                 if obj is not None and removal and i in drew and i not in have:
-                    ask("eyeball_mesh_gone_empty_left", obj.name,
-                        "eyeball %d of model %r still has its empty %r, and no mesh draws "
-                        "it any more. Delete the empty as well to remove the eyeball, or "
-                        "restore the eye's faces" % (i, model.name, obj.name),
-                        [("remove", "Remove the eyeball",
-                          "Eyeball %d leaves the file as if %s were deleted too, and the "
-                          "eyeballs after it move down" % (i, obj.name))])
-                    used.add(obj.name)
-                    obj = None
+                    choices = [("remove", "Remove the eyeball",
+                                "Eyeball %d leaves the file as if %s were deleted too, and "
+                                "the eyeballs after it move down" % (i, obj.name))]
+                    if (has_file_triangles and not mr.extra.get("cloth")
+                            and eye_mesh_drops(m, source, {(bi, mi): {i}})):
+                        choices.append((
+                            "keep", "Keep the eye's mesh from the file",
+                            "The mesh drawing eyeball %d is written as the file has it, as if "
+                            "its faces were still there, and the rest as the scene has it" % i))
+                    if ask("eyeball_mesh_gone_empty_left", obj.name,
+                           "eyeball %d of model %r still has its empty %r, and no mesh draws "
+                           "it any more. Delete the empty as well to remove the eyeball, or "
+                           "restore the eye's faces" % (i, model.name, obj.name),
+                           choices) == "keep":
+                        out["eye_meshes_from_file"].setdefault((bi, mi), set()).add(i)
+                    else:
+                        used.add(obj.name)
+                        obj = None
                 if obj is None:
                     gone.setdefault((bi, mi), set()).add(i)
                     out["eyes_removed"].append((model.name, i))
@@ -9320,7 +9367,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # every row this replaces.
     family = None
     if anim_only:
-        face = {"eye_gone": {}, "eye_at": {}, "eyes_added_at": {}, "materials": []}
+        face = {"eye_gone": {}, "eye_at": {}, "eyes_added_at": {}, "materials": [],
+                "eye_meshes_from_file": {}}
         eye_names = []
         scene.update({"spring_end_renamed": [], "cloth_volumes": 0, "cloth_volumes_unread": 0,
                       "cloth_two_bone": [], "face": 0, "eyes_added": [], "mouth_added": False,
@@ -9374,7 +9422,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             kept_models |= kept_models_missing_an_eye(
                 d, m, arm_obj, source, mesh_fields, write_cloth, placed,
                 kept_models | faceless_emptied, eye_models)
-        face = apply_face(d, m, arm_obj, scale, source, eye_models, kept_models)
+        face = apply_face(d, m, arm_obj, scale, source, eye_models, kept_models,
+                          has_file_triangles=not (rewrite or missing))
         scene["face"] = face["changed"]
         scene["eyes_added"] = face["eyes_added"]
         scene["eyes_added_to_kept"] = face["eyes_added_to_kept"]
@@ -9496,8 +9545,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # Dropped just before the emit, so every pass above walks the donor's mesh numbering.
     drops = {}
     eye_drops = eye_mesh_drops(m, source, face["eye_gone"])
-    for key, obj in mesh_objects(m, source).items() if eye_drops else ():
-        if key in eye_drops:
+    eyes_from_file = eye_mesh_drops(m, source, face["eye_meshes_from_file"])
+    for key, obj in mesh_objects(m, source).items() if eye_drops or eyes_from_file else ():
+        if key in eye_drops or key in eyes_from_file:
             cells.pop(key, None)
             rebuild[key] = obj
     for key in faceless_emptied | kept_models:
@@ -9552,7 +9602,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         rebuilt = rebuild_cell(
             d, obj, bi, mi, bone_index, mesh_fields,
             list(tri.elements()) if tri else None, place=placed.get(obj.name),
-            empty=eye_drops.get((bi, mi), ()), remake_cloth=write_cloth)
+            empty=eye_drops.get((bi, mi), set()) | eyes_from_file.get((bi, mi), set()),
+            remake_cloth=write_cloth, meshes_from_file=eyes_from_file.get((bi, mi), ()))
         if rebuilt is None:
             kept_models.add((bi, mi))
             continue
@@ -9658,7 +9709,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if obj is None or (bi, mi) in flexes_left_out | emptied | kept_models:
                 continue
             k, r, skipped, why, two = shape_key_flexes(
-                d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0])
+                d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0],
+                eyes_from_file.get((bi, mi), ()))
             mesh["flex_carried"].extend(two["carried"])
             mesh["flex_gone"].extend((obj.name,) + g for g in two["gone"])
             if two["unkeyed"]:
