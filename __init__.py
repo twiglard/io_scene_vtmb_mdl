@@ -597,6 +597,14 @@ def _restamp_sequences(obj, written, src, added, dropped_seqs, seqlist=None):
     return moved
 
 
+def _restamp_spring_ends(obj, written, src, scene):
+    """The end bone just written over each deleted one a chain names, since the file no
+    longer says where that was. Only when the file written is the one the scene reads."""
+    if blender_export.same_file(written, src):
+        for (name, nth), end in scene["spring_ends_now"].items():
+            blender_export.SpringChain(obj.pose.bones[name], nth)["vtmb_spring_end"] = end
+
+
 def _restamp_springbones(obj, written, src, scene):
     """Write each surviving chain's `vtmb_spring_index` again when the export moved how
     many spring bone chains the file has.
@@ -2857,6 +2865,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            "them" if len(un) > 1 else "it",
                            "their" if len(un) > 1 else "its",
                            "them" if len(un) > 1 else "it"))
+        _restamp_spring_ends(obj, self.filepath, src, scene)
         spring_added = scene.get("spring_added") or []
         spring_removed = scene.get("spring_removed") or []
         if spring_added or spring_removed:
@@ -3665,6 +3674,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"WARNING"}, "spring bone chain %s ended at bone %r, which was "
                                      "deleted. It now %s" % (chain, end, "ends at %r" % now
                                      if now else "has no end bone and runs to the leaf"))
+        _restamp_spring_ends(obj, self.filepath, obj.get("vtmb_source"), springs)
         _restamp_springbones(obj, self.filepath, obj.get("vtmb_source"), springs)
         nbox, nset = r.get("scene_hitboxes") or (0, 0)
         nfit = r.get("refit_hitboxes") or 0

@@ -1400,7 +1400,7 @@ def _file_chains(d, bone_index, known):
 def add_springbones(d, arm_obj, bone_index):
     """Every spring bone chain the scene authors, on the bone it starts at. Returns the keys
     `__init__._restamp_springbones` reads, "bones_gone" [(ordinal, deleted start bone)] and
-    "ends_gone" [(chain, deleted end bone, the bone it ends at now or None)].
+    "ends_gone" [(chain, deleted end bone, the bone it ends at now or "")].
 
     The donor path matches a chain to a record by the ordinal the import stamped; there is
     no file to match against here, so the chains an import stamped keep their order and the
@@ -1417,6 +1417,7 @@ def add_springbones(d, arm_obj, bone_index):
     unread, gone = _file_chains(d, bone_index, {**claimed, **drop})
     claimed.update(unread)
     out = {"spring_added": [], "spring_stamps": {}, "bones_gone": gone, "ends_gone": [],
+           "spring_ends_now": {},
            "spring_removed": [(k, c.name) for k, c in drop.items()] + gone,
            "spring_gone": [(c.name, c.nth) for c in drop.values()]}
     for chain in [x for _k, x in sorted(claimed.items())] + list(add):
@@ -1442,8 +1443,10 @@ def add_springbones(d, arm_obj, bone_index):
             if up == start:
                 endbone = at if at != start or end in bone_index else -1
                 if end not in bone_index:
-                    out["ends_gone"].append(
-                        (chain.text, end, d.bones[at].name if endbone >= 0 else None))
+                    now = d.bones[at].name if endbone >= 0 else ""
+                    out["ends_gone"].append((chain.text, end, now))
+                    if not isinstance(chain, _FileChain):
+                        out["spring_ends_now"][chain.name, chain.nth] = now
             else:
                 export_mod.ask("spring_end_bone_not_below_start_without_donor",
                                chain.text.replace("'", ""),

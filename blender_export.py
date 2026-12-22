@@ -4695,7 +4695,7 @@ def apply_springbones(d, m, arm_obj):
     claimed, add, drop = spring_chains(arm_obj)
     out = {"changed": 0, "ends": 0, "switched": 0, "unclaimed": [],
            "added": [], "removed": [], "stamps": {}, "gone": [], "over_mask": 0,
-           "end_renamed": []}
+           "end_renamed": [], "ends_now": {}}
 
     def name_of(i):
         return m.bones[i].name if 0 <= i < len(m.bones) else "bone %d" % i
@@ -4771,6 +4771,9 @@ def apply_springbones(d, m, arm_obj):
                 want = have
             else:
                 out["ends"] += 1
+            if fname in getattr(m, "gone", ()):
+                now = m.bones[want].name if want >= 0 else ""
+                out["ends_now"][chain.name, chain.nth] = bone_map(m, arm_obj).get(now, now)
         else:
             want = -1
         if have != want:
@@ -10299,7 +10302,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     scene = {"bones": 0, "materials": 0, "sequences": 0, "springs": 0,
              "spring_ends": 0, "spring_switched": 0, "spring_unclaimed": [],
              "spring_added": [], "spring_removed": [], "spring_stamps": {},
-             "spring_gone": [], "spring_over_mask": 0,
+             "spring_gone": [], "spring_over_mask": 0, "spring_ends_now": {},
              "stale": 0,
              "accessories": 0, "hitboxsets": 0,
              "rebased": 0, "requantised": [], "root_turned": [], "reparented": [],
@@ -10366,7 +10369,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         sp = apply_springbones(d, m, arm_obj)
         scene["springs"] = sp["changed"]
         for key in ("ends", "switched", "unclaimed", "added", "removed", "stamps",
-                    "gone", "over_mask", "end_renamed"):
+                    "gone", "over_mask", "end_renamed", "ends_now"):
             scene["spring_" + key] = sp[key]
         scene["accessories"] = apply_accessories(d, m, arm_obj, scale, kept_stray_empties)
         # Deleting every box empty writes numhitboxsets 0, which nothing else would say.
