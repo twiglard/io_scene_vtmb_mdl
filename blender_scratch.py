@@ -1009,17 +1009,22 @@ def fit_hitboxes(d, mesh_objs, bone_index, arm_obj, scale=1.0, floor=0.05,
 class _FileBones(object):
     """The import's file as `blender_export.record_space` reads it for a deleted bone.
     `survivors` is `stash_bones`, `gone` {deleted bone: its parent} and `gone_rests` {deleted
-    bone: its rest there, a 3x4}, all by the file's names. `unread` is why the file could not
-    be read, "" where it was."""
+    bone: its rest there, a 3x4}, all by the file's names. `springs` is each spring bone
+    chain as (its start bone, `blender_export.spring_record_keys`). `unread` is why the file
+    could not be read, "" where it was."""
 
     def __init__(self, arm_obj, bone_index):
         self.survivors = stash_bones(arm_obj, bone_index)
-        self.gone, self.gone_rests, self.unread = {}, {}, ""
+        self.gone, self.gone_rests, self.springs, self.unread = {}, {}, [], ""
         source = str(arm_obj.get("vtmb_source") or "")
         try:
-            bones = mdl_mod.Mdl(source).bones if source else []
+            m = mdl_mod.Mdl(source) if source else None
         except (OSError, ValueError, struct.error) as exc:
-            self.unread, bones = "%s: %s" % (source, exc), []
+            self.unread, m = "%s: %s" % (source, exc), None
+        bones = m.bones if m is not None else []
+        if m is not None:
+            self.springs = [(bones[s.bone].name, export_mod.spring_record_keys(m, s))
+                            for s in m.springbones]
         for b in bones:
             if b.name not in self.survivors:
                 self.gone[b.name] = bones[b.parent].name if b.parent >= 0 else None
@@ -1359,13 +1364,41 @@ def scene_mouth(d, arm_obj, bone_index):
 
 def _leaf_choice(name):
     return ("leaf", "Run the chain to the leaf",
-            "Chain %r is written with no end bone, as an empty vtmb_spring_end gives, so it "
+            "Chain %s is written with no end bone, as an empty vtmb_spring_end gives, so it "
             "runs from its start bone's first child to the leaf, and the rest as the scene "
             "has it" % name)
 
 
+class _FileChain(dict):
+    """A chain of the imported file, read as a `blender_export.SpringChain` is."""
+
+    def __init__(self, name, keys):
+        super().__init__(keys)
+        self.name, self.text = name, repr(name)
+
+
+def _file_chains(d, bone_index, known):
+    """The imported file's spring bone chains that `known`, the scene's by ordinal, lacks:
+    ({ordinal: `_FileChain`}, [(ordinal, start bone)]). The first are the second chain of a
+    bone, which an earlier version of this addon did not import, the second those whose start
+    bone was deleted."""
+    file_bones = getattr(d, "file_bones", None)
+    first, unread, gone = {}, {}, []
+    for name, keys in (file_bones.springs if file_bones is not None else ()):
+        k = keys["vtmb_spring_index"]
+        chain = known.get(first.setdefault(name, k))
+        if k in known:
+            continue
+        if name in file_bones.gone:
+            gone.append((k, name))
+        elif chain is not None and bone_index.get(chain.name) == file_bones.survivors[name]:
+            unread[k] = _FileChain(chain.name, keys)
+    return unread, gone
+
+
 def add_springbones(d, arm_obj, bone_index):
-    """Every spring bone chain the scene authors, on the bone it starts at. Returns the count.
+    """Every spring bone chain the scene authors, on the bone it starts at. Returns the keys
+    `__init__._restamp_springbones` reads, and "bones_gone" [(ordinal, deleted start bone)].
 
     The donor path matches a chain to a record by the ordinal the import stamped; there is
     no file to match against here, so the chains an import stamped keep their order and the
@@ -1377,20 +1410,24 @@ def add_springbones(d, arm_obj, bone_index):
     with nothing said. An end bone not written or not below the start asks whether to run
     the chain to the leaf, and chain 32 or later switched off whether to switch it on.
     """
-    claimed, add, _drop = export_mod.spring_chains(arm_obj)
-    n = 0
-    for pb in [x for _k, x in sorted(claimed.items())] + list(add):
-        if pb.name not in bone_index:
-            raise Refused("spring bone chain %r starts at a bone that is not being written"
-                          % pb.name)
-        start = bone_index[pb.name]
-        end = pb.get("vtmb_spring_end")
+    claimed, add, drop = export_mod.spring_chains(arm_obj)
+    unread, gone = _file_chains(d, bone_index, {**claimed, **drop})
+    claimed.update(unread)
+    out = {"spring_added": [], "spring_stamps": {}, "bones_gone": gone,
+           "spring_removed": [(k, c.name) for k, c in drop.items()] + gone,
+           "spring_gone": [(c.name, c.nth) for c in drop.values()]}
+    for chain in [x for _k, x in sorted(claimed.items())] + list(add):
+        if chain.name not in bone_index:
+            raise Refused("spring bone chain %s starts at a bone that is not being written"
+                          % chain.text)
+        start = bone_index[chain.name]
+        end = chain.get("vtmb_spring_end")
         endbone = -1
         at = _written_bone(d, bone_index, end) if end else None
         if end and at is None:
-            export_mod.ask("spring_end_not_written", pb.name,
-                           "spring bone chain %r ends at %r, which is not being written"
-                           % (pb.name, end), [_leaf_choice(pb.name)])
+            export_mod.ask("spring_end_not_written", chain.text.replace("'", ""),
+                           "spring bone chain %s ends at %r, which is not being written"
+                           % (chain.text, end), [_leaf_choice(chain.text)])
         elif end:
             up, steps = at, 0
             while up >= 0 and up != start and steps <= len(d.bones):
@@ -1399,22 +1436,26 @@ def add_springbones(d, arm_obj, bone_index):
             if up == start:
                 endbone = at
             else:
-                export_mod.ask("spring_end_bone_not_below_start_without_donor", pb.name,
-                               "spring bone chain %r ends at %r, which is not below its "
+                export_mod.ask("spring_end_bone_not_below_start_without_donor",
+                               chain.text.replace("'", ""),
+                               "spring bone chain %s ends at %r, which is not below its "
                                "start bone. The engine walks up from the end bone and stops "
                                "at the start bone's index, so the chain it builds would not "
-                               "contain %r" % (pb.name, end, pb.name),
-                               [_leaf_choice(pb.name)])
-        disabled = bool(pb.get("vtmb_spring_disabled"))
+                               "contain %r" % (chain.text, end, chain.name),
+                               [_leaf_choice(chain.text)])
+        disabled = bool(chain.get("vtmb_spring_disabled"))
         k = len(d.springbones)
         if disabled and k >= build_mod.SPRING_MASK_BITS:
             export_mod._ask_to_switch_spring_on(k)
             disabled = False
-        fields = dict((field, float(pb[key]))
-                      for _at, key, field in export_mod.SPRING_KEYS if key in pb)
+        fields = dict((field, float(chain[key]))
+                      for _at, key, field in export_mod.SPRING_KEYS if key in chain)
         build_mod.add_springbone(d, start, endbone, disabled, **fields)
-        n += 1
-    return n
+        if chain in add:
+            out["spring_added"].append((k, chain.name))
+        if not isinstance(chain, _FileChain):
+            out["spring_stamps"][chain.name, chain.nth] = k
+    return out
 
 
 def sample_action(context, arm_obj, action, d, sampler, scale=1.0, use_range=False):
@@ -1813,7 +1854,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop="fl
     build_mod.mark_bones_used(d)
     nvol, vleft, d.cloth_two_bone = add_cloth_volumes(d, arm_obj, owners, bone_index, scale)
     d.cloth_volumes = (nvol, vleft)
-    add_springbones(d, arm_obj, bone_index)
+    d.springs_written = add_springbones(d, arm_obj, bone_index)
     add_poseparams(d, arm_obj)
     _n, moved, unfitted, unkeepable, seqs = add_actions(
         context, arm_obj, d, actions, scale, use_range, activity, root_motion, bone_index)
@@ -1983,7 +2024,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "seqs_skipped": seqs["skipped"],
             "poseparams": len(d.poseparams),
             "includes": len(d.includes),
-            "springs": len(d.springbones), "cloth_volumes": d.cloth_volumes,
+            "springs": len(d.springbones), "springs_written": d.springs_written,
+            "cloth_volumes": d.cloth_volumes,
             "cloth_two_bone": d.cloth_two_bone, "boxes_grown": d.boxes_grown,
             "hitboxes": sum(len(r.kids) for r in d.hitboxsets),
             "faces": st["tris_out"], "verts": st["verts_out"],

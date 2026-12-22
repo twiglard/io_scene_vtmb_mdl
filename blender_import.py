@@ -272,34 +272,22 @@ def build_armature(context, m, name, scale, root_motion=True):
 
     dbs = arm_obj.data.bones
     # What is stamped is the record ordinal, since the disable mask is `1 << recordIndex`
-    # and that is what identifies a chain everywhere the engine touches it. The lookup is
-    # keyed by the start bone because a pose bone is what carries the stamp, and a pose
-    # bone can carry one chain's worth of keys -- so where two records name one start bone
-    # the first is stamped and the second is reachable from no bone in the scene. 4 of the
-    # 4445 files carry that: ghost.mdl chains 2 and 9 and the three tremere_female_armor_*
-    # chains 2 and 4, every one on a bone called Bone05, and the two records differ in all
-    # five floats. The export names each such record rather than passing it over in
-    # silence; it is still written exactly as the file had it.
+    # and that is what identifies a chain everywhere the engine touches it. 4 of the
+    # 4445 files start two chains at one bone, called Bone05 in each: ghost.mdl chains 2
+    # and 9 and the three tremere_female_armor_* chains 2 and 4.
     springs = {}
     for s in m.springbones:
-        springs.setdefault(s.bone, s)
+        springs.setdefault(s.bone, []).append(s)
     for b in m.bones:
         pb = arm_obj.pose.bones[b.name]
         stamp_bone(pb, b, dbs, m.bones[b.parent].name if b.parent >= 0 else None)
-        sb = springs.get(b.index)
-        if sb is not None:
+        for nth, sb in enumerate(springs.get(b.index, ()), 1):
+            chain = export_mod.SpringChain(pb, nth)
             # The five floats are what the eight bc_* ConVars override at runtime; writing
             # them here is the same retune made permanent. unk08 is read by nothing in the
             # whole install and is carried so an untouched export stays byte-identical.
-            pb["vtmb_spring_index"] = sb.index
-            pb["vtmb_spring_end"] = (m.bones[sb.endbone].name
-                                     if 0 <= sb.endbone < len(m.bones) else "")
-            pb["vtmb_spring_disabled"] = bool(sb.disabled)
-            pb["vtmb_spring_unk08"] = sb.unk08
-            pb["vtmb_spring_gravity"] = sb.gravity
-            pb["vtmb_spring_damping"] = sb.damping
-            pb["vtmb_spring_exp"] = sb.springexp
-            pb["vtmb_spring_maxangle"] = sb.maxangledeg
+            for key, value in export_mod.spring_record_keys(m, sb).items():
+                chain[key] = value
 
     arm_obj["vtmb_scale"] = scale
     arm_obj["vtmb_checksum"] = m.checksum

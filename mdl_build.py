@@ -2095,13 +2095,18 @@ def bone_removal_stop(d, i):
                 return ("deleted_bone_in_ik_chain",
                         "IK chain %r has bone %r as its link %d, and a chain is not written "
                         "with a link missing" % (r.name, name, j))
+    anchored = []
     for k, r in enumerate(d.springbones):
         # +0x00 is -1-bone when the sign is set (client.dll:0x100ac115); +0x04's -1 is the
         # walk-to-the-leaf sentinel, not an encoded index, so it is compared raw.
         v, e = struct.unpack_from("<2i", r.raw, 0x00)
         if (v if v >= 0 else -1 - v) == i or e == i:
-            return ("deleted_bone_anchors_spring_chain",
-                    "spring bone chain %d is anchored to bone %r" % (k, name))
+            anchored.append(str(k))
+    if anchored:
+        return ("deleted_bone_anchors_spring_chain",
+                "spring bone chain%s anchored to bone %r"
+                % (" %s is" % anchored[0] if len(anchored) == 1
+                   else "s %s and %s are" % (", ".join(anchored[:-1]), anchored[-1]), name))
     if struct.unpack_from("<i", d.bones[i].raw, 0x04)[0] >= 0:
         return None
     # Every record kind the patch in `remove_bone` passes to the parent, less those checked above.

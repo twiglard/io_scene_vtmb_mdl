@@ -614,18 +614,13 @@ def _restamp_springbones(obj, written, src, scene):
     moved = len(scene.get("spring_added") or ()) + len(scene.get("spring_removed") or ())
     if not moved or not blender_export.same_file(written, src):
         return 0
-    for name, k in (scene.get("spring_stamps") or {}).items():
-        pb = obj.pose.bones.get(name)
-        if pb is None:
-            continue
-        pb["vtmb_spring_index"] = k
-        if "vtmb_spring_new" in pb:
-            del pb["vtmb_spring_new"]
-    for name in scene.get("spring_gone") or ():
-        pb = obj.pose.bones.get(name)
-        for key in (blender_panel.SPRING_ALL if pb is not None else ()):
-            if key in pb:
-                del pb[key]
+    for (name, nth), k in (scene.get("spring_stamps") or {}).items():
+        chain = blender_export.SpringChain(obj.pose.bones[name], nth)
+        chain["vtmb_spring_index"] = k
+        if "vtmb_spring_new" in chain:
+            del chain["vtmb_spring_new"]
+    for name, nth in scene.get("spring_gone") or ():
+        blender_export.SpringChain(obj.pose.bones[name], nth).clear()
     return moved
 
 
@@ -2854,9 +2849,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"WARNING"},
                         "Spring bone %s: carried exactly as the file has %s, since no "
                         "bone in this scene claims %s ordinal and nothing here can "
-                        "retune %s. The shipped cause is two records on one start bone, "
-                        "which 4 of the 4445 models carry: the import stamps the first "
-                        "and the second is reachable from no bone"
+                        "retune %s. Either the bone was deleted and kept in the file, or "
+                        "an earlier version of this addon, which read one chain per bone, "
+                        "imported the scene: import the file again to edit it"
                         % (", ".join("chain %d, which starts at %r" % (k, n)
                                      for k, n in un),
                            "them" if len(un) > 1 else "it",
@@ -3660,6 +3655,13 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                      "rotation, so it is now the smallest along its new "
                                      "bone's axes that holds the old one, %.2f times the "
                                      "volume" % (name, bone, times))
+        springs = r["springs_written"]
+        for name in dict.fromkeys(n for _k, n in springs["bones_gone"]):
+            ks = [str(k) for k, n in springs["bones_gone"] if n == name]
+            self.report({"WARNING"}, "bone %r was deleted, and with it spring bone chain%s %s "
+                                     "of the imported file, which started there"
+                        % (name, "" if len(ks) == 1 else "s", " and ".join(ks)))
+        _restamp_springbones(obj, self.filepath, obj.get("vtmb_source"), springs)
         nbox, nset = r.get("scene_hitboxes") or (0, 0)
         nfit = r.get("refit_hitboxes") or 0
         if nset:

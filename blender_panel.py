@@ -3868,20 +3868,6 @@ def spring_unk08_line(pb):
             % float(val))
 
 
-# Every key a chain puts on its pose bone. `vtmb_spring_index` is the ordinal the import
-# stamped and `vtmb_spring_new` is what this panel writes for a chain the scene authored;
-# `vtmb_spring_removed` is the tombstone that says drop the record -- deleting the keys
-# cannot, an unclaimed record being carried verbatim.
-SPRING_ALL = ("vtmb_spring_index", "vtmb_spring_new", "vtmb_spring_removed",
-              "vtmb_spring_end",
-              "vtmb_spring_disabled") + tuple(k for _a, k, _f in blender_export.SPRING_KEYS)
-
-
-def _has_chain(pb):
-    return (pb.get("vtmb_spring_index") is not None
-            or pb.get("vtmb_spring_gravity") is not None)
-
-
 class VTMB_OT_add_spring_bone(bpy.types.Operator):
     bl_idname = "vtmb.add_spring_bone"
     bl_label = "Add spring bone chain"
@@ -3893,16 +3879,19 @@ class VTMB_OT_add_spring_bone(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        pb = _spring_bone(context)
-        return pb is not None and not _has_chain(pb)
+        return _spring_bone(context) is not None
 
     def execute(self, context):
         pb = _spring_bone(context)
+        taken = [c.nth for c in blender_export.bone_spring_chains(pb)]
+        chain = blender_export.SpringChain(
+            pb, next(n for n in range(1, len(taken) + 2) if n not in taken))
+        chain.clear()
         for key, value in blender_export.spring_defaults().items():
-            pb[key] = value
-        pb["vtmb_spring_end"] = ""
-        pb["vtmb_spring_disabled"] = False
-        pb["vtmb_spring_new"] = True
+            chain[key] = value
+        chain["vtmb_spring_end"] = ""
+        chain["vtmb_spring_disabled"] = False
+        chain["vtmb_spring_new"] = True
         self.report({"INFO"}, "spring bone chain authored on %r, and appended to the file "
                               "by the next export" % pb.name)
         return {"FINISHED"}
@@ -3916,25 +3905,34 @@ class VTMB_OT_remove_spring_bone(bpy.types.Operator):
                       "authored and has not written yet is taken off the bone outright")
     bl_options = {"REGISTER", "UNDO"}
 
+    nth: bpy.props.IntProperty(
+        name="Chain", description="Which chain of the bone, 0 being the first not yet removed",
+        default=0, min=0)
+
+    @staticmethod
+    def _left(pb):
+        return [c for c in blender_export.bone_spring_chains(pb)
+                if c.get("vtmb_spring_removed") is None] if pb is not None else []
+
     @classmethod
     def poll(cls, context):
-        pb = _spring_bone(context)
-        return (pb is not None and _has_chain(pb)
-                and pb.get("vtmb_spring_removed") is None)
+        return bool(cls._left(_spring_bone(context)))
 
     def execute(self, context):
         pb = _spring_bone(context)
-        if pb.get("vtmb_spring_index") is None:
+        chain = next((c for c in self._left(pb) if self.nth in (0, c.nth)), None)
+        if chain is None:
+            self.report({"ERROR"}, "bone %r has no chain %d to remove" % (pb.name, self.nth))
+            return {"CANCELLED"}
+        if chain.get("vtmb_spring_index") is None:
             # Nothing in the file answers to this one, so there is no record to tombstone.
-            for key in SPRING_ALL:
-                if key in pb:
-                    del pb[key]
+            chain.clear()
             self.report({"INFO"}, "the chain authored on %r is gone. Nothing was written, "
                                   "so the file has nothing to drop" % pb.name)
             return {"FINISHED"}
-        pb["vtmb_spring_removed"] = True
+        chain["vtmb_spring_removed"] = True
         self.report({"INFO"}, "chain %d is marked for removal. Untick the box to keep it"
-                    % int(pb["vtmb_spring_index"]))
+                    % int(chain["vtmb_spring_index"]))
         return {"FINISHED"}
 
 
@@ -3947,7 +3945,8 @@ class VTMB_PT_bone(bpy.types.Panel):
     @classmethod
     def poll(cls, context):
         pb = _spring_bone(context)
-        return pb is not None and (_has_chain(pb) or pb.get(FLAGS_ATTR) is not None
+        return pb is not None and (blender_export.bone_spring_chains(pb)
+                                   or pb.get(FLAGS_ATTR) is not None
                                    or pb.get("vtmb_bone_name") is not None)
 
     def draw(self, context):
@@ -3955,68 +3954,73 @@ class VTMB_PT_bone(bpy.types.Panel):
         lay = self.layout
         lay.use_property_split = True
 
-        if not _has_chain(pb):
+        chains = blender_export.bone_spring_chains(pb)
+        if not chains:
             col = lay.column(align=True)
             col.operator(VTMB_OT_add_spring_bone.bl_idname, icon="ADD")
             col.label(text="no chain starts at this bone", icon="INFO")
             return
+        for chain in chains:
+            box = lay.box() if len(chains) > 1 else lay
+            col = box.column(align=True)
+            k = chain.get("vtmb_spring_index")
+            if k is not None:
+                col.label(text="chain %d" % int(k), icon="PHYSICS")
+            elif chain.get("vtmb_spring_new"):
+                col.label(text="a new chain -- the export appends it", icon="PHYSICS")
+            else:
+                # The fields are here and no record answers to them, which is what deleting the
+                # ordinal leaves. The export carries that record as the file has it.
+                col.label(text="no record claims this bone -- these fields reach no file",
+                          icon="ERROR")
+            rm = chain.get("vtmb_spring_removed")
+            if rm is None:
+                col.operator(VTMB_OT_remove_spring_bone.bl_idname, icon="X").nth = chain.nth
+            else:
+                col.prop(chain.bone, chain.path("vtmb_spring_removed"), text="Remove on export")
+                if rm:
+                    col.label(text="dropped on export, and every later chain renumbers, so "
+                                   "the ordinals here move with it", icon="ERROR")
+            if chain.get("vtmb_spring_end") is None:
+                # Absent is a third state and prop_search cannot draw a key that is not there:
+                # the export carries the file's own end bone rather than repointing the chain,
+                # so saying so beats an empty box that reads as "no end bone".
+                col.label(text="ends where the file says -- this scene has never named a bone")
+            else:
+                col.prop_search(chain.bone, chain.path("vtmb_spring_end"),
+                                *bone_search(context.object), text="Ends at")
+                end = str(chain["vtmb_spring_end"])
+                eb = blender_export.spring_end_bone(context.object, end) if end else None
+                if eb is not None and eb.name != end:
+                    col.label(text="%r is now called %r, which the export writes"
+                                   % (end, eb.name), icon="INFO")
+                col.label(text="empty runs the chain first-child to the leaf")
+            off = chain.get("vtmb_spring_disabled")
+            if off is None:
+                # The third state again, and no widget can draw it: the export carries the
+                # file's own switch rather than deciding one.
+                col.label(text="switched on or off where the file says -- this scene has "
+                               "never said")
+            else:
+                col.prop(chain.bone, chain.path("vtmb_spring_disabled"),
+                         text="Starts switched off")
+                if off:
+                    col.label(text="and nothing in the game switches it back on: the chain "
+                                   "is looked up by the raw start bone, which is negative "
+                                   "here", icon="ERROR")
 
-        col = lay.column(align=True)
-        k = pb.get("vtmb_spring_index")
-        if k is not None:
-            col.label(text="chain %d" % int(k), icon="PHYSICS")
-        elif pb.get("vtmb_spring_new"):
-            col.label(text="a new chain -- the export appends it", icon="PHYSICS")
-        else:
-            # The fields are here and no record answers to them, which is what deleting the
-            # ordinal leaves. The export carries that record as the file has it.
-            col.label(text="no record claims this bone -- these fields reach no file",
-                      icon="ERROR")
-        rm = pb.get("vtmb_spring_removed")
-        if rm is None:
-            col.operator(VTMB_OT_remove_spring_bone.bl_idname, icon="X")
-        else:
-            col.prop(pb, '["vtmb_spring_removed"]', text="Remove on export")
-            if rm:
-                col.label(text="dropped on export, and every later chain renumbers, so "
-                               "the ordinals here move with it", icon="ERROR")
-        if pb.get("vtmb_spring_end") is None:
-            # Absent is a third state and prop_search cannot draw a key that is not there:
-            # the export carries the file's own end bone rather than repointing the chain,
-            # so saying so beats an empty box that reads as "no end bone".
-            col.label(text="ends where the file says -- this scene has never named a bone")
-        else:
-            col.prop_search(pb, '["vtmb_spring_end"]',
-                            *bone_search(context.object), text="Ends at")
-            end = str(pb["vtmb_spring_end"])
-            eb = blender_export.spring_end_bone(context.object, end) if end else None
-            if eb is not None and eb.name != end:
-                col.label(text="%r is now called %r, which the export writes" % (end, eb.name),
-                          icon="INFO")
-            col.label(text="empty runs the chain first-child to the leaf")
-        off = pb.get("vtmb_spring_disabled")
-        if off is None:
-            # The third state again, and no widget can draw it: the export carries the
-            # file's own switch rather than deciding one.
-            col.label(text="switched on or off where the file says -- this scene has "
-                           "never said")
-        else:
-            col.prop(pb, '["vtmb_spring_disabled"]', text="Starts switched off")
-            if off:
-                col.label(text="and nothing in the game switches it back on: the chain "
-                               "is looked up by the raw start bone, which is negative "
-                               "here", icon="ERROR")
-
-        col = lay.column(align=True)
-        for key, name, _desc in SPRING_FIELDS:
-            if pb.get(key) is not None:
-                col.prop(pb, '["%s"]' % key, text=name)
-        line = spring_unk08_line(pb)
-        if line is not None:
-            col.label(text=line)
+            col = box.column(align=True)
+            for key, name, _desc in SPRING_FIELDS:
+                if chain.get(key) is not None:
+                    col.prop(chain.bone, chain.path(key), text=name)
+            line = spring_unk08_line(chain)
+            if line is not None:
+                col.label(text=line)
 
         col = lay.column(align=True)
         col.label(text="bc_override 1 retunes these live, without a re-export", icon="INFO")
+        col.operator(VTMB_OT_add_spring_bone.bl_idname, text="Add another chain here",
+                     icon="ADD")
 
 
 def _spring_bone(context):

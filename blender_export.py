@@ -4470,6 +4470,73 @@ SPRING_KEYS = ((0x08, "vtmb_spring_unk08", "unk08"),
                (0x18, "vtmb_spring_maxangle", "maxangledeg"))
 
 
+# Every key a chain puts on its pose bone. `vtmb_spring_index` is the ordinal the import
+# stamped and `vtmb_spring_new` is what the panel writes for a chain the scene authored;
+# `vtmb_spring_removed` is the tombstone that says drop the record -- deleting the keys
+# cannot, an unclaimed record being carried verbatim.
+SPRING_ALL = ("vtmb_spring_index", "vtmb_spring_new", "vtmb_spring_removed",
+              "vtmb_spring_end",
+              "vtmb_spring_disabled") + tuple(k for _a, k, _f in SPRING_KEYS)
+
+
+class SpringChain(object):
+    """The `SPRING_ALL` keys of one spring bone chain on the pose bone it starts at. A bone's
+    first chain has them as they are and its nth has `_n` after each."""
+
+    def __init__(self, bone, nth=1):
+        self.bone, self.nth, self.name = bone, nth, bone.name
+        self.text = repr(bone.name) + ("" if nth == 1 else " (chain %d on that bone)" % nth)
+
+    def key(self, key):
+        return key if self.nth == 1 else "%s_%d" % (key, self.nth)
+
+    def path(self, key):
+        return '["%s"]' % self.key(key)
+
+    def get(self, key, default=None):
+        return self.bone.get(self.key(key), default)
+
+    def __contains__(self, key):
+        return self.key(key) in self.bone
+
+    def __getitem__(self, key):
+        return self.bone[self.key(key)]
+
+    def __setitem__(self, key, value):
+        self.bone[self.key(key)] = value
+
+    def __delitem__(self, key):
+        del self.bone[self.key(key)]
+
+    def is_present(self):
+        return (self.get("vtmb_spring_index") is not None
+                or self.get("vtmb_spring_gravity") is not None)
+
+    def clear(self):
+        for key in SPRING_ALL:
+            if key in self:
+                del self[key]
+
+
+def spring_record_keys(m, s):
+    """{key: value} an import stamps for the spring bone chain record `s` of `m`."""
+    out = {"vtmb_spring_index": s.index,
+           "vtmb_spring_end": m.bones[s.endbone].name if 0 <= s.endbone < len(m.bones) else "",
+           "vtmb_spring_disabled": bool(s.disabled)}
+    out.update((key, getattr(s, field)) for _at, key, field in SPRING_KEYS)
+    return out
+
+
+def bone_spring_chains(pb):
+    """The spring bone chains a pose bone holds, as `SpringChain`s."""
+    nths = {1}
+    for key in pb.keys():
+        hit = re.match(r"vtmb_spring_[a-z0-9]+_(\d+)$", key)
+        if hit:
+            nths.add(int(hit.group(1)))
+    return [c for c in (SpringChain(pb, nth) for nth in sorted(nths)) if c.is_present()]
+
+
 def spring_defaults():
     """{the pose bone key: the value a new chain starts at}, the corpus's own per field."""
     was = dict(build_mod.SPRING_DEFAULTS)
@@ -4553,33 +4620,33 @@ _SPRING_END_BONE_CHOICES = [("keep", "Keep the file's end bone",
 
 
 def spring_chains(arm_obj):
-    """(claimed {ordinal: pose bone}, [pose bones to append], {ordinal: pose bone to drop}).
+    """(claimed {ordinal: `SpringChain`}, [chains to append], {ordinal: chain to drop}).
 
-    A pose bone carrying `vtmb_spring_index` claims that record; `vtmb_spring_new`, which
+    A chain carrying `vtmb_spring_index` claims that record; `vtmb_spring_new`, which
     the Add operator writes and the restamp clears, is a chain the scene authored and is
     appended.
 
     Both markers are positive and neither is the absence of the other, because absence is
-    already spoken for twice over. A deleted stamp is exactly what a record no pose bone can
-    claim looks like -- 4 of the 4445 shipped files carry one, two records on one start bone,
-    which the import keys its lookup by -- and that record is carried verbatim, so a bone
+    already spoken for twice over. A deleted stamp is exactly what a record no pose bone
+    claims looks like -- a scene imported when the addon read one chain per bone has one
+    for 4 of the 4445 shipped files -- and that record is carried verbatim, so a bone
     left holding the fields without a stamp is not an addition. A removal is a tombstone,
     `vtmb_spring_removed`, for the same reason.
     """
     claimed, add, drop = {}, [], {}
-    for pb in arm_obj.pose.bones:
-        k = pb.get("vtmb_spring_index")
+    for chain in (c for pb in arm_obj.pose.bones for c in bone_spring_chains(pb)):
+        k = chain.get("vtmb_spring_index")
         if k is None:
-            if pb.get("vtmb_spring_new"):
-                add.append(pb)
+            if chain.get("vtmb_spring_new"):
+                add.append(chain)
             continue
         k = int(k)
         if k in claimed or k in drop:
             continue
-        if pb.get("vtmb_spring_removed"):
-            drop[k] = pb
+        if chain.get("vtmb_spring_removed"):
+            drop[k] = chain
         else:
-            claimed[k] = pb
+            claimed[k] = chain
     return claimed, add, drop
 
 
@@ -4591,17 +4658,15 @@ def apply_springbones(d, m, arm_obj):
     mask is `1 << recordIndex` -- and two records may name one start bone.
 
     A record whose ordinal no pose bone claims is carried verbatim and named in
-    `unclaimed` as `(ordinal, start bone name)`. The route a shipped file takes is exactly
-    that shared start bone: the import keys its lookup by the bone, so the first record on
-    one is stamped and any further record on it is not. 4 of the 4445 files carry it --
-    ghost.mdl chains 2 and 9, the three tremere_female_armor_* chains 2 and 4, every one on
-    a bone called Bone05 -- and the two records differ in all five floats.
+    `unclaimed` as `(ordinal, start bone name)`: its bone was deleted and kept in the file,
+    or the scene was imported when the addon read one chain per bone.
 
     Dropped first, appended second, retuned last, so every ordinal a mask limit or a report
-    names is the one this export is writing and not the one it read. `stamps` is what each
-    surviving chain's pose bone should carry afterwards, which the operator writes back when
-    the file it wrote is the one the scene reads: a removal shifts every later ordinal, so a
-    second export off the stamps this one read would drop the wrong record.
+    names is the one this export is writing and not the one it read. `stamps`,
+    {(bone, nth chain on it): ordinal}, is what each surviving chain should carry
+    afterwards, which the operator writes back when the file it wrote is the one the scene
+    reads: a removal shifts every later ordinal, so a second export off the stamps this one
+    read would drop the wrong record.
 
     Comparison is against the packed float32, not the Python float, so a value the user
     never touched cannot rewrite the bytes it came from.
@@ -4622,43 +4687,43 @@ def apply_springbones(d, m, arm_obj):
     for k in sorted(drop, reverse=True):
         r = build_mod.remove_springbone(d, k)
         out["removed"].append((k, name_of(start_of(r))))
-        out["gone"].append(drop[k].name)
+        out["gone"].append((drop[k].name, drop[k].nth))
     out["removed"].reverse()
     out["gone"].reverse()
     # A claimed ordinal at or past the count the file had names a record this file has not
     # got, which is a stale stamp, and it is dropped here exactly as it was ignored before.
     renum = dict((k, k - sum(1 for g in drop if g < k))
                  for k in range(had) if k not in drop)
-    claimed = dict((renum[k], pb) for k, pb in claimed.items() if k in renum)
+    claimed = dict((renum[k], chain) for k, chain in claimed.items() if k in renum)
 
     file_names = {v: k for k, v in bone_map(m, arm_obj).items()} if add else {}
-    for pb in add:
+    for chain in add:
         for b in m.bones:
-            if b.name == file_names.get(pb.name, pb.name):
+            if b.name == file_names.get(chain.name, chain.name):
                 bi = b.index
                 break
         else:
             raise build_mod.Refused(
                 "a spring bone chain is authored on %r, which the file has no bone called"
-                % pb.name)
-        off = bool(pb.get("vtmb_spring_disabled"))
+                % chain.name)
+        off = bool(chain.get("vtmb_spring_disabled"))
         if off and len(d.springbones) >= build_mod.SPRING_MASK_BITS:
             _ask_to_switch_spring_on(len(d.springbones))
             off = False
         k = build_mod.add_springbone(d, bi, disabled=off)
-        out["added"].append((k, pb.name))
-        claimed[k] = pb
+        out["added"].append((k, chain.name))
+        claimed[k] = chain
         if k >= build_mod.SPRING_MASK_BITS:
             out["over_mask"] += 1
 
     for k, r in enumerate(d.springbones):
-        pb = claimed.get(k)
-        if pb is None:
+        chain = claimed.get(k)
+        if chain is None:
             out["unclaimed"].append((k, name_of(start_of(r))))
             continue
-        out["stamps"][pb.name] = k
+        out["stamps"][chain.name, chain.nth] = k
         have0 = struct.unpack_from("<i", r.raw, 0x00)[0]
-        off = pb.get("vtmb_spring_disabled")
+        off = chain.get("vtmb_spring_disabled")
         # Absent is the scene never having said, the rule +0x04 and the five floats follow.
         want0 = have0 if off is None else spring_start(k, have0, off)
         if have0 != want0:
@@ -4666,7 +4731,7 @@ def apply_springbones(d, m, arm_obj):
             out["changed"] += 1
             out["switched"] += 1
         have = struct.unpack_from("<i", r.raw, 0x04)[0]
-        end = pb.get("vtmb_spring_end")
+        end = chain.get("vtmb_spring_end")
         if end is None:
             # The scene never said, which is what a .blend predating the property and a
             # deleted key both look like. Carry the file's own, the rule the five floats
@@ -4691,7 +4756,7 @@ def apply_springbones(d, m, arm_obj):
             struct.pack_into("<i", r.raw, 0x04, want)
             out["changed"] += 1
         for at, key, _field in SPRING_KEYS:
-            v = pb.get(key)
+            v = chain.get(key)
             if v is None:
                 continue
             packed = struct.pack("<f", float(v))
