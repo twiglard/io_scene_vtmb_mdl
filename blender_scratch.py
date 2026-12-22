@@ -801,7 +801,7 @@ def add_meshes(d, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
         if (export_mod.uv_layer_of(obj)[0] is None
                 and export_mod.ask("mesh_without_uv_layer", obj.name,
                                    "%s has no UV layer" % obj.name,
-                                   [_leave_mesh_out_choice(obj), _zero_uvs_choice(obj)])
+                                   [_leave_mesh_out_choice(obj), zero_uvs_choice(obj)])
                 == "leave"):
             continue
         runs, unskinned, kept, _why, _edits, origins = split_mesh(
@@ -898,7 +898,12 @@ def _leave_mesh_out_choice(obj):
             "cannot write, and the rest is written as the scene has it" % obj.name)
 
 
-def _zero_uvs_choice(obj):
+def zero_uvs_choice(obj, has_uvs_ticked=True):
+    if not has_uvs_ticked:
+        return ("zero", "Write it with new UVs at 0, 0",
+                "%s is written whole. A vertex of the file keeps the file's UV, or gets 0, 0 "
+                "where the file's vertex numbering is lost, as each new vertex does. The rest "
+                "is written as the scene has it" % obj.name)
     return ("zero", "Write it with every UV at 0, 0",
             "%s is written whole, each corner of its faces at the image's bottom left corner, "
             "so the game draws it in one color of its texture, and the rest as the scene has "
