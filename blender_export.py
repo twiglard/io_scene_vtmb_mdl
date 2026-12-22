@@ -1424,7 +1424,7 @@ def _transform_applied(obj):
     stashed places to where they are, and leaves no other vertex where it was."""
     from . import blender_scratch as scratch_mod
     home = obj.get("vtmb_orig_co")
-    tags = scratch_mod._point_ints(obj.data, "vtmb_orig")
+    tags = scratch_mod.stamped_tags(obj.data)
     if home is None or tags is None:
         return None
     home = list(home)
@@ -1492,7 +1492,7 @@ def _restore_applied_normals(obj, move, stash):
         me.vertices.foreach_get("co", now_at)
         home, home_at = obj["vtmb_orig_co"], unmoved[:]
         near = 1e-5 * max(1.0, max(abs(c) for c in home))
-        for i, j in enumerate(scratch_mod._point_ints(me, "vtmb_orig")):
+        for i, j in enumerate(scratch_mod.stamped_tags(me)):
             if 0 <= j and j * 3 + 3 <= len(home):
                 at = home_at[i * 3:i * 3 + 3] = array.array("f", home[j * 3:j * 3 + 3])
                 # The rounding left by `move` and back turns a face of almost no area.
@@ -1746,7 +1746,7 @@ def _move_since_file(obj, matrix, m, model):
     now = mathutils.Matrix(matrix) if matrix else mathutils.Matrix()
     was = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
     move = None if now == was else now @ was.inverted_safe()
-    tags = scratch_mod._point_ints(obj.data, "vtmb_orig") or ()
+    tags = scratch_mod.stamped_tags(obj.data) or ()
     points = [mathutils.Vector(v.pos) for v in m.vertices(model)]
 
     def num_vertices_in_place(by):
@@ -2060,6 +2060,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
     counts = [x.numvertices for x in mo.meshes]
     spec = obj.get("vtmb_meshes")
     tags = rows = None
+    unstamped = scratch_mod.unstamped_vertices(me)
     if runs is None:
         # `vtmb_orig_co` moves with the mesh being written, which can be a copy of `me`.
         ident = scratch_mod.identity_map(obj, obj.data)
@@ -2113,8 +2114,11 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
                         "set of tags cannot number both")
             else:
                 att.data.foreach_set("value", tags)
-    if tags is not None and first:
-        added = {b: 0 for run in origins for b in run if b is not None and b not in originals}
+    if first:
+        added = {b: 0 for b in unstamped if b in own}
+        if tags is not None:
+            added.update((b, 0) for run in origins for b in run
+                         if b is not None and b not in originals)
         if added and me.attributes.get(ADDED_ATTR) is None:
             me.attributes.new(ADDED_ATTR, "INT", "POINT")
         _set_points(me, ADDED_ATTR, "value", 1, added, [[1]])
@@ -2362,9 +2366,9 @@ def _one_normal(me, count, stash):
     normals is lossy, so a vertex still within NORMAL_EPS of the normal the importer
     stashed is written back exactly instead of being degraded by re-export.
 
-    An exactly-zero stash is kept unconditionally.  3021 vertices over 71 corpus files
-    carry one, Blender hands back (0, 0, 1) for them, and no average can be within
-    NORMAL_EPS of zero, so the test above would replace every one.
+    An exactly-zero stash is kept wherever the import stamped the vertex.  3021 vertices
+    over 71 corpus files carry one, Blender hands back (0, 0, 1) for them, and no average can
+    be within NORMAL_EPS of zero, so the test above would replace every one.
 
     Corners on a face with no area are left out of the average, and a vertex that has no
     other corner keeps its stash.  `_dead_loops` is what they are; five of `heather_3`'s
@@ -2374,12 +2378,16 @@ def _one_normal(me, count, stash):
     def corner(l):
         return tuple(me.corner_normals[l.index].vector)
 
+    if stash:
+        from .blender_scratch import unstamped_vertices
+        unstamped = unstamped_vertices(me)
+        stash = [None if i in unstamped else n for i, n in enumerate(stash)]
     dead = _dead_loops(me)
     per = _per_vertex(me, count, corner, skip=dead)
     every = _per_vertex(me, count, corner) if dead else per
     out, edited, blind = [], 0, 0
     for i, vs in enumerate(per):
-        if not vs and stash:
+        if not vs and stash and stash[i]:
             out.append(stash[i])
             continue
         # With no stash there is nothing better to hand back than what Blender says, bad
@@ -2391,8 +2399,8 @@ def _one_normal(me, count, stash):
         avg = [sum(v[c] for v in vs) / len(vs) for c in range(3)]
         n = math.sqrt(sum(x * x for x in avg)) or 1.0
         avg = tuple(x / n for x in avg)
-        dev = max(abs(a - b) for a, b in zip(avg, stash[i])) if stash else None
-        if stash and (stash[i] == (0.0, 0.0, 0.0) or dev <= NORMAL_EPS):
+        dev = max(abs(a - b) for a, b in zip(avg, stash[i])) if stash and stash[i] else None
+        if dev is not None and (stash[i] == (0.0, 0.0, 0.0) or dev <= NORMAL_EPS):
             out.append(stash[i])
             if stash[i] != (0.0, 0.0, 0.0) and dev > NORMAL_NOISE:
                 blind += 1
@@ -7213,7 +7221,7 @@ def _moved_eye_faces_text(obj, model, i):
     """Where the faces of eyeball `i`'s mesh in the file are now, with the way back, where
     `obj` still has them on a slot that does not draw the eyeball. Else empty."""
     from . import blender_scratch as scratch_mod
-    tags = scratch_mod._point_ints(obj.data, "vtmb_orig") if obj is not None else None
+    tags = scratch_mod.stamped_tags(obj.data) if obj is not None else None
     if tags is None:
         return ""
     start, own = 0, set()

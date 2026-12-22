@@ -138,6 +138,31 @@ def _point_ints(me, name):
     return buf
 
 
+def unstamped_vertices(me):
+    """The vertices the import stamped nothing on, as those of an object joined to this one.
+    Blender gives them 0 in every attribute, and 0 is file vertex 0's tag. A zero normal alone
+    tells nothing, since 3021 vertices of the shipped files have one."""
+    normals = _point_vectors(me, "vtmb_normal", 3)
+    out = {vi for vi, n in enumerate(normals or ()) if n == (0.0, 0.0, 0.0)}
+    if not out:
+        return out
+    tags = _point_ints(me, "vtmb_orig")
+    uvs = _point_vectors(me, "vtmb_uv", 2)
+    nums = _point_ints(me, export_mod.COUNT_ATTR)
+    return {vi for vi in out if (tags is None or tags[vi] <= 0)
+            and (uvs is None or uvs[vi] == (0.0, 0.0)) and not (nums and nums[vi])}
+
+
+def stamped_tags(me):
+    """The file vertex each vertex is tagged with, -1 for one the import stamped nothing on.
+    None for a mesh without tags."""
+    tags = _point_ints(me, "vtmb_orig")
+    if tags is None or 0 not in tags:
+        return tags
+    unstamped = unstamped_vertices(me)
+    return [-1 if vi in unstamped else o for vi, o in enumerate(tags)]
+
+
 def identity_map(obj, me):
     """{original file vertex -> Blender vertex} for the tags that survived editing.
 
@@ -149,7 +174,7 @@ def identity_map(obj, me):
     further from home than the new vertex sits: distance cannot tell those two apart, and
     the wrong one would then be written as the original. Unresolved is the safe answer.
     """
-    orig = _point_ints(me, "vtmb_orig")
+    orig = stamped_tags(me)
     home = obj.get("vtmb_orig_co")
     if orig is None or home is None:
         return None
@@ -176,7 +201,7 @@ def identity_map(obj, me):
 def copied_vertices(obj, me):
     """{Blender vertex: the original it is a copy of}, for the copies a split, an extrusion or a
     duplicate left, whose tags name the original as well."""
-    tags, ident = _point_ints(me, "vtmb_orig"), identity_map(obj, me)
+    tags, ident = stamped_tags(me), identity_map(obj, me)
     if ident is None:
         return {}
     stashes = [s for s in (_point_vectors(me, "vtmb_normal", 3), _point_vectors(me, "vtmb_uv", 2))
@@ -228,7 +253,7 @@ def original_runs(obj, me, why=None, carry=None, empty=(), place_by_slot=True):
     # matched against a polygon's live `material_index` below and Blender renumbers slots
     # on a reorder or a delete.
     moves = export_mod.slot_moves(obj)[0]
-    claimed = set(_point_ints(me, "vtmb_orig") or ())
+    claimed = set(stamped_tags(me) or ())
     runs, at, slots = [], 0, set()
     for fi, (slot, n) in enumerate(spec):
         members, kept_at = [], []
@@ -307,6 +332,11 @@ def _settled_normal(stashed, vectors):
     avg = _mean_normal(vectors)
     dev = max(abs(a - b) for a, b in zip(avg, stashed))
     return (stashed if dev <= export_mod.NORMAL_EPS else avg), dev
+
+
+def _marked_added(me):
+    """The vertices an earlier export in place marked as ones an edit added."""
+    return {vi for vi, on in enumerate(_point_ints(me, export_mod.ADDED_ATTR) or ()) if on}
 
 
 def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None,
@@ -396,22 +426,28 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
                         for ri, (_n, kept_at) in enumerate(spans))
                 return out[0], unskinned, out[1], None, out[2], out[3]
 
+    take_normal = "normals" in fields
+    added = unstamped_vertices(me) | _marked_added(me)
     settled = stash
-    if stash and "normals" in fields:
+    if stash and (take_normal or added):
         dead = export_mod._dead_loops(me)
-        live = {}
+        live, every = {}, {}
         for loop in me.loops:
-            if loop.index not in dead:
-                live.setdefault(loop.vertex_index, []).append(normals[loop.index].vector)
-        settled = [_settled_normal(n, live.get(vi))[0] for vi, n in enumerate(stash)]
+            for at in (every,) if loop.index in dead else (every, live):
+                at.setdefault(loop.vertex_index, []).append(normals[loop.index].vector)
+        settled = [_mean_normal(live.get(vi) or every.get(vi) or ()) if vi in added
+                   else _settled_normal(n, live.get(vi))[0] if take_normal else n
+                   for vi, n in enumerate(stash)]
 
     def normal_at(vi, li):
         """What `_split_preserved` writes at a corner: its own normal where it is a hard edge."""
         if not stash:
             return normals[li].vector
         n = settled[vi]
-        if settled is stash or li in dead or n == (0.0, 0.0, 0.0) or max(
-                abs(a - b) for a, b in zip(normals[li].vector, n)) <= export_mod.NORMAL_EPS:
+        if vi not in added and (not take_normal or n == (0.0, 0.0, 0.0)):
+            return n
+        if li in dead or max(abs(a - b) for a, b in zip(normals[li].vector, n)) \
+                <= export_mod.NORMAL_EPS:
             return n
         return normals[li].vector
 
@@ -480,9 +516,8 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
             fresh[vi] = min(ri, fresh.get(vi, ri))
         runs = [(slot, members + [vi for ri, vi in visited if ri == at == fresh[vi]])
                 for at, (slot, members) in enumerate(runs)]
-    marks = _point_ints(me, export_mod.ADDED_ATTR) or ()
     new = {vi for vi in fresh if vi not in originals}
-    added = new | {vi for vi, on in enumerate(marks) if on and vi in corners_of}
+    added = new | {vi for vi in _marked_added(me) if vi in corners_of}
 
     def averaged(vi):
         """`_settled_normal` of an original, and an added vertex's own average."""
@@ -511,8 +546,8 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         n = (base if li in dead or not (take_normal or vi in added)
              else tuple(normals[li].vector))
         u, w = uv_layer.data[li].uv if take_uv or vi in added else uvs[vi]
-        if base == (0.0, 0.0, 0.0) or max(abs(a - b) for a, b in zip(n, base)) \
-                <= export_mod.NORMAL_EPS:
+        if (base == (0.0, 0.0, 0.0) and vi not in added) or max(
+                abs(a - b) for a, b in zip(n, base)) <= export_mod.NORMAL_EPS:
             n = base
         return n, u, w
 
@@ -706,7 +741,7 @@ def stamped_particles(obj):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
     and None for one an edit added. None for a mesh no import with cloth made."""
     stamps = _point_ints(obj.data, "vtmb_cloth_particle")
-    tags, home = _point_ints(obj.data, "vtmb_orig"), obj.get("vtmb_orig_co")
+    tags, home = stamped_tags(obj.data), obj.get("vtmb_orig_co")
     if stamps is None or tags is None or home is None:
         return stamps
     claims = collections.Counter(tags)
