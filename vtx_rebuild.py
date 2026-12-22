@@ -300,6 +300,8 @@ def revise(mdl, vtx_path, faces, fixed_function=None, lod0_only=False, drop=None
     """
     reader = R.Vtx(vtx_path)
     v = W.VtxFile(vtx_path)
+    if lod0_only:
+        v.unshare_lod0()
     if fixed_function is None:
         fixed_function = os.path.basename(vtx_path).endswith(".dx7_2bone.vtx")
     st = dict(groups=0, revised=0, tris_out=0, verts_out=0, strips=0, boned=0,

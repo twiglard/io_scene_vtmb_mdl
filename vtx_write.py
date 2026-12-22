@@ -387,6 +387,16 @@ class VtxFile:
                 owned[x] = (a, size)
         return bad
 
+    def unshare_lod0(self):
+        """Give a lower LOD its own copy of each array it shares with LOD 0, whose bytes
+        would otherwise replace a revised LOD 0's. Andrei's two flavours share some."""
+        lod = {k: k[3] for k in self._at if k[0] in ("meshes", "groups", "verts", "indices",
+                                                     "strips", "bsc")}
+        zero = {self._at[k] for k, li in lod.items() if li == 0 and k not in self._empty}
+        for k, li in lod.items():
+            if li and self._at[k] in zero:
+                del self._at[k]
+
     # ---- write --------------------------------------------------------------------
 
     def to_bytes(self):
