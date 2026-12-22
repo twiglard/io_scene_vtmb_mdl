@@ -10365,7 +10365,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     edits, wrote, pending, unfitted, unkeepable, spans = {}, [], [], [], [], {}
     with ActionSampler(context, arm_obj) as sampler:
         for index, action in sorted(actions.items()):
-            if not sampler.assign(action):
+            mode = root_motion_mode(action, root_motion)
+            if mode is None or not sampler.assign(action):
                 continue
             anim = m.anims[index]
             first, last = action_frames(action)
@@ -10375,9 +10376,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if not frames:
                 raise SceneRefused("%s: empty frame range" % action.name)
 
-            mode = root_motion_mode(action, root_motion)
-            if mode is None:
-                continue
             poses, movements = replacing_poses(context, arm_obj, m, frames, scale, anim, action,
                                                mode, sampler, root_motion_in_keys)
             if poses is None:
@@ -10392,7 +10390,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                           len(anim.movements if movements is None else movements)))
 
         for action in add:
-            if not sampler.assign(action):
+            # No donor animation behind this one, so there is no root motion to take back
+            # out and nothing for "keep" to keep: an appended animation either has the
+            # blocks fitted here or has none.
+            mode = root_motion_mode(action, root_motion, donor=False, default="extract")
+            if mode is None or not sampler.assign(action):
                 continue
             first, last = action_frames(action)
             a = first if frame_start is None else frame_start
@@ -10400,12 +10402,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             frames = list(range(a, b + 1))
             if not frames:
                 raise SceneRefused("%s: empty frame range" % action.name)
-            # No donor animation behind this one, so there is no root motion to take back
-            # out and nothing for "keep" to keep: an appended animation either has the
-            # blocks fitted here or has none.
-            mode = root_motion_mode(action, root_motion, donor=False, default="extract")
-            if mode is None:
-                continue
             poses = read_poses(context, arm_obj, m, frames, scale,
                                object_motion=sampler.object_motion)
             if poses is None:
