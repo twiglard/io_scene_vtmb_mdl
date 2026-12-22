@@ -321,9 +321,10 @@ def generate(pos, faces, npin, pv=None, sigma=None, slack=None, scale=None, coll
     numbers the caller left None; passing all three explicitly is the same call as before.
 
     `sigma0` is one value per ascending particle pair and overrides `sigma` on group 0 alone,
-    28 of the 59 shipped row-0 objects varying it spring by spring.  Group 1 keeps the scalar:
-    it is 1.0 on all 27 008 shipped group-1 springs, and its pairs are bend partners rather
-    than edges, so nothing addresses them."""
+    28 of the 59 shipped row-0 objects varying it spring by spring.  No edge
+    addresses group 1, whose pairs are bend partners: it takes `sigma` where the caller gives
+    that, and else the 1.0 all 27 008 shipped group-1 springs have."""
+    bend_sigma = 1.0 if sigma0 and sigma is None else sigma
     sigma, slack, scale = resolve(preset, sigma, slack, scale)
     c = Cloth()
     c.scale, c.numfixed = scale, npin
@@ -371,7 +372,7 @@ def generate(pos, faces, npin, pv=None, sigma=None, slack=None, scale=None, coll
     g1 = []
     for a, b in sorted(two):
         if a in r and b in r and not (r[a] == 0 and r[b] == 0):
-            g1.append(spring(a, b, slack * d2(a, b)))
+            g1.append(spring(a, b, slack * d2(a, b), bend_sigma))
 
     c.springs, c.ns0 = g0 + g1, len(g0)
     c.batch = batches(g0) + batches(g1)

@@ -795,7 +795,7 @@ def add_cloth(d, obj, verts, faces, npin, flip=False, origins=None):
     c = cloth_mod.generate([v[0] for v in verts], faces, npin,
                            pv=list(range(len(verts))), preset=preset,
                            sigma=sigma, slack=slack, scale=cscale,
-                           sigma0=None if origins is None
+                           sigma0=None if origins is None or sigma is not None
                            else sigma_edges(obj, origins, faces))
     blob = cloth_mod.pack(c)
     mr = d.bodyparts[-1].kids[-1]

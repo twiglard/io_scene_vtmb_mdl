@@ -6195,9 +6195,6 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0):
     index = {parts[o]: i for i, o in enumerate(order)}
     pv = [anchor[parts[o]] for o in order]
     per_edge = None if sigma is not None else scratch_mod.sigma_edges(obj, vertex, corners)
-    if stamps and per_edge:
-        # 1 on every shipped bend spring, which no mesh edge has the sigma of.
-        sigma = 1.0
     c = cloth_mod.generate([co[vertex[j]] for j in pv], faces, npin, pv=pv, preset=preset,
                            sigma=sigma, slack=slack, scale=cscale,
                            sigma0=per_edge and {
