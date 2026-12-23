@@ -612,15 +612,40 @@ def _cached_mdl(path):
     return _MDL_CACHE[key]
 
 
-def _export_armature(context):
-    """The armature both exports write: the active object, or the one owning it.
+def _export_owner(context):
+    """(the armature both exports write, "") or (None, why the scene does not say which).
 
-    An object belongs to its parent when that is an armature, which every mesh and empty
-    the import and the panel buttons make is, and a mesh with no such parent to its first
-    Armature modifier's object, so File > Export works with any of them selected. Anything
-    else gives None. The panels resolve it the same way, through the same function.
+    The active object, or the one owning it. An object belongs to its parent when that is an
+    armature, which every mesh and empty the import and the panel buttons make is, and a mesh
+    with no such parent to its first Armature modifier's object, so File > Export works with
+    any of them selected. Deleting an object leaves none active: then the armature the
+    selected objects belong to, or with none selected the only one of the view layer. The
+    panels resolve an object the same way, through the same function.
     """
-    return blender_panel.owning_armature(context.active_object)
+    active = context.active_object
+    if active is not None:
+        arm = blender_panel.owning_armature(active)
+        return (arm, "") if arm is not None else (
+            None, "The active object %r belongs to no armature. Click the armature to export, "
+                  "or a mesh of it" % active.name)
+    arms = []
+    for obj in getattr(context, "selected_objects", None) or ():
+        arm = blender_panel.owning_armature(obj)
+        if arm is not None and arm not in arms:
+            arms.append(arm)
+    if not arms:
+        layer = getattr(context, "view_layer", None)
+        arms = [o for o in layer.objects if o.type == "ARMATURE"] if layer is not None else []
+    if len(arms) == 1:
+        return arms[0], ""
+    if not arms:
+        return None, "The scene has no armature to export"
+    return None, ("No object is active, and there are several armatures (%s). Click the one to "
+                  "export" % ", ".join(sorted(o.name for o in arms)[:4]))
+
+
+def _export_armature(context):
+    return _export_owner(context)[0]
 
 
 def _base_from(op, context):
@@ -1730,9 +1755,15 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         # its file off `vtmb_source`, so a mesh-only re-export of it opens too.
         obj = _export_armature(context)
         if obj is None or obj.type != "ARMATURE":
+            cls.poll_message_set(_export_owner(context)[1])
             return False
         ad = obj.animation_data
-        return (ad is not None and ad.action is not None) or bool(obj.get("vtmb_source"))
+        if (ad is not None and ad.action is not None) or obj.get("vtmb_source"):
+            return True
+        cls.poll_message_set("%r was not imported from a .mdl and has no action, so there is no "
+                             "file to take the rest of the model from. Export it with VTMB Model, "
+                             "no donor" % obj.name)
+        return False
 
     def invoke(self, context, event):
         # A scripted run leaves `source` set, and operator properties persist, so without
@@ -3596,7 +3627,13 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         # Not the donor operator's four conditions: those want an assigned action, and
         # allsequences.mdl ships 59 bones with no animations and no sequences.
         obj = _export_armature(context)
-        return obj is not None and obj.type == "ARMATURE" and bool(obj.data.bones)
+        if obj is None or obj.type != "ARMATURE":
+            cls.poll_message_set(_export_owner(context)[1])
+            return False
+        if not obj.data.bones:
+            cls.poll_message_set("The armature %r has no bones" % obj.name)
+            return False
+        return True
 
     def invoke(self, context, event):
         obj = _export_armature(context)
