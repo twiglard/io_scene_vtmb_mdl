@@ -2257,9 +2257,18 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         foreign = r.get("vtx_foreign")
         if foreign and foreign[0] == "animations_only":
             self.report({"WARNING"}, "Only the bones and animations were exported: %s is "
-                                     "another model's and was copied as it is, so the game "
+                                     "another model's and was not rewritten, so the game "
                                      "draws no geometry for this model"
                         % ", ".join(name for name, _got, _want in foreign[1]))
+        alone = r.get("vtx_left_alone")
+        if alone:
+            self.report({"WARNING"}, "%s%s. %s neither rewritten nor copied. Put this model's "
+                                     "own beside the exported .mdl"
+                        % ("Only the bones and animations were exported: "
+                           if r["only_animations"] and not foreign else "",
+                           ". ".join(why for _name, why in alone),
+                           "%s was" % alone[0][0] if len(alone) == 1 else
+                           "%s were" % " and ".join(name for name, _why in alone)))
         if mesh["missing"] and mesh["fields"]:
             self.report({"WARNING"}, "%d model%s of %s had no mesh in the scene and kept "
                                      "the file's own: %s"
@@ -2500,13 +2509,12 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         vtx = r.get("vtx")
         for x in ([vtx] if vtx is not None else []) + list(r.get("vtx_more") or ()):
             if x.get("replaced"):
-                _was, ck = x["replaced"]
+                _was, why = x["replaced"]
                 self.report({"WARNING"}, "%s written from %s in place of the one beside "
-                                         "the source, whose checksum %s was another model's"
+                                         "the source, %s"
                             % (os.path.basename(x["path"]),
-                               "the scene's meshes" if r.get("vtx_foreign")
-                               else "the .dx80.vtx's triangles",
-                               blender_export.checksum_text(ck)))
+                               "the scene's meshes" if r.get("vtx_from_scene")
+                               else "the .dx80.vtx's triangles", why))
         if vtx is not None:
             self.report({"INFO"}, "%s rewritten, %d bytes over %d strip groups"
                         % (os.path.basename(vtx["path"]), vtx["bytes"], vtx["groups"]))

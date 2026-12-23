@@ -124,6 +124,9 @@ _hulls_left_out = set()
 # The same for the hulls it writes as further pieces of a prop's one solid, which an export in
 # place stamps `vtmb_phy_piece`.
 _hull_pieces = set()
+# Flavours of the source's `.vtx` files that `vtx_faults` names and the running export neither
+# writes, copies nor changes.
+_vtx_left_alone = set()
 # Pointers of the objects the user picked, for the running export, to write a model that
 # several objects claim. The other claimants are left out.
 picked_model_objects = set()
@@ -3119,13 +3122,16 @@ def _donor_faces(source, m, meshes=None):
 
     Empty where no .vtx sits beside the source, which leaves the caller comparing what it
     compared before rather than rebuilding every model on a missing file, and where the one
-    there is another model's, whose triangles the import did not read either.
+    there is another model's or has a `vtx_write.vtx_fault`, whose triangles the import did not
+    read either.
 
     `meshes`, if given, is filled with {(bodypart, model): {triangle: {file mesh index}}},
     which is what says a face has moved to another material slot.
     """
     path = donor_vtx(source)
     if not source or not os.path.exists(path):
+        return {}
+    if vtxw_mod.vtx_fault(m, source, path, path):
         return {}
     reader = vtx_mod.Vtx(path)
     if reader.checksum & 0xffffffff != _header_u32(source, 8):
@@ -9425,10 +9431,12 @@ def donor_vtx(source, flavour="dx80"):
 
 
 def flexed_cloth_vertices(d, dest, data):
-    """`build_mod.flexed_cloth_vertices` off the .vtx of `dest`, whose .mdl is `data`."""
+    """`build_mod.flexed_cloth_vertices` off the .vtx of `dest`, whose .mdl is `data`. Empty
+    where that .vtx is not one of this .mdl."""
     path = vtx_path(dest)
     if (not os.path.exists(path)
-            or not any(mr.extra.get("cloth") for bp in d.bodyparts for mr in bp.kids)):
+            or not any(mr.extra.get("cloth") for bp in d.bodyparts for mr in bp.kids)
+            or vtxw_mod.vtx_fault(mdl_mod.Mdl("<written>", data=data), dest, path, path)):
         return []
     reader = vtx_mod.Vtx(path)
     if reader.checksum & 0xffffffff != struct.unpack_from("<I", data, 8)[0]:
@@ -9482,6 +9490,22 @@ def mismatched_vtx_files(source):
             got = _header_u32(p, 0x10)
             if got != want:
                 out.append((flavour, p, got, want))
+    return out
+
+
+def vtx_faults(m, source, mismatched):
+    """{flavour: `vtx_write.vtx_fault`} of the .vtx files of `source`, whose .mdl is `m`,
+    that cannot belong to it, outside the rows of `mismatched`. Beside `VTX_FLAVOURS`, which
+    the game opens, a `.dx90.vtx` or `.sw.vtx` next to the source counts."""
+    named = {row[0] for row in mismatched}
+    out = {}
+    for flavour in (*VTX_FLAVOURS, "dx90", "sw"):
+        path = donor_vtx(source, flavour)
+        if flavour not in named and os.path.exists(path):
+            why = vtxw_mod.vtx_fault(m, os.path.basename(source),
+                                     os.path.basename(vtx_path(source, flavour)), path)
+            if why:
+                out[flavour] = why
     return out
 
 
@@ -9558,6 +9582,38 @@ REMAKE_DX7_CHOICE = ("remake", "Remake the .dx7_2bone.vtx (recommended)",
 KEEP_DX7_CHOICE = ("keep", "Keep it as it is",
                    "Under -dxlevel 70 the game draws no geometry for this model")
 NO_VTX_CHOICE = ("keep", "Export without a .vtx", "The game draws no geometry for this model")
+
+
+def ask_about_vtx_faults(m, source, faults, missing):
+    """The answer for a `.dx80.vtx` in `faults`, `vtx_faults`' result: "rewrite" or
+    "animations_only". Else that for a `.dx7_2bone.vtx` in it, "remake" or "keep", and "keep"
+    for the flavours the game never opens. None with no fault."""
+    if not faults:
+        return None
+    text = ". ".join(faults.values()) + ". Nothing was written. "
+    keep = "It is neither rewritten nor copied to another folder"
+    if "dx80" in faults:
+        return ask(
+            "vtx_not_of_this_mdl", None,
+            text + "Put back the .vtx that goes with this .mdl, or the .mdl that goes with this "
+            ".vtx, and import the model again",
+            ([("rewrite", REWRITE_VTX_CHOICE[1],
+               REWRITE_VTX_CHOICE[2] + ". Only for a scene whose faces look right: one "
+               "imported from these two files by an earlier version of the addon has wrong ones")]
+             if meshed_models(m, source) else [])
+            + [("animations_only", "Export the animations only",
+                "Only the armature's bones and the animations are written, and that .vtx is not "
+                "copied. The model is complete once its own .vtx is put beside the .mdl")])
+    if "dx7_2bone" in faults:
+        return ask(
+            "dx7_vtx_not_of_this_mdl", None,
+            text + "The game opens the .dx7_2bone.vtx only under -dxlevel 70",
+            ([] if missing else [REMAKE_DX7_CHOICE])
+            + [("keep", KEEP_DX7_CHOICE[1],
+                keep + ", and under -dxlevel 70 the game takes this model's triangles from it")])
+    return ask("unused_vtx_not_of_this_mdl", None,
+               text + "The game opens neither a .dx90.vtx nor a .sw.vtx",
+               [("keep", KEEP_DX7_CHOICE[1], keep)])
 
 
 def scratch_vtx(dest, data, revised, flavours, drop, replaced):
@@ -9651,6 +9707,8 @@ def cut_vtx_lods(source, dest, written=(), carry=True):
     """
     out = []
     for flavour in VTX_FLAVOURS:
+        if flavour in _vtx_left_alone:
+            continue
         src_p, dst_p = donor_vtx(source, flavour), vtx_path(dest, flavour)
         at = dst_p if flavour in written else src_p if carry else dst_p
         found = at == src_p and os.path.normcase(os.path.abspath(
@@ -9688,7 +9746,7 @@ def vtx_eye_flags(d, dest):
     out = []
     for flavour in VTX_FLAVOURS:
         p = vtx_path(dest, flavour)
-        if not os.path.exists(p):
+        if flavour in _vtx_left_alone or not os.path.exists(p):
             continue
         with open(p, "rb") as f:
             data = f.read()
@@ -11181,25 +11239,6 @@ def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, con
                  "geometry": geometry_moved}, **extra)
 
 
-def _check_vtx_mesh_counts(written, source, paths, drop):
-    """Raises for a .vtx with a mesh the .mdl has not got. Every export keeps the checksum,
-    so it does not tell a .vtx from before a mesh was left out of the file."""
-    for path in paths:
-        for i, bp in enumerate(vtxw_mod.VtxFile(path).bodyparts):
-            for j, model in enumerate(bp.models):
-                have = max((len(lod.meshes) for lod in model.lods), default=0)
-                models = written.bodyparts[i].models if i < len(written.bodyparts) else ()
-                want = (len(models[j].meshes) + len(drop.get((i, j)) or ())
-                        if j < len(models) else 0)
-                if have > want:
-                    raise build_mod.Refused(
-                        "%s has %d meshes for model %d of bodypart %d and %s has %d, so the two "
-                        "were not written together. Nothing was written. Put back the .vtx that "
-                        "goes with this .mdl, or the .mdl that goes with this .vtx, and import "
-                        "the model again" % (os.path.basename(path), have, j, i,
-                                             os.path.basename(source), want))
-
-
 def revise_vtx(source, dest, data, revised, flavours=("dx80",), drop=None,
                meshes_to_redeal=None):
     """Rewrite the .vtx for a model whose geometry moved, whose flex records name a vertex
@@ -11219,9 +11258,10 @@ def revise_vtx(source, dest, data, revised, flavours=("dx80",), drop=None,
     """
     written = mdl_mod.Mdl("<written>", data=data)
     out = []
-    at = [(f, donor_vtx(source, f)) for f in flavours if os.path.exists(donor_vtx(source, f))]
-    _check_vtx_mesh_counts(written, source, [p for _f, p in at], drop or {})
-    for flavour, src in at:
+    for flavour in flavours:
+        src = donor_vtx(source, flavour)
+        if not os.path.exists(src):
+            continue
         blob, st = vtxr_mod.revise(written, src, revised, lod0_only=True, drop=drop,
                                    meshes_to_redeal=meshes_to_redeal)
         path = vtx_path(dest, flavour)
@@ -11314,6 +11354,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     `mismatched_dx7` does the same for a `.dx7_2bone.vtx` with another checksum beside a
     `.dx80.vtx` that is the model's own: "stop", asking under "mismatched_dx7", "remake" from
     the `.dx80.vtx` written, or "keep" it as it is.
+
+    A `.vtx` with the right checksum that still cannot belong to the .mdl (`vtx_faults`) has no
+    parameter: `ask_about_vtx_faults` asks, and with no answer nothing is written.
     """
     if mismatched_vtx not in ("stop", "rewrite", "animations_only"):
         raise ValueError("mismatched_vtx=%r" % (mismatched_vtx,))
@@ -11325,7 +11368,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     find_donor_vtx(source, content)
     mismatched = mismatched_vtx_files(source)
     foreign = mismatched if any(f == "dx80" for f, *_r in mismatched) else []
-    dx7 = [] if foreign else [r for r in mismatched if r[0] == "dx7_2bone"]
+    faults = vtx_faults(m, source, mismatched)
+    dx7 = ([] if foreign or "dx80" in faults
+           else [r for r in mismatched if r[0] == "dx7_2bone"])
     missing = not os.path.exists(donor_vtx(source))
     if foreign and mismatched_vtx == "stop":
         mismatched_vtx = ask(
@@ -11348,7 +11393,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mismatched_vtx = ask("new_vtx_without_scene_mesh", None, unmeshed_text(source),
                                  [ANIMATIONS_ONLY_CHOICE])
         rewrite = False
-    anim_only = bool(foreign) and mismatched_vtx == "animations_only"
+    fault_answer = None if foreign or rewrite else ask_about_vtx_faults(
+        m, source, faults, missing)
+    rewrite = rewrite or fault_answer == "rewrite"
+    anim_only = (bool(foreign) and mismatched_vtx == "animations_only"
+                 or fault_answer == "animations_only")
     if anim_only:
         mesh_fields, write_flexes, write_cloth = (), False, False
         model_name, hull, cdtexture = "", None, None
@@ -12131,13 +12180,16 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # to the .mdl's numbering, and a group without flag 0x02 carries the bone id per vertex.
     # `vtx_rebuild.revise` rebinds all of them off the model as written whether or not a cell
     # was named, so an empty face map is the whole of what either needs.
-    replaced = {f: (os.path.basename(p), got) for f, p, got, _w in mismatched}
+    replaced = {f: (os.path.basename(p), "whose checksum %s was another model's"
+                    % checksum_text(got)) for f, p, got, _w in mismatched}
+    replaced.update((f, (os.path.basename(vtx_path(source, f)),
+                         "which did not go with this .mdl")) for f in faults)
     own = [f for f in vtx_flavours if f not in replaced]
     if rewrite:
         flavours = [f for f in VTX_FLAVOURS
                     if f == "dx80" or f in vtx_flavours or os.path.exists(donor_vtx(source, f))]
         touched = scratch_vtx(dest, data, revised, flavours, drops, replaced)
-    elif foreign:
+    elif foreign or "dx80" in faults:
         touched = []
     else:
         touched = (revise_vtx(source, dest, data, revised, own, drops, meshes_to_redeal)
@@ -12145,9 +12197,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                        or meshes_to_redeal or unflexed_records(source, data, own, drops))
                    else [])
     remade = []
-    if dx7 and mismatched_dx7 == "remake":
+    if (dx7 and mismatched_dx7 == "remake") or fault_answer == "remake":
         at = next((x["path"] for x in touched if x["flavour"] == "dx80"), donor_vtx(source))
         remade = remake_vtx(dest, data, at, ["dx7_2bone"], replaced)
+    _vtx_left_alone.update(set(faults) - {x["flavour"] for x in touched + remade})
     vtx = next((x for x in touched if x["flavour"] == "dx80"), None)
     # After the geometry pass, which writes whole .vtx files: the cut re-lays what that pass
     # wrote.
@@ -12218,6 +12271,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "vtx_foreign": (mismatched_vtx, [(os.path.basename(p), got, want)
                                              for _f, p, got, want in foreign])
             if foreign else None,
+            "vtx_from_scene": rewrite, "only_animations": anim_only,
+            "vtx_left_alone": [(os.path.basename(vtx_path(source, f)), why)
+                               for f, why in faults.items() if f in _vtx_left_alone],
             "renamed": renamed, "deleted_names": getattr(m, "deleted_names", {}),
             "deleted_groups": deleted_groups,
             "model_name": model_name, "hull": hull, "cdtexture": cdtex,
@@ -12255,6 +12311,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 def export_actions(*args, **kwargs):
     _hulls_left_out.clear()
     _hull_pieces.clear()
+    _vtx_left_alone.clear()
     try:
         return _export_actions(*args, **kwargs)
     finally:
