@@ -10143,17 +10143,22 @@ def remake_vtx(dest, data, at, flavours, replaced):
         out.append(st)
     return out
 
-def stale_flavours(dest, written=("dx80",)):
-    """Other .vtx flavours beside the file just written, which now disagree with it.
+def stale_flavours(dest, data, written=("dx80",)):
+    """Each .vtx flavour not in `written` beside the .mdl at `dest`, which holds `data`, that
+    draws other triangles than its .dx80.vtx or binds them to other bones.
 
-    A flavour nobody rewrote still describes the old geometry. The engine opens one flavour,
-    by dx level: `.dx80.vtx` at the default, `.dx7_2bone.vtx` alone under `-dxlevel 70`, and
-    never `.dx90` or `.sw`. So this is a warning, which matters only under `-dxlevel 70`.
+    The engine opens one flavour, by dx level: `.dx80.vtx` at the default, `.dx7_2bone.vtx`
+    alone under `-dxlevel 70`, and never `.dx90` or `.sw`. So this is a warning, which matters
+    only under `-dxlevel 70`.
     """
-    return [os.path.basename(p) for p in
-            (vtx_path(dest, f)
-             for f in ("dx7_2bone", "dx90", "sw") if f not in written)
+    left = [p for p in (vtx_path(dest, f) for f in ("dx7_2bone", "dx90", "sw") if f not in written)
             if os.path.exists(p)]
+    if left and os.path.exists(vtx_path(dest)):
+        now = mdl_mod.Mdl("<written>", data=data)
+        faces = {(i, j, k): tris for i, bp in enumerate(vtx_faces(now, vtx_path(dest)))
+                 for j, model in enumerate(bp) for k, tris in enumerate(model)}
+        left = [p for p in left if not vtxr_mod.is_current(now, p, faces)]
+    return [os.path.basename(p) for p in left]
 
 
 def cut_vtx_lods(source, dest, written=(), carry=True):
@@ -12782,7 +12787,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "includes": [r.name for r in d.includes],
             # `drops` with the rest: a model or eye mesh written with no mesh moves every
             # flavour's tree, so a .vtx this pass did not rewrite no longer matches.
-            "stale": (stale_flavours(dest, [x["flavour"] for x in touched + remade])
+            "stale": (stale_flavours(dest, data, [x["flavour"] for x in touched + remade])
                       if (revised or removed or added_bones or cloth_removed or drops
                           or meshes_to_redeal) else []),
             "cloth": cloth, "cloth_edits": cloth_was, "cloth_removed": cloth_removed,

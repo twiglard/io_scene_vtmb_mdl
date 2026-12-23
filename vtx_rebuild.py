@@ -581,6 +581,24 @@ def scratch(mdl, faces, checksum=None, flavour="dx80"):
     return v.to_bytes(), st
 
 
+def is_current(mdl, vtx_path, faces):
+    """Whether the `.vtx` at `vtx_path`, of one LOD, draws `faces`, `revise`'s, in strip groups
+    and over bones that `revise` would leave as they are for `mdl`."""
+    if W.vtx_fault(mdl, mdl.path, vtx_path) is not None:
+        return False
+    try:
+        data, st = revise(mdl, vtx_path, faces)
+    except ValueError:  # a limit of the format that only the new strips pass
+        return False
+
+    def bones(vtxfile):
+        """`resolved_skin` without the order of a record's bones, which differs in 1 shipped
+        .dx7_2bone.vtx of 8 from the one `revise` writes."""
+        return {k: {frozenset(ids) for ids in v} for k, v in resolved_skin(vtxfile).items()}
+    return not (st["revised"] or st["boned"]) and (
+        bones(W.VtxFile(vtx_path)) == bones(W.VtxFile(data=data)))
+
+
 def resolved_skin(vtxfile):
     """origMeshVertID -> the set of real bone tuples its records resolve to.
 
