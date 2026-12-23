@@ -1586,7 +1586,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     "leaving it alone leaves it describing the old geometry, which is "
                     "what the report warns about. It caps bones at two per triangle "
                     "where the .dx80.vtx allows nine, so it is revised from its own copy "
-                    "and not derived from the other one. Nothing happens when no "
+                    "and not derived from the other one. An export over the source that "
+                    "changes how many meshes a model has writes it anew from the "
+                    ".dx80.vtx with this off too. Nothing happens when no "
                     ".dx7_2bone.vtx sits beside the source")
     write_cloth: bpy.props.BoolProperty(
         name="Cloth from the scene", default=True,

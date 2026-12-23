@@ -12220,6 +12220,18 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if (dx7 and mismatched_dx7 == "remake") or fault_answer == "remake":
         at = next((x["path"] for x in touched if x["flavour"] == "dx80"), donor_vtx(source))
         remade = remake_vtx(dest, data, at, ["dx7_2bone"], replaced)
+    elif (same_file(source, dest) and [x["flavour"] for x in touched] == ["dx80"]
+          and "dx7_2bone" not in replaced and os.path.exists(donor_vtx(source, "dx7_2bone"))
+          and [[len(mr.kids) for mr in bp.kids] for bp in d.bodyparts]
+          != [[len(mo.meshes) for mo in bp.models] for bp in m.bodyparts]):
+        # Left as it is, it would be another model's to the next import and export.
+        replaced["dx7_2bone"] = (
+            os.path.basename(vtx_path(source, "dx7_2bone")),
+            "since a model now has another number of meshes and the old file no longer goes "
+            "with this .mdl")
+        # Its two-bone strips can pass a limit the .dx80.vtx keeps; `stale` then names it.
+        with contextlib.suppress(ValueError):
+            remade = remake_vtx(dest, data, touched[0]["path"], ["dx7_2bone"], replaced)
     _vtx_left_alone.update(set(faults) - {x["flavour"] for x in touched + remade})
     vtx = next((x for x in touched if x["flavour"] == "dx80"), None)
     # After the geometry pass, which writes whole .vtx files: the cut re-lays what that pass
