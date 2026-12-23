@@ -677,10 +677,11 @@ class Cloth:
     pinned exactly when `p < numfixed` (todo-vtmb-cloth-solver.md section 1.1).
 
     A spring is `(a, b, w0, w1, rest2)`. `sigma` is `(w0 - w1) / 2` and the group-1 slack is
-    `rest2` over the squared rest separation -- `cloth.recover` does both.
+    `rest2` over the squared rest separation -- `cloth.recover` does both. A face is its
+    three particles.
     """
     __slots__ = ("slot", "row", "col", "scale", "numparticles", "numfixed", "numfree",
-                 "numsprings", "ns0", "ns1", "pv", "springs")
+                 "numsprings", "ns0", "ns1", "pv", "springs", "faces")
 
 
 class BodyPart:
@@ -1136,6 +1137,9 @@ class Mdl:
                     if pvoff else [])
             c.springs = [struct.unpack_from("<2H3f", d, at + spoff + q * 16)
                          for q in range(c.ns0 + c.ns1)] if spoff else []
+            nface, faceoff = struct.unpack_from("<2i", d, at + 0x44)
+            c.faces = [struct.unpack_from("<3H", d, at + faceoff + q * 10 + 4)
+                       for q in range(nface)] if faceoff else []
             m.cloths.append(c)
         for k, e in enumerate(m.meshes):
             eo = off + meshindex + k * MESH_STRIDE

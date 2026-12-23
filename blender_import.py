@@ -22,6 +22,7 @@ from . import phy as phy_mod
 from . import tth as tth_mod
 from . import vpk as vpk_mod
 from . import vtx as vtx_mod
+from . import vtx_rebuild as vtxr_mod
 from . import vtx_write as vtxw_mod
 
 # On an armature and on each action imported with it, the same id, which tells the actions of
@@ -1342,6 +1343,21 @@ def cloth_particle_stamps(model, nvert, nth=0):
     return out
 
 
+def cloth_side_stamps(me, particles, faces):
+    """Per vertex of the mesh `me`, 0 where `particles` has None for it, else 1 where a triangle
+    drawing it is wound as one of the cloth's `faces` and -1 where it is on the back of a
+    two-sided sheet, whose file lists the faces of one side."""
+    me.calc_loop_triangles()
+    listed = {vtxr_mod._canon(f) for f in faces}
+    out = [0 if p is None else -1 for p in particles]
+    for t in me.loop_triangles:
+        if (all(particles[v] is not None for v in t.vertices)
+                and vtxr_mod._canon(particles[v] for v in reversed(t.vertices)) in listed):
+            for v in t.vertices:
+                out[v] = 1
+    return out
+
+
 def _stamp_cloth(obj, model, verts, nth=0):
     """The model's row-0 cloth objects from the `nth` on put on the mesh object, each under
     `cloth.nth_cloth_name`'s names, and what would not fit.
@@ -1393,15 +1409,16 @@ def _stamp_cloth(obj, model, verts, nth=0):
                        % (obj.name, miss, c.ns0))
     # The mesh binding is what says which vertices are particles at all; c.pv is the
     # inverse and names one vertex per particle where a seam has several.
-    flips, flipped = set(), {}
+    flips, flipped, bound = set(), {}, {}
     for e in model.meshes:
         if not e.clothbind:
             continue
-        for v, (col, _part, flip) in e.clothbind[0].items():
+        for v, (col, part, flip) in e.clothbind[0].items():
             if col != c.col:
                 continue
             flips.add(flip)
             flipped[e.vertexoffset + v] = flip
+            bound[e.vertexoffset + v] = part
     # The pin set is c.pv[0:numfixed] and not the binding's own pinned entries. A pinned
     # particle anchors on a model vertex the cloth need not bind: 1496 of the corpus's 2892
     # row-0 pinned particles name a vertex this object draws rigidly or a sibling mesh
@@ -1431,6 +1448,9 @@ def _stamp_cloth(obj, model, verts, nth=0):
                                        for i in range(len(obj.data.vertices))])
         att = obj.data.attributes.new(named("vtmb_cloth_particle"), "INT", "POINT")
         att.data.foreach_set("value", cloth_particle_stamps(model, nvert, nth))
+        att = obj.data.attributes.new(named("vtmb_cloth_side"), "INT", "POINT")
+        att.data.foreach_set("value", cloth_side_stamps(
+            obj.data, [bound.get(i) for i in range(nvert)], c.faces))
     return out + _stamp_cloth(obj, model, verts, nth + 1)
 
 

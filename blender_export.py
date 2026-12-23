@@ -2613,14 +2613,23 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
 
 
 def _restamp_cloth(me, mo, nvert, nth, copies):
-    """The particle of the model's `nth` cloth on each vertex of `me`. `copies` lists the file
-    vertices written from it, and any one of them can be the anchor of a pin that moves
-    nothing, while the others have no particle."""
+    """The stamps of the model's `nth` cloth on each vertex of `me`: its particle and its side.
+    `copies` lists the file vertices written from it, and any one of them can be the anchor of a
+    pin that moves nothing, while the others have no particle."""
     from . import blender_import
     stamps = blender_import.cloth_particle_stamps(mo, nvert, nth)
     own = {b: max(js, key=lambda j: stamps[j] > 0) for b, js in copies.items()}
     _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "value", 1, own,
                 [[x] for x in stamps])
+    c = [c for c in mo.cloths if c.row == 0][nth]
+    bound = {e.vertexoffset + v: p for e in mo.meshes if e.clothbind
+             for v, (col, p, _flip) in e.clothbind[0].items() if col == c.col}
+    particles = [None] * len(me.vertices)
+    for b, js in copies.items():
+        particles[b] = next((bound[j] for j in js if j in bound), None)
+    _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_side", nth), "value", 1,
+                {b: b for b in copies},
+                [[x] for x in blender_import.cloth_side_stamps(me, particles, c.faces)])
 
 
 def _stamp_added_slots(obj, added):
@@ -7197,18 +7206,21 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     corners = _sides_split_alike(obj.data, corners, vertex, of)
     flips = scratch_mod.flip_flags(obj, vertex, nth)
     whole = isinstance(flips, bool)
-    windings, turned = {}, {}
+    side = scratch_mod.cloth_sides(obj, nth)
+    front = [side[vi] > 0 for vi in vertex] if side else None if whole else flips
+    windings, num_front = {}, {}
     for t in corners:
         f = vtxr_mod._canon(of[j] for j in t)
         if len(set(f)) == 3:
-            turned[f] = max(turned.get(f, 0), 0 if whole else sum(flips[j] for j in t))
+            num_front[f] = max(num_front.get(f, 0), sum(front[j] for j in t) if front else 0)
             seen = windings.setdefault(frozenset(f), [])
             if f not in seen:
                 seen.append(f)
-    # The shipped face list holds the copy of a two-sided face whose corners are flipped.
+    # The shipped face list holds the copy of a two-sided face whose corners had the flip bit
+    # at import. An edit of the bits turns the normals and must leave the faces alone.
     for seen in windings.values():
-        seen.sort(key=turned.get, reverse=True)
-        if turned[seen[0]] > turned[seen[-1]]:
+        seen.sort(key=num_front.get, reverse=True)
+        if num_front[seen[0]] > num_front[seen[-1]]:
             del seen[1:]
     kept = _faces_wound_alike(windings)
     listed, sides = set(kept.values()), {True: set(), False: set()}
@@ -7422,7 +7434,7 @@ def drop_generated_cloth(d, m, source, cloth_was, written):
 
 def stamp_added_cloth(added):
     """What an import stamps beside a cloth object: the addon version, which says how to read
-    the pin group, and `vtmb_cloth_flip` per vertex on a two-sided sheet. With them
+    the pin group, and per vertex of a two-sided sheet the flip bit and the side. With them
     `vtmb_cloth_generated`, for `rebuild_cell`."""
     from . import blender_import
     for x in added:
@@ -7432,8 +7444,10 @@ def stamp_added_cloth(added):
             continue
         me = _scene_mesh(x["object"])
         att = me.attributes.new("vtmb_cloth_flip", "BOOLEAN", "POINT")
-        att.data.foreach_set("value", [x["flips"].get(vi, False)
-                                       for vi in range(len(me.vertices))])
+        flips = [x["flips"].get(vi, False) for vi in range(len(me.vertices))]
+        att.data.foreach_set("value", flips)
+        att = me.attributes.new("vtmb_cloth_side", "INT", "POINT")
+        att.data.foreach_set("value", [1 if x else -1 for x in flips])
 
 
 def cloth_pin_why(obj, cl, pinned, npart):

@@ -825,6 +825,11 @@ def stamped_particles(obj, nth=0):
             for v, o, s in zip(obj.data.vertices, tags, stamps)]
 
 
+def cloth_sides(obj, nth=0):
+    """What `blender_import.cloth_side_stamps` put on each vertex, or None on a mesh without it."""
+    return _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_side", nth))
+
+
 def sigma_edges(obj, origins, faces, nth=0):
     """{ascending output particle pair: the sigma its Blender edge holds}, or None.
 
