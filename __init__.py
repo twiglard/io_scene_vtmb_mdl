@@ -2380,10 +2380,17 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (mesh["rebuilt_uvs"],
                            "" if mesh["rebuilt_uvs"] == 1 else "s"))
         if mesh.get("rebuilt_added"):
-            self.report({"INFO"}, "a rebuild added %d %s, which is what the format costs "
-                                  "for a seam or a hard edge"
+            num_split = mesh["rebuilt_added"] - mesh["added_in_scene"]
+            if not mesh["added_in_scene"]:
+                why = ", which is what the format costs for a seam or a hard edge"
+            elif num_split:
+                why = (": %d added in the scene, and %d that the format costs for a seam or a "
+                       "hard edge" % (mesh["added_in_scene"], num_split))
+            else:
+                why = ", added in the scene"
+            self.report({"INFO"}, "a rebuild added %d %s%s"
                         % (mesh["rebuilt_added"],
-                           "vertex" if mesh["rebuilt_added"] == 1 else "vertices"))
+                           "vertex" if mesh["rebuilt_added"] == 1 else "vertices", why))
         if mesh.get("tangents"):
             self.report({"INFO"}, "%d tangent%s recomputed, on the vertices that moved "
                                   "and their triangle neighbours. Everything else keeps "

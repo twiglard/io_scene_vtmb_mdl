@@ -48,7 +48,9 @@ UV_Q = 1e-6
 
 # `blind` is the normals that moved past the round trip's own error and not past
 # NORMAL_EPS: written from the file, so the edit is lost. Same band the in-place path reports.
-NO_EDITS = (("uvs", 0), ("normals", 0), ("blind", 0), ("added", 0), ("deleted", 0))
+# "added_in_scene" counts those of "added" that are vertices the file never had, each once.
+NO_EDITS = (("uvs", 0), ("normals", 0), ("blind", 0), ("added", 0), ("added_in_scene", 0),
+            ("deleted", 0))
 # An original that has not been moved sits exactly on its imported position -- float32 both
 # sides -- so this is slack, not licence to have moved.
 HOME_TOL = 1e-3
@@ -563,6 +565,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         for li in tri.loops:
             corners_of.setdefault(me.loops[li].vertex_index, []).append(li)
 
+    in_file = set(originals) or {vi for _slot, members in runs for vi in members}
     fresh = {}
     if place_by_slot:
         slots = [slot for slot, _members in runs]
@@ -700,6 +703,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
             why.append("a triangle spans two of the file's meshes")
             return None
         out[corners[0][0]][1].append(wound([c[1] for c in corners]))
+    edits["added_in_scene"] = len({vi for orig in origins for vi in orig} - in_file)
     return [(runs[ri][0], out[ri][0], out[ri][1])
             for ri in range(len(runs))], kept, edits, origins
 

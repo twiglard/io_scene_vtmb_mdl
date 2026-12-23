@@ -12169,7 +12169,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     mesh = {"fields": tuple(mesh_fields), "verts": 0, "models": 0,
             "missing": [], "unsupported": [], "normals": 0, "rebuilt": [], "in_place": [],
             "unskinned": 0, "renumbered": 0, "crowded": [], "blind_normals": 0,
-            "rebuilt_uvs": 0, "rebuilt_added": 0, "rebuilt_deleted": 0, "blanked": [],
+            "rebuilt_uvs": 0, "rebuilt_added": 0, "added_in_scene": 0, "rebuilt_deleted": 0,
+            "blanked": [],
             "flex_dropped": 0, "flex_emptied": 0, "uv_spare": [], "tangents": 0,
             "cloth_rebuilt": [], "cloth_renumbered": [], "cloth_carried": [],
             "cloth_promoted": [], "cloth_rigid": [], "left_out_on_rebuild": [],
@@ -12346,6 +12347,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["blind_normals"] += edits["blind"]
         mesh["rebuilt_uvs"] += edits["uvs"]
         mesh["rebuilt_added"] += edits["added"]
+        # `_carry_with_copies` can take one of these off "added" again.
+        mesh["added_in_scene"] += min(edits["added_in_scene"], edits["added"])
         mesh["rebuilt_deleted"] += edits["deleted"]
         mesh["flex_dropped"] += edits.get("flex_dropped", 0)
         mesh["flex_emptied"] += edits.get("flex_emptied", 0)
