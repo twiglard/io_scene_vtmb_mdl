@@ -1414,6 +1414,67 @@ def follow_written_file(d, arm_obj, scale):
     export_mod.restamp_bones(d, m, arm_obj, d.springs_written, False)
 
 
+def restamp_models_and_eyeballs(d, arm_obj, face):
+    """Each eyeball empty and `vtmb_eye_slots` entry given the index and the model name its
+    record has in the file written, and each renamed model its name now. An entry whose
+    eyeball is gone was answered to draw as an ordinary mesh, and goes. The meshes keep the
+    numbers of the file they were imported from, which the donor export asks about."""
+    eyes, extra = export_mod.eyeball_objects(arm_obj), {x[0] for x in face["eye_empties"]}
+    for bi, mi, obj in face["owners"]:
+        now = _model_name(d.bodyparts[bi].kids[mi])
+        was = face["old_model_names"].get((bi, mi), now)
+        at = dict(face["eye_at"].get((bi, mi), {}))
+        added = eyes.get("", []) if (bi, mi) == (0, 0) else []
+        for empty in eyes.get(was, []) + [o for o in added if o.name not in extra]:
+            i = int(empty["vtmb_eyeball"])
+            empty["vtmb_eyeball"] = at.setdefault(i, len(at))
+            empty["vtmb_eyeball_model"] = now
+        slots = [[int(s), at[int(i)]] for s, i in obj.get("vtmb_eye_slots") or ()
+                 if int(i) in at]
+        if slots:
+            obj["vtmb_eye_slots"] = slots
+        else:
+            obj.pop("vtmb_eye_slots", None)
+        if now == was:
+            continue
+        me = export_mod._scene_mesh(obj)
+        me["vtmb_model_name"], me["vtmb_model_label"] = now, me.name
+        if obj.get("vtmb_index") is not None and arm_obj.get("vtmb_bodyparts") is not None:
+            left, rows = int(obj["vtmb_index"]), []
+            for row in arm_obj["vtmb_bodyparts"]:
+                models = [str(n) for n in row["models"]]
+                if 0 <= left < len(models) and models[left] == obj.get("vtmb_model"):
+                    models[left] = now
+                left -= len(models)
+                rows.append({"name": row["name"], "models": models})
+            arm_obj["vtmb_bodyparts"] = rows
+        obj["vtmb_model"] = now
+
+
+def restamp_actions(d, arm_obj, path, data):
+    """Each action of the armature's own file given the index and the name its animation has
+    in `data`, the file written to `path`, one made in the scene included, and the sequence
+    stash set to its sequences. One the file has not got, left out with an action it cites,
+    stays in the stash."""
+    from . import blender_import
+    for act, a in d.actions_written:
+        if not act.get("vtmb_source"):
+            act["vtmb_source"] = path
+            if arm_obj.get(blender_import.IMPORT):
+                act[blender_import.IMPORT] = arm_obj[blender_import.IMPORT]
+            # Its movement blocks were fitted from its keys, and are again at the next export.
+            if (d.anims[a].extra["movements"]
+                    and act.get(export_mod.MODE_ATTR, "keep") == "keep"):
+                act[export_mod.MODE_ATTR] = "extract"
+        if export_mod.same_file(act.get("vtmb_source"), path):
+            act["vtmb_anim_index"], act["vtmb_anim_name"] = a, d.anims[a].name
+    m = mdl_mod.Mdl(path, data)
+    labels = {s.label for s in m.seqs}
+    arm_obj["vtmb_sequences"] = blender_import.sequence_stash(m) + [
+        s.to_dict() for s in arm_obj.get("vtmb_sequences") or () if s.get("label") not in labels]
+    arm_obj.pop("vtmb_seqs_removed", None)
+
+
 def _written_bone(d, bone_index, name):
     """The written index of the bone a record on `name` goes to: its own, or the one a
     deleted bone's records pass to. None where there is neither."""
@@ -1478,9 +1539,10 @@ def scene_hitboxes(d, arm_obj, bone_index, scale=1.0):
     file_bones = getattr(d, "file_bones", None)
     d.boxes_grown = []
     ords = sorted(set(boxes) | set(names))
-    nbox = 0
+    nbox, written = 0, []
     for k in ords:
         recs = []
+        written.append((k, []))
         for obj in boxes.get(k, ()):
             want = obj.parent_bone if obj.parent_type == "BONE" else ""
             bone = _written_bone(d, bone_index, want)
@@ -1501,8 +1563,10 @@ def scene_hitboxes(d, arm_obj, bone_index, scale=1.0):
                 box = file_bones.settled(obj, tuple(lo) + tuple(hi), bone)
                 lo, hi = box[:3], box[3:]
             recs.append((bone, int(obj.get("vtmb_hitbox_group") or 0), lo, hi))
+            written[-1][1].append(obj)
         build_mod.add_hitbox(d, recs, names.get(k, "default"))
         nbox += len(recs)
+    d.hitboxsets_written = written
     return nbox, len(ords)
 
 
@@ -1559,6 +1623,7 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
 
     left = sum(k[0] not in at for k in list(caps) + list(sphs))
     blobs, n, two = {}, 0, []
+    ordinals = collections.defaultdict(list)
     for key in sorted(k for k in caps if k[0] in at):
         ends = caps[key]
         if set(ends) != {0, 1}:
@@ -1577,6 +1642,7 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
             two.append((key[0], key[1], ends[0].parent_bone, ends[1].parent_bone))
         rec = struct.pack("<2i7f", b0, b1, radius, *centre(ends[0], b0), *centre(ends[1], b1))
         blobs.setdefault((at[key[0]], "clothcollide"), []).append(rec)
+        ordinals[key[0], "vtmb_cloth_capsule"].append(key[1])
         n += 1
     for key in sorted(k for k in sphs if k[0] in at):
         obj = sphs[key]
@@ -1588,9 +1654,11 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
             continue
         rec = struct.pack("<if3f", b, radius, *centre(obj, b))
         blobs.setdefault((at[key[0]], "clothsphere"), []).append(rec)
+        ordinals[key[0], "vtmb_cloth_sphere"].append(key[1])
         n += 1
     for (gi, k), recs in blobs.items():
         models[gi].extra[k] = b"".join(recs)
+    d.volumes_written = [(*row, ks) for row, ks in ordinals.items()]
     return n, left, two
 
 
@@ -1601,7 +1669,7 @@ def add_attachments(d, arm_obj, bone_index, scale=1.0):
     whose bone the authored skeleton does not carry would lose a mount point the user placed,
     so any other unresolvable bone is asked about.
     """
-    n = 0
+    written = d.attachments_written = []
     for obj in export_mod.accessory_objects(arm_obj)[0]:
         want = obj.parent_bone if obj.parent_type == "BONE" else ""
         bone = _written_bone(d, bone_index, want)
@@ -1619,8 +1687,8 @@ def add_attachments(d, arm_obj, bone_index, scale=1.0):
         build_mod.add_attachment(d, str(obj.get("vtmb_attachment") or obj.name),
                                  bone, rows,
                                  int(obj.get("vtmb_attachment_type") or 0))
-        n += 1
-    return n
+        written.append(obj)
+    return len(written)
 
 
 def _model_name(mr):
@@ -1696,6 +1764,7 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=(),
             continue
         struct.pack_into("<2i", d.bodyparts[key[0]].kids[key[1]].kids[k].raw, 0x18, 1, j)
         eyed.add((key, j))
+    out["eye_at"] = at
     out["unmeshed"] = [(_model_name(d.bodyparts[bi].kids[mi]), j) for bi, mi in sorted(at)
                        for j in range(len(at[bi, mi])) if ((bi, mi), j) not in eyed]
     out["mouth"] = scene_mouth(d, arm_obj, bone_index)
@@ -1951,6 +2020,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     d.unkeyed_pose, d.moving_object = sampler.unkeyed_pose, sampler.moving_object
     d.scaling_object, d.unwritable = sampler.scaling_object, sampler.unwritable
     d.scaled_motion = sampler.scaled_motion
+    d.actions_written = written
     seqs = scene_sequences(d, arm_obj, written, bone_index or {}, spans, activity)
     cited = set()
     for rec in d.seqs:
@@ -2317,6 +2387,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     nfit = fit_hitboxes(d, mesh_objs, skin_index, arm_obj, scale) if (
         hitboxes and not nset) else 0
     add_attachments(d, arm_obj, bone_index, scale)
+    face["owners"] = owners
     build_mod.mark_bones_used(d)
     nvol, vleft, d.cloth_two_bone = add_cloth_volumes(d, arm_obj, owners, bone_index, scale)
     d.cloth_volumes = (nvol, vleft)
@@ -2446,10 +2517,11 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
         build_mod.set_physicsbones(d, phy["solids"])
     if before_write is not None:
         before_write(d, [r.name for r in d.textures])
-    data, vtx, st = write(d, faces, path, checksum, None if phy is None else
-                          phy_mod.phy_file(checksum, phy["surfaces"], phy["text"]))
+    phy_data = None if phy is None else phy_mod.phy_file(checksum, phy["surfaces"], phy["text"])
+    data, vtx, st = write(d, faces, path, checksum, phy_data)
     deleted_groups = export_mod.groups_of_deleted_bones(mesh_objs, d.file_bones, {
         name: d.bones[k].name for name, k in d.file_bones.survivors.items()})
+    hull_names = () if phy is None else phy["objects"]
     if phy is not None:
         phy = {k: phy[k] for k in ("solids", "joints", "totalmass", "parts", "breaks",
                                    "joined")}
@@ -2460,7 +2532,17 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
                "left_out": len(export_mod.hull_objects(arm_obj))}
     is_over_import = export_mod.same_file(arm_obj.get("vtmb_source"), path)
     if is_over_import:
+        if phy_data is not None:
+            export_mod.restamp_hulls(arm_obj, phy_data,
+                                     ({}, {name: k for k, name in enumerate(hull_names)}))
+            arm_obj["vtmb_phy_solids"] = 1
+            export_mod.stamp_answered_hulls(arm_obj)
         follow_written_file(d, arm_obj, kw.get("scale", 1.0))
+        export_mod.restamp_accessories(arm_obj, {
+            "attachments": d.attachments_written, "hitboxsets": d.hitboxsets_written},
+            d.volumes_written)
+        restamp_models_and_eyeballs(d, arm_obj, face)
+        restamp_actions(d, arm_obj, path, data)
         export_mod.adopt_objects(arm_obj)
         if mesh_objs:
             arm_obj[export_mod.WRITTEN_ANEW_KEY] = export_mod.mdl_digest(data)

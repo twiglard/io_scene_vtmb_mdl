@@ -5145,9 +5145,9 @@ WRITTEN_ANEW_KEY = "vtmb_written_without_donor"
 def _stale_stamps_text(stale, source, arm_obj):
     said = listed_by_reason(stale)
     if arm_obj.get(WRITTEN_ANEW_KEY):
-        return ("%s on disk was written by an export without a donor, which numbers the vertices, "
-                "animations and every other record anew, and this scene has the numbers of the "
-                "file before it: %s. Re-import the model, or go on exporting it without a donor"
+        return ("%s on disk was written by an export without a donor, which numbers the vertices "
+                "and models anew, and this scene has the numbers of the file before it: %s. "
+                "Re-import the model, or go on exporting it without a donor"
                 % (os.path.basename(source), said))
     return ("%s on disk is not the file this scene's vertex numbering was taken from: %s. "
             "Ctrl+Z after an export leaves the file written, and a .blend saved before an "
