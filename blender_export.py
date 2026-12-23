@@ -7240,6 +7240,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
                 else scratch_mod.sigma_edges(obj, vertex, corners, nth))
     c = cloth_mod.generate([co[vertex[j]] for j in pv], faces, npin, pv=pv, preset=preset,
                            sigma=sigma, slack=slack, scale=cscale,
+                           bend_sigma=obj.get(cloth_mod.nth_cloth_name(
+                               "vtmb_cloth_bend_sigma", nth)),
                            sigma0=per_edge and {
                                cloth_mod.pair(index[of[a]], index[of[b]]): s
                                for (a, b), s in per_edge.items()

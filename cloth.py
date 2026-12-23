@@ -312,7 +312,7 @@ def face_edges(f, seen=()):
 
 
 def generate(pos, faces, npin, pv=None, sigma=None, slack=None, scale=None, collide=None,
-             preset=None, sigma0=None):
+             preset=None, sigma0=None, bend_sigma=None):
     """`pos` is one rest position per particle, `faces` triangles over particle indices, and
     the first `npin` particles are the pinned ones -- the array is ordered pinned-first and
     nothing else marks a pin (section 1.1).
@@ -323,8 +323,9 @@ def generate(pos, faces, npin, pv=None, sigma=None, slack=None, scale=None, coll
     `sigma0` is one value per ascending particle pair and overrides `sigma` on group 0 alone,
     28 of the 59 shipped row-0 objects varying it spring by spring.  No edge
     addresses group 1, whose pairs are bend partners: it takes `sigma` where the caller gives
-    that, and else the 1.0 all 27 008 shipped group-1 springs have."""
-    bend_sigma = 1.0 if sigma0 and sigma is None else sigma
+    that, else `bend_sigma`, and else the 1.0 all 27 008 shipped group-1 springs have."""
+    if sigma is not None or bend_sigma is None:
+        bend_sigma = 1.0 if sigma0 and sigma is None else sigma
     sigma, slack, scale = resolve(preset, sigma, slack, scale)
     c = Cloth()
     c.scale, c.numfixed = scale, npin

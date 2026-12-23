@@ -1376,6 +1376,10 @@ def _stamp_cloth(obj, model, verts, nth=0):
         obj[named("vtmb_cloth_scale")] = c.scale
         if r.slack is not None:
             obj[named("vtmb_cloth_slack")] = r.slack
+    # No mesh edge carries a bend spring, and all 27 008 shipped ones have 1.0.
+    bend = max([(s[2] - s[3]) / 2.0 for s in c.springs[c.ns0:]] or [1.0])
+    if abs(bend - 1.0) > export_mod.CLOTH_TOL:
+        obj[named("vtmb_cloth_bend_sigma")] = bend
     if r.sigma is not None:
         # Every mesh edge gets a value, so the attribute alone describes the object and a
         # spring an edit adds has a number to take. The object key of the same name stays
