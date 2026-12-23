@@ -5656,11 +5656,13 @@ def new_materials(m, source, kept=()):
     set is one the scene added. Whether anything then references the record is a separate
     question and not one this has to answer: 648 shipped models carry an
     `mstudiotexture_t` no strip group reaches, so an unused record is legal.
+
+    An appended object's meshes are the slots a face is on, so it has none to add.
     """
     out, seen = [], set()
     for key, obj in sorted(mesh_objects(m, source).items()):
         stash = obj.get("vtmb_meshes")
-        if not stash or key in kept:
+        if not stash or key in kept or obj.get("vtmb_appended"):
             continue
         # Resolved the same way `read_materials` resolves it, or a reorder makes every
         # slot look like one the scene added and the export appends the whole set again.
@@ -12044,7 +12046,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["rebuilt"].append((obj.name, was, now))
         reskinned.add((bi, mi))
         mesh["unskinned"] += unskinned if skin_counted(mo) else 0
-        mesh["renumbered"] += 0 if kept else 1
+        # An appended model has the scene's numbering, so it loses only what a question names.
+        if not kept and ("left_out" in edits or not obj.get("vtmb_appended")):
+            mesh["renumbered"] += 1
         # Same meaning as the in-place path's, so they share the report line.
         mesh["normals"] += edits["normals"]
         mesh["blind_normals"] += edits["blind"]
