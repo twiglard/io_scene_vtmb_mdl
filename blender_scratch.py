@@ -281,13 +281,13 @@ def original_runs(obj, me, why=None, carry=None, empty=(), place_by_slot=True):
         why = []
     spec = obj.get("vtmb_meshes")
     if not spec:
-        why.append("the object carries no vtmb_meshes, so it came from no .mdl import"
-                   if spec is None else "the file's model has no mesh")
+        why.append("the object came from no .mdl import" if spec is None
+                   else "the file's model has no mesh")
         return None
     ident = identity_map(obj, me)
     if ident is None:
-        why.append("the object carries no vtmb_orig tags, so no vertex of the scene can "
-                   "be matched to one of the file's")
+        why.append("the mesh has lost the numbers the import stored on its vertices, so none "
+                   "can be matched to one of the file's")
         return None
     # The stamped slot resolved to where that material sits now, because the run is
     # matched against a polygon's live `material_index` below and Blender renumbers slots
@@ -453,10 +453,10 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
 
     why = []
     if stash is None:
-        why.append("nothing stashed the file's own normals on this mesh -- it was "
-                   "built by hand, or imported before every filetype carried one")
+        why.append("the mesh does not hold the file's own normals -- it was built by hand, "
+                   "or imported by an addon that did not keep them")
     elif uvs is None:
-        why.append("nothing stashed the file's own UVs on this mesh")
+        why.append("the mesh does not hold the file's own UVs")
     else:
         spans = []
         runs = original_runs(obj, me, why, spans, empty, place_by_slot)
@@ -718,9 +718,8 @@ def cloth_params(obj, nth=0):
                              % (obj.name, preset),
                              [_ordinary_mesh_choice(obj),
                               ("no_preset", "Write it as cloth with no preset",
-                               "%s is written as cloth with the parameters an empty "
-                               "vtmb_cloth_preset gives, and the rest as the scene has it"
-                               % obj.name)])
+                               "%s is written as cloth with the numbers that Preset set to "
+                               "None gives, and the rest as the scene has it" % obj.name)])
         if got == "ordinary":
             return None
         preset = None
@@ -1623,10 +1622,9 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=())
             continue
         if j is None:
             export_mod.ask("eye_material_without_eyeball", "%s/%s" % (name, mat),
-                           "%s: material %r is the eye of eyeball %d, and no eyeball empty "
-                           "on its model carries vtmb_eyeball %d. Restore the empty, or "
-                           "delete vtmb_eye_slots from the object's custom properties to "
-                           "write the mesh as an ordinary one" % (name, mat, param, param),
+                           "%s: material %r is drawn as eyeball %d, and no empty on its model "
+                           "is for that eyeball. Restore the empty to keep the eye"
+                           % (name, mat, param),
                            [("ordinary", "Write it as an ordinary mesh",
                              "%s's mesh of material %r is written as a mesh that is no eye, "
                              "and the rest as the scene has it" % (name, mat))])
@@ -1698,9 +1696,9 @@ def scene_mouth(d, arm_obj, bone_index):
 
 def _leaf_choice(name):
     return ("leaf", "Run the chain to the leaf",
-            "Chain %s is written with no end bone, as an empty vtmb_spring_end gives, so it "
-            "runs from its start bone's first child to the leaf, and the rest as the scene "
-            "has it" % name)
+            "Chain %s is written with no end bone, as with Ends at left empty, so it runs "
+            "from its start bone's first child to the leaf, and the rest as the scene has it"
+            % name)
 
 
 class _FileChain(dict):
@@ -1962,8 +1960,8 @@ class _Cells(object):
             hit = [x for x in got if hint is None or x[0] is None or int(x[0]) == int(hint)]
             if hit and hit[0][0] is not None and len({x[0] for x in hit}) == 1:
                 return export_mod.first_of_copies(hit, name, lambda x: x[1])[2], None
-            return None, ("animation %r, which the file carried %d times -- actions %s -- "
-                          "and the stash does not say which"
+            return None, ("animation %r, which the file holds %d times as actions %s, and the "
+                          "sequence does not say which"
                           % (name, len(got), ", ".join(sorted(n for _i, n, _a in got))))
         if name in self.by_name:
             return self.by_name[name], None
@@ -2095,8 +2093,9 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""
         tail = {key: s[key] for key in s.keys()}
         kbs = list(s.get("knockbacks") or ())
         if not all(kb.get("raw") for kb in kbs):
-            raise Refused("sequence %r of %s stashes knockbacks with no raw record, which "
-                          "an import before 2026-10-15 left. Re-import the model"
+            raise Refused("the knockbacks of sequence %r on %s came from an import by an addon "
+                          "older than 2026-10-15, which kept too little of them to write. "
+                          "Re-import the model"
                           % (rec.name, arm_obj.name))
         kbs = [_knockback_passed_on(d, kb) for kb in kbs]
         if kbs:
@@ -2155,7 +2154,7 @@ def _unwritable_knockback(kbs, seq, bones):
         size = len(bytes.fromhex(str(kb.get("raw"))))
         if size != mdl_mod.KNOCKBACK_STRIDE:
             return ("knockback_record_wrong_size",
-                    "knockback %d of sequence %r stashes %d bytes; the record is %d"
+                    "knockback %d of sequence %r holds %d bytes; the record is %d"
                     % (j, seq, size, mdl_mod.KNOCKBACK_STRIDE))
     return None
 

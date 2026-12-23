@@ -885,8 +885,8 @@ def from_bytes(b):
         if i(o + 0x38):
             # mstudioikrule_t has no measured stride, so the payload cannot be sized and
             # carried. No shipped file reaches this: all 4464 read ikruleindex 0.
-            raise Refused("%s: animdesc %d carries %d IK rules and mstudioikrule_t has no "
-                          "measured stride" % (d.name, k, i(o + 0x34)))
+            raise Refused("%s: animation %d has %d IK rules, which this addon cannot carry over"
+                          % (d.name, k, i(o + 0x34)))
         d.anims.append(r)
 
     for k in range(i(272)):
@@ -1122,9 +1122,8 @@ def emit(d, checksum=None, drop=False):
                       % ", ".join("%s x%d" % (k, v) for k, v in sorted(d.dropped.items())))
     _check_blocks(d)
     if len(d.bones) > MAXSTUDIOBONES:
-        raise Refused("armature carries %d bones against MAXSTUDIOBONES %d, so the game "
-                      "indexes its per-bone arrays past the end"
-                      % (len(d.bones), MAXSTUDIOBONES))
+        raise Refused("the model would have %d bones, and the game has room for %d "
+                      "(MAXSTUDIOBONES)" % (len(d.bones), MAXSTUDIOBONES))
     over_kb = [(k, r) for k, r in enumerate(d.seqs)
                if len(r.extra.get("knockbacks") or []) > MAXSTUDIOKNOCKBACKS]
     if over_kb:
@@ -2572,8 +2571,8 @@ def add_flex(d, bi, mi, k, name, records, target=None):
     mesh = mr.kids[k]
     numvertices = struct.unpack_from("<i", mesh.raw, 0x08)[0]
     if len(records) > MAXSTUDIOFLEXVERTS:
-        raise Refused("flex %r carries %d vertices; mstudioflex_t.numverts is read as a "
-                      "signed short, so %d is the ceiling"
+        raise Refused("flex %r moves %d vertices, and the game reads the count as a signed "
+                      "16-bit number, so %d is the most a flex can move"
                       % (name, len(records), MAXSTUDIOFLEXVERTS))
     for index, _delta, _ndelta in records:
         if not 0 <= index < numvertices:

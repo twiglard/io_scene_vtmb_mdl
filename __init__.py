@@ -3149,10 +3149,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             extra += ("; rewrote %d eyeball or mouth record%s"
                       % (scene["face"], "" if scene["face"] == 1 else "s"))
         for name, key, live in scene.get("eye_radius_keys") or ():
-            self.report({"WARNING"}, "%r carries vtmb_eyeball_radius %.4f, which is "
-                                     "neither the sphere's %.4f nor what the file holds. "
-                                     "The sphere is what was written and the key has been "
-                                     "corrected to it" % (name, key, live))
+            self.report({"WARNING"}, "the radius stored on eyeball %r, %.4f, is neither the "
+                                     "sphere's, %.4f, nor the file's. The sphere's was "
+                                     "written and is now the one stored" % (name, key, live))
         for name, model, i in scene.get("eye_empties") or ():
             self.report({"WARNING"}, "%r claims eyeball %d of model %r, which is no model "
                                      "of the donor's, or an empty sorting first by name "
@@ -3176,21 +3175,19 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            ", but %s, so the game draws no eye for it"
                            % scene["eyes_undrawn"][name]
                            if scene["eyes_undrawn"].get(name) else
-                           ", and no mesh's vtmb_eye_slots names eyeball %d, so the game "
-                           "draws no eye for it. Add Eyeball stamps the mesh it was "
-                           "given" % i))
+                           ", and no mesh is drawn as eyeball %d, so the game draws no eye "
+                           "for it. Add Eyeball sets the mesh that is" % i))
         if scene.get("mouth_added"):
             self.report({"INFO"}, "a mouth record appended, the donor having none")
         if scene.get("mouth_removed"):
             self.report({"INFO"}, "the donor's mouth record removed, the armature carrying "
                                   "none; Add mouth puts one back")
         for model, i in scene.get("eye_records") or ():
-            self.report({"WARNING"}, "eyeball %d of model %r has no empty stamped "
-                                     "vtmb_eyeball %d, so it is written as the donor had "
-                                     "it: this scene was imported before an export could "
-                                     "remove an eyeball. Re-import the model to remove one "
-                                     "by deleting its empty and its eye's faces"
-                        % (i, model, i))
+            self.report({"WARNING"}, "eyeball %d of model %r has no empty, so it is written "
+                                     "as the donor had it: this scene was imported before an "
+                                     "export could remove an eyeball. Re-import the model to "
+                                     "remove one by deleting its empty and its eye's faces"
+                        % (i, model))
         for model, i in scene.get("eye_records_answered") or ():
             self.report({"INFO"}, "eyeball %d of model %r is written as the file has it, as "
                                   "answered" % (i, model))
@@ -3986,9 +3983,9 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                      "model is or an empty sorting first by name already "
                                      "claims, so nothing of it was written" % (name, i, model))
         for name, key, live in r.get("eye_radius_keys") or ():
-            self.report({"WARNING"}, "%r carries vtmb_eyeball_radius %.4f, which is not "
-                                     "the sphere's %.4f. The sphere is what was written and "
-                                     "the key has been corrected to it" % (name, key, live))
+            self.report({"WARNING"}, "the radius stored on eyeball %r, %.4f, is not the "
+                                     "sphere's, %.4f. The sphere's was written and is now the "
+                                     "one stored" % (name, key, live))
         for name, has_lids in r.get("eye_lid_targets") or ():
             self.report({"WARNING"}, _lid_targets_text(name, has_lids))
         eye_meshes = r.get("eye_mesh_materials") or []

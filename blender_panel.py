@@ -2201,8 +2201,8 @@ def _bodypart_set(obj, value):
 def draw_bodypart(layout, obj):
     """The bodypart name, editable where the export finds the object by `vtmb_index`."""
     if obj.get("vtmb_index") is None:
-        layout.label(text="bodypart %r: this import predates vtmb_index, and the export "
-                          "refuses it -- import the model again"
+        layout.label(text="bodypart %r: this import is too old for the export -- import the "
+                          "model again"
                           % str(obj["vtmb_bodypart"]), icon="ERROR")
         return
     layout.prop(obj, "vtmb_bodypart_text")

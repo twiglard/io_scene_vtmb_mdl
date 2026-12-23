@@ -181,9 +181,8 @@ def leave_out_knockbacks_past_limit(d):
             continue
         label = r.name if r.name else str(k)
         ask("knockbacks_past_limit", label,
-            "sequence %r carries %d knockback records against MAXSTUDIOKNOCKBACKS %d, and "
-            "every melee walk clamps at that, so the records past it are written and never "
-            "run" % (label, len(kbs), limit),
+            "sequence %r carries %d knockback records, and the game runs the first %d of a "
+            "sequence and never those past them" % (label, len(kbs), limit),
             [("leave", "Leave out the records past %d" % limit,
               "The first %d are written, which are all the game runs, and the rest as the "
               "scene has it" % limit)])
@@ -212,8 +211,8 @@ def ask_to_empty_model(name, n):
     """Asks about a model of `n` vertices, more than MAXSTUDIOVERTS, which `emit` refuses."""
     limit = build_mod.MAXSTUDIOVERTS
     ask("model_past_vertex_limit", name,
-        "model %r carries %d vertices against MAXSTUDIOVERTS %d, so the renderer draws "
-        "nothing of it" % (name, n, limit),
+        "model %r carries %d vertices, and the game draws nothing of a model of more than %d"
+        % (name, n, limit),
         [("empty", "Write the model with no vertex",
           "%s is written with no mesh, vertex, shape key or eyeball, so the game draws "
           "nothing of it, as it would not have anyway, and the rest is written as the scene "
@@ -326,10 +325,12 @@ def root_motion_mode(action, chosen, donor=True, default="keep"):
     mode = str(mode)
     if mode not in ROOT_MOTION_MODES:
         got = ask("root_motion_mode", action.name,
-                  "action %r carries %s %r, which is none of %s"
-                  % (action.name, MODE_ATTR, mode, ", ".join(ROOT_MOTION_MODES)),
-                  [("unstamped", "Write it as an action with no stamp",
-                    "The mode its vtmb_movements count gives, else the export's default"),
+                  "action %r has Root motion set to %r, which is none of %s. The VTMB tab of "
+                  "the Dope Sheet's sidebar sets it"
+                  % (action.name, mode, ", ".join(ROOT_MOTION_MODES)),
+                  [("unstamped", "Write it as with Root motion not set",
+                    "An imported action moves the model the way the file's animation does, and "
+                    "one made in Blender the way the export does by default"),
                    _leave_action_out_choice(action.name)])
         if got == "leave":
             return None
@@ -422,14 +423,14 @@ def bone_map(m, arm_obj):
         if got is None:
             listed = ", ".join(repr(n) for n in sorted(names))
             ask("bones_claim_one_file_bone", b.name,
-                "%d bones say they came from %r -- %s -- and none of them is still called "
-                "that, so nothing in the scene says which one is the record. Rename one "
-                "back to %r, or clear vtmb_bone_name on the copies to have them appended "
-                "as new bones instead" % (len(names), b.name, listed, b.name),
+                "%d bones are copies of the file's bone %r -- %s -- and none of them is still "
+                "called that, so nothing in the scene says which one is the file's. Rename "
+                "that one back to %r, and the others are written as new bones"
+                % (len(names), b.name, listed, b.name),
                 [("append", "Append them all as new bones",
                   "%s are written as new bones and file bone %r is removed, its weights and "
-                  "records passing to its parent, as clearing vtmb_bone_name on them would "
-                  "do, and the rest as the scene has it" % (listed, b.name))])
+                  "records passing to its parent, and the rest as the scene has it"
+                  % (listed, b.name))])
             continue
         stash[b.name] = got
     out, taken = {}, set()
@@ -1613,17 +1614,19 @@ def _shared_model_text(label, names):
                 if o.data.get("vtmb_model_label") is not None), label)
     linked = [o for o in objs if any(o != x and _scene_mesh(o) == _scene_mesh(x) for x in objs)]
     if not linked:
-        return ("%s claim model %r, and the mesh datablock of none of them is called %r, which "
-                "is how the object the import made is told from a copy. The file holds one mesh "
-                "per model. Rename the datablock of the one to write to %r, or delete the others"
-                % (", ".join(repr(n) for n in names), label, own, own))
-    return ("%s share one mesh datablock, as an Alt+D copy does with its original, so each "
-            "claims model %r, and the file holds one mesh per model. Delete the copy, or select "
-            "it and use Object > Relations > Make Single User > Object & Data%s, which makes it "
-            "a model of its own"
+        return ("%s are copies of one imported object, model %r of the file, which holds one "
+                "mesh per model. The export tells the original by the name of its mesh, %r, "
+                "which none of them has now. Give the one to write that name (the field at the "
+                "top of its Data properties), or delete the others"
+                % (", ".join(repr(n) for n in names), label, own))
+    return ("%s share one mesh, as an Alt+D copy does with its original, so each would be "
+            "written as model %r of the file, which holds one mesh per model. Delete the copy, "
+            "or select it and use Object > Relations > Make Single User > Object & Data%s, "
+            "which makes it a model of its own"
             % (", ".join(repr(o.name) for o in linked), label,
                "" if _scene_mesh(linked[0]).name == own else
-               " and rename the mesh datablock of the other to %r" % own))
+               " and give the mesh of the other the name %r (the field at the top of its Data "
+               "properties)" % own))
 
 
 def pick_model_claimants(m, source):
@@ -2472,7 +2475,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         if ident is None:
             return "its vertices carry no tags and its count differs from the file's"
         if spec is not None and [int(n) for _s, n in spec] != counts:
-            return "its vtmb_meshes counts differ from the file's"
+            return "the vertices it had per material slot at import differ from the file's"
         own = {b: j for j, b in ident.items() if j < len(verts)}
     else:
         origins, carry, new_slots = runs
@@ -2500,11 +2503,11 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
             for b, j in own.items():
                 tags[b] = j
         else:
-            return "its vtmb_meshes rows do not match the file's meshes"
+            return "the material slots it had at import do not match the file's meshes"
     if tags is not None:
         att = me.attributes.get("vtmb_orig")
         if att is None or len(att.data) != len(me.vertices):
-            return "its vtmb_orig tags are missing"
+            return "its mesh lost the vertex numbers the import stored on it"
         twins = _unwritten_twins(obj, objs)
         originals = set((scratch_mod.identity_map(obj, obj.data) or {}).values())
         if tags != list(scratch_mod._point_ints(me, "vtmb_orig")):
@@ -3471,12 +3474,14 @@ def header_vectors(arm_obj, scale=1.0):
         if v is not None:
             v = [float(c) for c in v]
             if len(v) != 3:
+                label = {"vtmb_eyeposition": "Eye position", "vtmb_hull_min": "Hull min",
+                         "vtmb_hull_max": "Hull max"}[key]
                 ask("header_vector_not_three_numbers", key,
-                    "%s holds %d numbers where a position takes 3" % (key, len(v)),
-                    [("unset", "Write it as if %s were unset" % key,
-                      "%s is ignored, and the vector is written as an armature without it "
-                      "gets: the imported file's, else the donor's, else the default of an "
-                      "export with no donor" % key)])
+                    "the armature's %s (custom property %s) holds %d numbers where a position "
+                    "takes 3" % (label, key, len(v)),
+                    [("unset", "Write it as if %s were not set" % label,
+                      "The file gets the %s of the imported file, else the donor's, else the "
+                      "default of an export with no donor" % label)])
                 v = None
         if v is None:
             if src is None:
@@ -3550,8 +3555,8 @@ def _offer_rebuild_within_vertex_limit(asked, choices, rebuild, meshes):
     numvertices = sum(len(v) for _m, v, _f in meshes)
     # Rebuilt past MAXSTUDIOVERTS, the model could only be written with no vertex.
     if numvertices > build_mod.MAXSTUDIOVERTS:
-        return (asked + ", and the model rebuilt from the scene would carry %d vertices "
-                "against MAXSTUDIOVERTS %d, so the renderer would draw nothing of it"
+        return (asked + ", and the model rebuilt from the scene would carry %d vertices, where "
+                "the game draws nothing of a model of more than %d"
                 % (numvertices, build_mod.MAXSTUDIOVERTS))
     choices.append(rebuild)
     return asked
@@ -4638,7 +4643,7 @@ def old_imports(m, source, arm_obj):
         if (obj.type == "MESH" and obj.get("vtmb_index") is None
                 and _is_model_owner(obj, m, source)
                 and (obj.get("vtmb_bodypart"), obj.get("vtmb_model")) in want):
-            out.append((obj.name, "carries vtmb_bodypart and vtmb_model and no vtmb_index"))
+            out.append((obj.name, "does not say which of the file's models it is by number"))
     models = {(bi, mi): mo for bi, mi, _bp, mo in flat}
     seen = set()
     for key, obj in sorted(mesh_objects(m, source).items()):
@@ -4648,15 +4653,13 @@ def old_imports(m, source, arm_obj):
         mo, got = models[key], _version(obj)
         floor = STALE_DECODE.get(mo.filetype)
         if floor is not None and (got is None or got < floor):
-            out.append((obj.name, "holds a filetype-%d model and was imported before the "
-                                  "packed-position fix of 2026-08-20, which left it and its "
-                                  "stash 255x oversized" % mo.filetype))
+            out.append((obj.name, "was imported 255 times too large, by an addon older than "
+                                  "2026-08-20"))
         for k, why in OLD_STAMPS:
             if obj.get(k) is None:
-                out.append((obj.name, "has no %s, which says %s" % (k, why)))
+                out.append((obj.name, "does not say " + why))
         if mo.cloths and "vtmb_cloth" not in obj:
-            out.append((obj.name, "has no vtmb_cloth, which says whether its Cloth box is "
-                                  "ticked"))
+            out.append((obj.name, "does not say whether its Cloth box is ticked"))
         if mo.cloths and (got is None or got < CLOTH_PIN_VERSION):
             out.append((obj.name, "was imported by addon %s, whose cloth pin group came from "
                                   "the mesh binding and pins fewer particles than the file"
@@ -4665,15 +4668,17 @@ def old_imports(m, source, arm_obj):
     names = [a.name for a in m.anims]
     for i, act in sorted(match_indices(names, source, arm_obj)[0].items()):
         if act.name != names[i] and act.get("vtmb_anim_name") is None:
-            out.append((act.name, "writes animation %r and has no vtmb_anim_name, which tells "
-                                  "a rename from Blender's duplicate suffix" % names[i]))
+            out.append((act.name, "is written as animation %r and does not say the name it was "
+                                  "imported under, so a rename cannot be told from the number "
+                                  "Blender adds to a copy" % names[i]))
     if arm_obj is not None:
         bare = [x for x in arm_obj.get("vtmb_sequences") or ()
                 if not x.get("new") and x.get("src") is None]
         if bare:
-            out.append((arm_obj.name, "stashes %d sequence%s with no src, which says which "
-                                      "file sequence each is"
-                        % (len(bare), "" if len(bare) == 1 else "s")))
+            out.append((arm_obj.name, "holds %d sequence%s and does not say which of the "
+                                      "file's %s"
+                        % (len(bare), *(("", "it is") if len(bare) == 1
+                                        else ("s", "each is")))))
     return out
 
 
@@ -5415,8 +5420,8 @@ def resolve_skin_table(d, arm_obj):
             if 0 <= idx < nfile:
                 if idx >= len(d.textures):
                     ask("skin_cell_past_file_textures", None,
-                        "skin family %d draws texture record %d at position %d, and the file "
-                        "has %d" % (f, idx, r, len(d.textures)), choices)
+                        "skin family %d draws the file's texture %d at position %d, and the "
+                        "file has %d textures" % (f, idx, r, len(d.textures)), choices)
                     return None
                 new.append(idx)
                 continue
@@ -5426,9 +5431,9 @@ def resolve_skin_table(d, arm_obj):
                 ask("skin_cell_names_no_material", "%d/%d" % (f, r),
                     "skin family %d names no material at position %d" % (f, r),
                     [("file", "Write the file's texture at that position",
-                      "Position %d of family %d draws texture record %d, %r, as the file's %s "
-                      "does, and the rest of the table as the scene has it"
-                      % (r, f, own, d.textures[own].name if own < len(d.textures) else "",
+                      "Position %d of family %d draws the texture %r, as the file's %s does, "
+                      "and the rest of the table as the scene has it"
+                      % (r, f, d.textures[own].name if own < len(d.textures) else "",
                          "family %d" % f if f < len(d.skin) else "family 0"))])
                 new.append(own)
                 continue
@@ -5945,11 +5950,10 @@ def _is_at_or_below(m, bone, start):
 def _keep_spring_end_choices(m, have):
     if have < 0:
         return [("keep", "Run the chain to the leaf",
-                 "The chain is written with no end bone, as an empty vtmb_spring_end gives, "
-                 "so it runs from its start bone's first child to the leaf")]
+                 "The chain is written with no end bone, as with Ends at left empty, so it "
+                 "runs from its start bone's first child to the leaf")]
     return [("keep", "Keep the file's end bone %r" % m.bones[have].name,
-             "The chain keeps the end bone the file gives it, as deleting vtmb_spring_end "
-             "does")]
+             "The chain keeps the end bone the file gives it")]
 
 
 def spring_chains(arm_obj):
@@ -6189,19 +6193,17 @@ def _renamed_model(m, name):
     return got[0] if len(got) == 1 else None
 
 
-def _misnamed_eyeball_text(m, eyes, model, i):
-    """What the question about eyeball `i` of `model` adds where an empty for that number names
-    a model that is in neither the file nor the scene. `eyes` is `eyeball_objects`'."""
+def _eyeball_empty_of_missing_model(m, eyes, i):
+    """(the name of a model that is in neither the file nor the scene, the empty that is for
+    its eyeball `i`), or None. `eyes` is `eyeball_objects`'."""
     models = {mo.name for bp in m.bodyparts for mo in bp.models}
     for name, objs in sorted(eyes.items()):
         if not name or name in models or bpy.data.objects.get(name[:-4]) is not None:
             continue
         for obj in objs:
             if int(obj["vtmb_eyeball"]) == i:
-                return (". The empty %r is for eyeball %d of model %r, which the file has not "
-                        "got: if it is this one, set its vtmb_eyeball_model to %r"
-                        % (obj.name, i, name, model))
-    return ""
+                return name, obj
+    return None
 
 
 def resolve_eyeball_models(m, arm_obj, objs):
@@ -6227,14 +6229,12 @@ def resolve_eyeball_models(m, arm_obj, objs):
             names = [o.name for o in got]
             pick = ask("objects_draw_one_eyeball", obj.name,
                        "%r, eyeball %d of %r: %s each came from the eyeball's model and still "
-                       "draw it, so nothing says which one the eyeball goes with. Set the "
-                       "empty's vtmb_eyeball_model to that object's name followed by .smd, or "
-                       "delete the eye's faces from the others"
+                       "draw it, so nothing says which one the eyeball goes with. Choose one, "
+                       "or delete the eye's faces from the others"
                        % (obj.name, int(i), name, ", ".join(repr(n) for n in names)),
                        [(n, "Attach it to %s" % n,
-                         "Eyeball %r is written on %s's model, as setting its "
-                         "vtmb_eyeball_model to %r would, and the rest as the scene has it"
-                         % (obj.name, n, n + ".smd")) for n in names[:3]])
+                         "Eyeball %r is written on %s's model, and the rest as the scene has it"
+                         % (obj.name, n)) for n in names[:3]])
             out[obj.name] = pick + ".smd"
     return out
 
@@ -6546,8 +6546,8 @@ def hitbox_extent(obj, scale, m=None):
                for c in range(3) for r in range(3))
     if turn > 1e-3:
         got = ask("hitbox_turned", obj.name,
-                  "hitbox %r is turned %.4f out of its bone's axes, and mstudiobbox_t "
-                  "carries no rotation" % (obj.name, turn),
+                  "hitbox %r is turned out of its bone's axes, and the file holds no rotation "
+                  "for a hitbox" % obj.name,
                   [("enclose", "Write the box that encloses it",
                     "%s is written as the box along its bone's axes that encloses the turned "
                     "one, which is larger than the box the scene shows, and the rest as the "
@@ -8048,19 +8048,31 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
                     keep.append((i, rec, None))
                     continue
                 if obj is None and i in have:
-                    ask("eyeball_empty_gone_mesh_left", "%s/%d" % (model.name, i),
-                        "eyeball %d of model %r has no empty, and %s still draws it. %s%s"
-                        % (i, model.name, " and ".join(have[i]),
-                           "Restore the empty" if (bi, mi) in kept else
-                           "Delete the eye's faces as well to remove the eyeball, which "
-                           "drops its mesh, or restore the empty",
-                           _misnamed_eyeball_text(m, eyes, model.name, i)),
-                        [("keep", "Keep the file's eyeball record",
-                          "Eyeball %d is written as the file has it, as if its empty were "
-                          "still there" % i)])
-                    out["eye_records_answered"].append((model.name, i))
-                    keep.append((i, rec, None))
-                    continue
+                    missing, spare = _eyeball_empty_of_missing_model(m, eyes, i) or ("", None)
+                    choices = [("keep", "Keep the file's eyeball record",
+                                "Eyeball %d is written as the file has it, as if its empty "
+                                "were still there" % i)]
+                    if spare is not None:
+                        choices.append(("attach", "Use the empty %s for it" % spare.name,
+                                        "Eyeball %d is written as %s has it, and the rest as "
+                                        "the scene has it" % (i, spare.name)))
+                    if ask("eyeball_empty_gone_mesh_left", "%s/%d" % (model.name, i),
+                           "eyeball %d of model %r has no empty, and %s still draws it. %s%s"
+                           % (i, model.name, " and ".join(have[i]),
+                              "Restore the empty" if (bi, mi) in kept else
+                              "Delete the eye's faces as well to remove the eyeball, which "
+                              "drops its mesh, or restore the empty",
+                              "" if spare is None else
+                              ". The empty %r is for eyeball %d of model %r, which the file "
+                              "has not got" % (spare.name, i, missing)),
+                           choices) == "keep":
+                        out["eye_records_answered"].append((model.name, i))
+                        keep.append((i, rec, None))
+                        continue
+                    eyes[missing].remove(spare)
+                    # An export in place stamps the empty with it.
+                    renamed[spare.name] = model.name
+                    obj = spare
                 # 4 of the 602 shipped records are drawn by no mesh, so only one the donor
                 # drew has a mesh to lose.
                 if obj is not None and removal and i in drew and i not in have:
@@ -8438,10 +8450,9 @@ def _apply_eye_meshes(d, m, source, at, gone=None, kept=()):
                 k = pos.get(int(param))
                 if k is None:
                     ask("eye_mesh_without_eyeball", "%s/%d" % (obj.name, j),
-                        "%s: file mesh %d is the eye of eyeball %d, and the model has no "
-                        "such record and no eyeball empty claims it. Restore the empty, or "
-                        "delete vtmb_eye_slots from the object's custom properties to "
-                        "write the mesh as an ordinary one" % (obj.name, j, int(param)),
+                        "%s: file mesh %d is drawn as eyeball %d, which neither the file's "
+                        "model nor an empty in the scene has. Restore the empty to keep the eye"
+                        % (obj.name, j, int(param)),
                         [("ordinary", "Write it as an ordinary mesh",
                           "%s's file mesh %d is written as a mesh that is no eye, and the "
                           "rest as the scene has it" % (obj.name, j))])
@@ -8467,17 +8478,18 @@ def _lid_targets_refused(bad):
     (`r_studioflex.cpp:118`)."""
     if not bad:
         return
-    text = ("a lid target has to lie inside its eyeball's radius, since the game takes "
-            "asin(target / radius) and past the radius that has no value and Blender "
-            "disables the lid driver: %s. Move the target inside or enlarge the sphere"
+    text = ("an eyeball's Upper aim and Lower aim (VTMB eyeball panel) have to lie inside its "
+            "radius, since the game takes asin(aim / radius) and past the radius that has no "
+            "value and Blender disables the lid driver: %s. Lower the number or enlarge the "
+            "sphere"
             % "; ".join("%s %s is %g, radius %g" % x[:4] for x in bad))
     if any(write_mod.f32(x[3]) <= 0.0 for x in bad):
         raise build_mod.Refused(text)
     ask("lid_target_past_radius", None, text,
-        [("clamp", "Clamp each target to just below the radius",
-          "Each component named is written as the largest float below its eyeball's "
+        [("clamp", "Clamp each number to just below the radius",
+          "Each number named is written as the largest float below its eyeball's "
           "radius, keeping its sign, so the lid turns as far as the game can take it, and "
-          "the rest is written as the scene has it. The scene keeps its targets")])
+          "the rest is written as the scene has it. The scene keeps its numbers")])
     for _name, _component, t, radius, rec, at in bad:
         bits = struct.unpack("<I", struct.pack("<f", radius))[0]
         below = struct.unpack("<f", struct.pack("<I", bits - 1))[0]
@@ -8656,8 +8668,8 @@ def _apply_eyeball(d, rec, obj, scale, out, bone=None, settle=None):
     upt, lot = lid_targets(obj, lids)
     # Compared as the float32 the record stores, which is what the game divides.
     out["lid_past_radius"] += [
-        (obj.name, "%s[%d]" % (nm, k), t, radius, rec, at + 4 * k)
-        for nm, at, v in (("uppertarget", 0x5c, upt), ("lowertarget", 0x68, lot))
+        (obj.name, "%s %s" % (nm, "XYZ"[k]), t, radius, rec, at + 4 * k)
+        for nm, at, v in (("Upper aim", 0x5c, upt), ("Lower aim", 0x68, lot))
         for k, t in enumerate(v) if abs(write_mod.f32(t)) >= write_mod.f32(radius)]
     ids = _lid_flex_ids(d, obj)
     file_radius = struct.unpack_from("<f", raw, 0x18)[0]
@@ -9403,7 +9415,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                         a = int(ask(
                             "blend_animation_carried_twice", "%s/%d/%d" % (rec.name, x, y),
                             "sequence %r blends animation %r, which the file carries %d "
-                            "times, and neither the stash nor the record says which"
+                            "times, and neither the scene nor the file says which"
                             % (rec.name, name, anim_names.count(name)),
                             [(str(k), "Use animation %d" % k,
                               "Cell %d, %d of sequence %r draws animation %d, one of the "
@@ -9565,9 +9577,10 @@ def _apply_seq_tail(rec, s, labels, bones):
         v = list(v) if hasattr(v, "__len__") and not isinstance(v, (str, bytes)) else [v]
         if len(v) != struct.calcsize(fmt) // 4:
             ask("sequence_field_wrong_count", rec.name,
-                "sequence %r: %s wants %d number(s), the scene has %d"
+                "sequence %r: %s in the armature's custom property vtmb_sequences takes %d "
+                "number(s), and the scene has %d. Importing the model again sets it back"
                 % (rec.name, key, struct.calcsize(fmt) // 4, len(v)),
-                [("unset", "Write %s as if the stash did not set it" % key,
+                [("unset", "Write %s as if the scene did not set it" % key,
                   "Sequence %r's %s keeps the file's value, or on an export without a donor "
                   "the default, and the rest is written as the scene has it"
                   % (rec.name, key))])
@@ -9642,9 +9655,9 @@ def _apply_knockbacks(rec, kbs, bones):
         if name not in bones:
             ask("knockback_bone_not_in_file", rec.name,
                 "knockback %d of sequence %r drives bone %r, which the file has not got and "
-                "the scene did not delete. The stash names a bone by the name the file gave "
-                "it, so a stash written against another model reaches this, and so does a bone "
-                "renamed and then deleted"
+                "the scene did not delete. A sequence keeps the names the imported file gave "
+                "its bones, so this comes from another model's sequence, or from a bone renamed "
+                "and then deleted"
                 % (k, rec.name, name),
                 [("keep", "Keep the file's knockback bone",
                   "The record keeps the bone the file gives it, and its cycle end and "
@@ -10637,8 +10650,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                     "add_others", "Use %s and add %s" % (
                         on_own[0], "the other" if len(objs) == 2 else "the others"),
                     "%s, on the solid's bone, is written as solid %d. %s added as the solid of "
-                    "the bone it is on, as with vtmb_phy_solid cleared, and the rest is written "
-                    "as the scene has it"
+                    "the bone it is on, and the rest is written as the scene has it"
                     % (on_own[0], k, " and ".join(n for n in names_k if n != on_own[0])
                        + (" is" if len(objs) == 2 else " are each"))))
 
@@ -10660,13 +10672,14 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                         "it" % (said, " and ".join(left) + (" is" if len(left) == 1 else " are")))
 
             got = ask("hulls_claim_one_solid", str(k),
-                      "%s all carry vtmb_phy_solid %d, the solid of %r, and the file holds one "
-                      "solid for it. A Shift+D copy keeps the stamp: delete the copies, or %s"
+                      "%s are copies of one imported hull, solid %d of the file's .phy, which "
+                      "is that of %r. Delete the copies, or %s"
                       % (", ".join(repr(n) for n in names_k), k, solids[k].get("name", ""),
                          "join them into one object (Ctrl+J), each loose part a piece of the "
                          "prop's body" if prop else
-                         "parent each to a bone with no hull (Ctrl+P > Bone) and clear its "
-                         "vtmb_phy_solid to add it as that bone's solid"),
+                         "parent each to a bone with no hull (Ctrl+P > Bone) and delete "
+                         "vtmb_phy_solid from its Object properties > Custom Properties to add "
+                         "it as that bone's solid"),
                       [(o.name, "Use %s" % o.name, pick_text(o.name, fb))
                        for o, fb in objs[:3]] + add_others)
             if got == "add_others":
