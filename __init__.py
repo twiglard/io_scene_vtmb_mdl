@@ -462,12 +462,12 @@ def _report_other_characters(op, acts, donor=False):
 
 
 def _report_restored_normals(op, objs):
-    """Report the exported `objs` whose custom normals a mirror or a scale of the mesh bent."""
+    """Report the exported `objs` whose custom normals a transform of the mesh bent."""
     for obj in objs:
         name = obj.name
         num_restored, num_kept = obj.data.pop(blender_export.RESTORED_KEY, (0, 0))
         if num_restored:
-            op.report({"INFO"}, "A mirror or a non-uniform scale of the mesh, made with "
+            op.report({"INFO"}, "A transform of the mesh, made with "
                                 "Object > Apply or in Edit mode, bent the custom normals of %s, "
                                 "so the export set those of %d vert%s to the imported ones, "
                                 "moved with the mesh"

@@ -1857,14 +1857,15 @@ def _transform_applied(obj):
 def _restore_applied_normals(obj, move, stash):
     """(vertices given their imported normal, vertices kept): each vertex whose custom normal
     is the imported one, but for the bend that a mirror or a non-uniform scale of the mesh
-    gave it with `move`, loses the bend, and any other keeps what the scene shows. None where
-    `move` bends no normal. Neither count has a vertex that lies only on faces with no area.
-    A copy of the mesh takes the `stash` normals at the stashed positions, and then
-    the scene's positions, which bends them as Blender did."""
+    gave it with `move`, loses the bend, and any other keeps what the scene shows. Another
+    `move` bends normals only by rounding, which can turn a face of almost no area, so the
+    counts are then those bent and 0. None where no normal is bent. Neither count has a
+    vertex that lies only on faces with no area. A copy of the mesh takes the `stash`
+    normals at the stashed positions, and then the scene's, which bends them as Blender did."""
     from . import blender_scratch as scratch_mod
     me = obj.data
     mirrored = move.determinant() < 0
-    if not me.has_custom_normals or not (mirrored or _has_nonuniform_scale(move)):
+    if not me.has_custom_normals:
         return None
     copied = me.copy()
     try:
@@ -1930,7 +1931,14 @@ def _restore_applied_normals(obj, move, stash):
             if any(at_import) and is_near(n, at_import):
                 n = at_import
         out.append(n)
+    off = {vi for i, vi in enumerate(corner_verts)
+           if i not in dead and not is_near(now[i * 3:i * 3 + 3], out[i])}
+    is_bending = mirrored or _has_nonuniform_scale(move)
+    if not is_bending and not off:
+        return None
     me.normals_split_custom_set(out)
+    if not is_bending:
+        return len(off), 0
     drawn = {vi for i, vi in enumerate(corner_verts) if i not in dead}
     return sum(any(stash[vi * 3:vi * 3 + 3]) for vi in drawn - kept), len(kept)
 
