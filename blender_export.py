@@ -6133,16 +6133,44 @@ def stray_eyeballs(m, arm_obj):
     return sorted(out)
 
 
+def _renamed_model(m, name):
+    """The one model of `m` whose object still names it `name`, as an in-place export by an
+    older addon version left the object of a renamed model, else None."""
+    digest = mdl_digest(m.d)
+    got = [m.bodyparts[bi].models[mi].name for (bi, mi), obj in mesh_objects(m, m.path).items()
+           if obj.get("vtmb_model") == name and obj.get(DIGEST_KEY) == digest]
+    return got[0] if len(got) == 1 else None
+
+
+def _misnamed_eyeball_text(m, eyes, model, i):
+    """What the question about eyeball `i` of `model` adds where an empty for that number names
+    a model that is in neither the file nor the scene. `eyes` is `eyeball_objects`'."""
+    models = {mo.name for bp in m.bodyparts for mo in bp.models}
+    for name, objs in sorted(eyes.items()):
+        if not name or name in models or bpy.data.objects.get(name[:-4]) is not None:
+            continue
+        for obj in objs:
+            if int(obj["vtmb_eyeball"]) == i:
+                return (". The empty %r is for eyeball %d of model %r, which the file has not "
+                        "got: if it is this one, set its vtmb_eyeball_model to %r"
+                        % (obj.name, i, name, model))
+    return ""
+
+
 def resolve_eyeball_models(m, arm_obj, objs):
     """{empty name: model} for each eyeball empty naming a model that neither `m` nor the
-    appended `objs` write, taken from the one of `objs` that came from it and draws the eye.
-    Where several do, asks which."""
+    appended `objs` write: `_renamed_model`'s, else the one of `objs` that came from it and
+    draws the eye. Where several do, asks which."""
     models = {mo.name for bp in m.bodyparts for mo in bp.models}
     models |= {o.name + ".smd" for o in objs}
     out = {}
     for obj in arm_obj.children_recursive:
         i, name = obj.get("vtmb_eyeball"), str(obj.get("vtmb_eyeball_model") or "")
         if i is None or not name or name in models:
+            continue
+        now = _renamed_model(m, name)
+        if now is not None:
+            out[obj.name] = now
             continue
         got = [o for o in objs
                if str(o.get("vtmb_model") or "") == name and _draws_eyeball(o, int(i))]
@@ -7946,11 +7974,12 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
                     continue
                 if obj is None and i in have:
                     ask("eyeball_empty_gone_mesh_left", "%s/%d" % (model.name, i),
-                        "eyeball %d of model %r has no empty, and %s still draws it. %s"
+                        "eyeball %d of model %r has no empty, and %s still draws it. %s%s"
                         % (i, model.name, " and ".join(have[i]),
                            "Restore the empty" if (bi, mi) in kept else
                            "Delete the eye's faces as well to remove the eyeball, which "
-                           "drops its mesh, or restore the empty"),
+                           "drops its mesh, or restore the empty",
+                           _misnamed_eyeball_text(m, eyes, model.name, i)),
                         [("keep", "Keep the file's eyeball record",
                           "Eyeball %d is written as the file has it, as if its empty were "
                           "still there" % i)])
@@ -8151,6 +8180,35 @@ def restamp_eyeballs(m, arm_obj, source, face, appended, appended_at):
             else:
                 del mesh_obj["vtmb_eye_slots"]
     return unstamped
+
+
+def restamp_model_names(d, m, arm_obj, source, renamed):
+    """The names the file written over `source` gives its models and bodyparts, put where the
+    import put the old ones. `renamed` is `renamed_models`'. After every reader that pairs
+    `m` with the eyeball empties by model name."""
+    def written(bi, mi):
+        return bytes(d.bodyparts[bi].kids[mi].raw[:128]).split(b"\x00")[0].decode("latin-1")
+
+    names, twice = {}, set()
+    for bi, mi, _bp, mo in mesh_mod.models_of(m):
+        if not d.bodyparts[bi].kids[mi].extra.get("eyes"):
+            continue
+        twice |= {mo.name} & set(names)
+        names[mo.name] = written(bi, mi)
+    for (bi, mi), obj in mesh_objects(m, source).items():
+        obj["vtmb_model"] = written(bi, mi)
+        if (bi, mi) in renamed:
+            me = _scene_mesh(obj)
+            me["vtmb_model_name"], me["vtmb_model_label"] = written(bi, mi), me.name
+    for obj in arm_obj.children_recursive:
+        was = obj.get("vtmb_eyeball_model")
+        # Which of two models of one name an empty is on, nothing says.
+        if was in names and was not in twice and names[was] != was:
+            obj["vtmb_eyeball_model"] = names[was]
+    if arm_obj.get("vtmb_bodyparts") is not None:
+        arm_obj["vtmb_bodyparts"] = [
+            {"name": bp.name, "models": [written(bi, mi) for mi in range(len(bp.kids))]}
+            for bi, bp in enumerate(d.bodyparts)]
 
 
 def unstamp_lid_flexes(d, m, arm_obj, records):
@@ -12426,6 +12484,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # are not what the armature's stashes describe.
         if same_file(arm_obj.get("vtmb_source"), dest):
             restamp_bones(d, m, arm_obj, scene, anim_only)
+            if not anim_only:
+                restamp_model_names(d, m, arm_obj, source, remodelled)
     if not write_flexes:
         mesh["appended_without_flexes"] = [
             (x["name"], len(x["object"].data.shape_keys.key_blocks) - 1)
