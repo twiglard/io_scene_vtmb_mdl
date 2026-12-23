@@ -1622,14 +1622,37 @@ def _flipped_corners(me):
     return [p.loop_start + (-i % p.loop_total) for p in me.polygons for i in range(p.loop_total)]
 
 
+def _normals_to_set_again(me):
+    """`_corner_normals`, with the import's own normal at each corner within the rounding of
+    custom normals of it, since setting a normal again rounds it a second time. A dead corner
+    gets the normal of another corner of its vertex, else the import's."""
+    nor, dead = _corner_normals(me), _dead_loops(me)
+    stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
+    corner_verts, live = [loop.vertex_index for loop in me.loops], {}
+    for i, vi in enumerate(corner_verts):
+        want = stash[vi] if stash else ()
+        if i not in dead:
+            if any(want) and all(abs(a - b) <= NORMAL_NOISE
+                                 for a, b in zip(nor[i * 3:i * 3 + 3], want)):
+                nor[i * 3:i * 3 + 3] = array.array("f", want)
+            live.setdefault(vi, nor[i * 3:i * 3 + 3])
+    for i in dead:
+        n = live.get(corner_verts[i]) or (stash[corner_verts[i]] if stash else ())
+        if any(n):
+            nor[i * 3:i * 3 + 3] = array.array("f", n)
+    return nor
+
+
 def _transform_mesh(me, rel):
     """`me` through `rel`, shaded as the viewport shades an object moved by `rel`. A mirror
     winds each face the other way so it still faces out. Blender keeps custom normals relative
-    to the faces, which a mirror or a non-uniform scale bends, so those are set again."""
+    to the faces, which a mirror or a non-uniform scale bends. Any other move rounds the
+    positions, which can turn a face of almost no area by any angle. So the normals are set
+    again after every move."""
     mirrored = rel.determinant() < 0
     turned = None
-    if me.has_custom_normals and (mirrored or _has_nonuniform_scale(rel)):
-        turned = _turned_normals(rel, _corner_normals(me))
+    if me.has_custom_normals:
+        turned = _turned_normals(rel, _normals_to_set_again(me))
     me.transform(rel, shape_keys=True)
     if mirrored:
         me.flip_normals()
@@ -1866,8 +1889,8 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     live face and for one within `NORMAL_EPS` of it, and `vtmb_orig_co` is what
     `identity_map` measures a duplicated vertex against. Yields one dict per object moved.
     A mirroring move, or a move of a mesh another object shares, asks whether to write the
-    object at its mesh-local positions or to move a temporary copy of the mesh. A non-uniform
-    scale is made on a copy too, since it sets the custom normals again. `fields` is
+    object at its mesh-local positions or to move a temporary copy of the mesh. A mesh with
+    custom normals is moved on a copy too, since the move sets them again. `fields` is
     what the export writes of a mesh, a mirror needing both positions and normals. Without
     positions every move is made on a copy, `_mesh_at_file_placement` reading the original.
     """
@@ -1910,7 +1933,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
                 continue
             moved_as_copy.add(obj.as_pointer())
         stretched = _has_nonuniform_scale(rel)
-        if stretched or "positions" not in fields:
+        if obj.data.has_custom_normals or "positions" not in fields:
             moved_as_copy.add(obj.as_pointer())
         lin = rel.to_3x3()
         todo.append((obj, rel, {
