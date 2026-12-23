@@ -834,6 +834,7 @@ def _mesh_status(op, context, base, fields):
     the export appends as models)."""
     try:
         m = _cached_mdl(base)
+        m.exported_armature = _export_armature(context)
     except Exception:
         return 0, 0, [], 0
     no = set()
@@ -1758,6 +1759,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         dx7 = [] if dx80 else [r for r in rows if r[0] == "dx7_2bone"]
         if dx80 and self.mismatched_vtx == "STOP":
             m = mdl.Mdl(base)
+            m.exported_armature = _export_armature(context)
             meshed = blender_export.meshed_models(m, base)
             lacking = blender_export.unmeshed_models(m, base)
             _flavour, path, got, want = dx80[0]
@@ -1777,6 +1779,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         if (base and not dx80 and self.missing_vtx == "ASK"
                 and not os.path.exists(blender_export.donor_vtx(base))):
             m = mdl.Mdl(base)
+            m.exported_armature = _export_armature(context)
             meshed = blender_export.meshed_models(m, base)
             lines = ["No .dx80.vtx of %s was found beside it, on a content root or in a pack."
                      % os.path.basename(base),
@@ -2045,6 +2048,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         try:
             _set_answers(self, context)
             m = mdl.Mdl(src)
+            m.exported_armature = obj
             matched, unwritten, addable = blender_export.match_actions(m, src, obj)
             adds = list(addable) if self.add_new else []
             ad = obj.animation_data

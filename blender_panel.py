@@ -1740,6 +1740,7 @@ def _source_mdl(arm_obj):
             return None
         _SOURCE_MDL.clear()
         _SOURCE_MDL[path] = got
+    got[1].exported_armature = arm_obj
     return got[1]
 
 

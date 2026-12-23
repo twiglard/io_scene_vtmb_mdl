@@ -1544,25 +1544,47 @@ def add_surplus_bones(d, m, arm_obj, scale):
     return out
 
 
+def _is_model_owner(obj, m, source):
+    """Whether the mesh `obj` can hold a model of `source` on this export: it belongs to
+    `m.exported_armature`, which came from `source`. Where the caller named no armature, any
+    that came from `source` will do, and so does none."""
+    arm = getattr(m, "exported_armature", None)
+    if arm is None:
+        return obj.parent is None or same_file(obj.parent.get("vtmb_source"), source)
+    from . import blender_panel
+    return (same_file(arm.get("vtmb_source"), source)
+            and blender_panel.owning_armature(obj) == arm)
+
+
 def _model_claims(m, source):
     """{(bodypart index, model index): [objects]} -- every scene mesh saying it is that one.
 
     The importer stamps `vtmb_bodypart`/`vtmb_model` on each object and `vtmb_source` on
-    the armature it parents them to, so the file is identified through the parent rather
+    the armature it parents them to, so the file is identified through the armature rather
     than by object name, which the user is free to change.
     """
     flat = mesh_mod.models_of(m)
     out = {}
     for obj in bpy.data.objects:
-        if obj.type != "MESH":
-            continue
-        par = obj.parent
-        if par is not None and not same_file(par.get("vtmb_source"), source):
-            continue
-        gi = obj.get("vtmb_index")
-        if gi is not None and 0 <= gi < len(flat):
+        gi = obj.get("vtmb_index") if obj.type == "MESH" else None
+        if gi is not None and 0 <= gi < len(flat) and _is_model_owner(obj, m, source):
             out.setdefault((flat[gi][0], flat[gi][1]), []).append(obj)
     return out
+
+
+def ownerless_models(m, source):
+    """The meshes in the armature's scene that an import of this very file made and that are
+    under no armature now, where no object of the armature holds their model. By name."""
+    flat, claims, digest = mesh_mod.models_of(m), _model_claims(m, source), mdl_digest(m.d)
+    from . import blender_panel
+    scenes, out = set(m.exported_armature.users_scene), []
+    for obj in bpy.data.objects:
+        gi = obj.get("vtmb_index") if obj.type == "MESH" else None
+        if (gi is not None and 0 <= gi < len(flat) and tuple(flat[gi][:2]) not in claims
+                and obj.get(DIGEST_KEY) == digest and scenes & set(obj.users_scene)
+                and blender_panel.owning_armature(obj) is None):
+            out.append(obj.name)
+    return sorted(out)
 
 
 def _one_model(objs):
@@ -1582,17 +1604,33 @@ def _one_model(objs):
     return picked[0] if len(picked) == 1 else None
 
 
+def _shared_model_text(label, names):
+    """Why nothing in the scene says which of the objects `names` holds the model `label`, and
+    what does."""
+    objs = [bpy.data.objects[n] for n in names]
+    own = next((str(o.data["vtmb_model_label"]) for o in objs
+                if o.data.get("vtmb_model_label") is not None), label)
+    linked = [o for o in objs if any(o != x and _scene_mesh(o) == _scene_mesh(x) for x in objs)]
+    if not linked:
+        return ("%s claim model %r, and the mesh datablock of none of them is called %r, which "
+                "is how the object the import made is told from a copy. The file holds one mesh "
+                "per model. Rename the datablock of the one to write to %r, or delete the others"
+                % (", ".join(repr(n) for n in names), label, own, own))
+    return ("%s share one mesh datablock, as an Alt+D copy does with its original, so each "
+            "claims model %r, and the file holds one mesh per model. Delete the copy, or select "
+            "it and use Object > Relations > Make Single User > Object & Data%s, which makes it "
+            "a model of its own"
+            % (", ".join(repr(o.name) for o in linked), label,
+               "" if _scene_mesh(linked[0]).name == own else
+               " and rename the mesh datablock of the other to %r" % own))
+
+
 def pick_model_claimants(m, source):
-    """Asks which object writes each model that several objects claim, none of them the one
-    the import made, and records the pick for the running export. The operator calls it
+    """Asks which object writes each model that several objects claim, where nothing tells the
+    one the import made, and records the pick for the running export. The operator calls it
     before listing the meshes to place, so the picked object's Object-mode move is written."""
     for label, names in duplicate_models(m, source)[1]:
-        text = ("%s claim model %r and none of them is the one the import made -- its mesh "
-                "datablock is still called what vtmb_model_label says. The file holds one "
-                "mesh per model, so unparent all but one from the armature, or clear "
-                "vtmb_index and the bodypart stamps on the copies"
-                % (", ".join(repr(n) for n in names), label))
-        got = ask("objects_claim_one_model", label, text,
+        got = ask("objects_claim_one_model", label, _shared_model_text(label, names),
                   [(n, "Write %s" % n,
                     "%s is written as model %r, %s left out of the file, and the rest as "
                     "the scene has it" % (n, label, " and ".join(x for x in names if x != n)
@@ -4588,9 +4626,8 @@ def old_imports(m, source, arm_obj):
     want = {(bp.name, mo.name) for _bi, _mi, bp, mo in flat}
     out = []
     for obj in bpy.data.objects:
-        par = obj.parent
         if (obj.type == "MESH" and obj.get("vtmb_index") is None
-                and (par is None or same_file(par.get("vtmb_source"), source))
+                and _is_model_owner(obj, m, source)
                 and (obj.get("vtmb_bodypart"), obj.get("vtmb_model")) in want):
             out.append((obj.name, "carries vtmb_bodypart and vtmb_model and no vtmb_index"))
     models = {(bi, mi): mo for bi, mi, _bp, mo in flat}
@@ -11488,6 +11525,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if missing_vtx not in ("keep", "rewrite", "ask"):
         raise ValueError("missing_vtx=%r" % (missing_vtx,))
     m = mdl_mod.Mdl(source)
+    m.exported_armature = arm_obj
     find_donor_vtx(source, content)
     mismatched = mismatched_vtx_files(source)
     foreign = mismatched if any(f == "dx80" for f, *_r in mismatched) else []
@@ -11579,13 +11617,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     pick_model_claimants(m, source)
     dup_models, dup_clash = duplicate_models(m, source)
     if dup_clash:
-        label, names = dup_clash[0]
-        raise build_mod.Refused(
-            "%s claim model %r and none of them is the one the import made -- its mesh "
-            "datablock is still called what vtmb_model_label says. The file holds one mesh "
-            "per model, so unparent all but one from the armature, or clear vtmb_index and "
-            "the bodypart stamps on the copies"
-            % (", ".join(repr(n) for n in names), label))
+        raise build_mod.Refused(_shared_model_text(*dup_clash[0]))
+    ownerless = (ownerless_models(m, source)
+                 if not anim_only and (rewrite or blanks_here(arm_obj, source)) else [])
+    if ownerless:
+        ask("mesh_under_no_armature", None, stray_text([("mesh", n) for n in ownerless]),
+            [LEAVE_STRAY_OBJECTS_CHOICE])
     faceless_emptied, kept_models = ((set(), set()) if anim_only else
                                      ask_about_faceless_meshes(
                                          m, source, rewrite or blanks_here(arm_obj, source)))
