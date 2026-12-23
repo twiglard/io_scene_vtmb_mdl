@@ -157,14 +157,28 @@ def unstamped_vertices(me):
             and (uvs is None or uvs[vi] == (0.0, 0.0)) and not (nums and nums[vi])}
 
 
+def vertices_of_other_models(me):
+    """The vertices whose stamps number another model than the one `me` was imported as, as those
+    of an object joined to this one. None is known on a mesh no import numbered."""
+    models, own = _point_ints(me, export_mod.MODEL_ATTR), me.get(export_mod.MODEL_ATTR)
+    # A join to a mesh imported before the attribute leaves 0 on that one's own vertices.
+    if models is None or own is None and 0 not in models:
+        return set()
+    return {vi for vi, x in enumerate(models) if x != (own or 0)}
+
+
 def stamped_tags(me):
-    """The file vertex each vertex is tagged with, -1 for one the import stamped nothing on.
-    None for a mesh without tags."""
+    """The file vertex each vertex is tagged with, -1 for one the import stamped nothing on or
+    whose tag numbers another model. None for a mesh without tags."""
     tags = _point_ints(me, "vtmb_orig")
-    if tags is None or 0 not in tags:
+    if tags is None:
         return tags
-    unstamped = unstamped_vertices(me)
-    return [-1 if vi in unstamped else o for vi, o in enumerate(tags)]
+    untagged = vertices_of_other_models(me)
+    if 0 in tags:
+        untagged |= unstamped_vertices(me)
+    if not untagged:
+        return tags
+    return [-1 if vi in untagged else o for vi, o in enumerate(tags)]
 
 
 def _first_of_exact_copies(vs, home_uv, uvs, normals):

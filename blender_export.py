@@ -87,6 +87,9 @@ SINGULAR_DET = 1e-9
 SKIN_ATTR = "vtmb_skin"
 WEIGHT_ATTR = "vtmb_weight"
 COUNT_ATTR = "vtmb_numbones"
+# `model_number` of the model each vertex's tag numbers, and on the mesh itself that of the
+# model it was imported as.
+MODEL_ATTR = "vtmb_orig_model"
 # The UV of each file vertex as `vtmb_uv` holds it, which an edit gives to exact copies of the
 # vertex alone.
 HOME_UV_KEY = "vtmb_orig_uv"
@@ -2327,6 +2330,12 @@ def mdl_digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def model_number(digest, index):
+    """A number for the model at flat `index` of the file with this SHA-256. It fits a float32,
+    so an edit that interpolates it between vertices of one model gives it back."""
+    return 1 + zlib.crc32(("%s %d" % (digest, index)).encode()) % (1 << 20)
+
+
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0,
                   placed=(), emptied=(), kept_models=()):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
@@ -2363,7 +2372,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
     for obj, mo, unit, runs, dropped, wrote in jobs:
         first = not any(o in stamped for o in _mesh_sharers(obj))
         matrix = dict(placed).get(obj.name)
-        why = _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix)
+        why = _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest)
         if why is None:
             stamped.append(obj)
             obj[DIGEST_KEY] = digest
@@ -2390,7 +2399,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
     return left
 
 
-def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
+def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest):
     """None once `obj` carries an import's stamps of `w`'s model `mo`, else why not. A
     vertex written twice claims its original's copy, else the first.
 
@@ -2489,6 +2498,12 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
             _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "value", 1, own,
                         [[x] for x in blender_import.cloth_particle_stamps(mo, len(verts), nth)])
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
+    if me.attributes.get(MODEL_ATTR) is not None:
+        number = model_number(digest, obj["vtmb_index"])
+        others = scratch_mod.vertices_of_other_models(me) - set(own)
+        _set_points(me, MODEL_ATTR, "value", 1,
+                    {b: 0 for b in range(len(me.vertices)) if b not in others}, [[number]])
+        me[MODEL_ATTR] = number
     # A placement an earlier export wrote stands between the file's normals and the mesh's.
     if "normals" in wrote and ("positions" in wrote or PLACEMENT_KEY not in obj):
         normals = [v.normal for v in verts]
@@ -3295,7 +3310,9 @@ def _must_rebuild(obj, model, fields, donor_faces=None, box=None, donor_meshes=N
     # index would write each Blender vertex onto another file vertex.
     if obj.get("vtmb_appended"):
         return True
-    if len(me.vertices) != model.numvertices:
+    from . import blender_scratch as scratch_mod
+    # As many vertices joined as were deleted leave the count as it was.
+    if len(me.vertices) != model.numvertices or scratch_mod.vertices_of_other_models(me):
         return True
     if donor_faces is not None and _scene_faces(me) != donor_faces:
         return True
