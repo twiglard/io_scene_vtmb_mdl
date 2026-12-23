@@ -3584,6 +3584,7 @@ class _Block(object):
     channel = M.Mdl.channel
     anim_channels = M.Mdl.anim_channels
     local_pose = M.Mdl.local_pose
+    path = "<animation block>"
 
     def __init__(self, data, bones):
         self.d = data
