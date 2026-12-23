@@ -1622,9 +1622,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     "leaving it alone leaves it describing the old geometry, which is "
                     "what the report warns about. It caps bones at two per triangle "
                     "where the .dx80.vtx allows nine, so it is revised from its own copy "
-                    "and not derived from the other one. An export over the source that "
-                    "changes how many meshes a model has writes it anew from the "
-                    ".dx80.vtx with this off too. Nothing happens when no "
+                    "and not derived from the other one. An export that changes how many "
+                    "meshes a model has writes the one beside the exported .mdl anew from "
+                    "the .dx80.vtx with this off too. Nothing happens when no "
                     ".dx7_2bone.vtx sits beside the source")
     write_cloth: bpy.props.BoolProperty(
         name="Cloth from the scene", default=True,
@@ -2563,12 +2563,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         vtx = r.get("vtx")
         for x in ([vtx] if vtx is not None else []) + list(r.get("vtx_more") or ()):
             if x.get("replaced"):
-                _was, why = x["replaced"]
-                self.report({"WARNING"}, "%s written from %s in place of the one beside "
-                                         "the source, %s"
+                _name, which = x["replaced"]
+                self.report({"WARNING"}, "%s written from %s in place of the one %s"
                             % (os.path.basename(x["path"]),
                                "the scene's meshes" if r.get("vtx_from_scene")
-                               else "the .dx80.vtx's triangles", why))
+                               else "the .dx80.vtx's triangles", which))
         if vtx is not None:
             self.report({"INFO"}, "%s rewritten, %d bytes over %d strip groups"
                         % (os.path.basename(vtx["path"]), vtx["bytes"], vtx["groups"]))

@@ -12648,11 +12648,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # to the .mdl's numbering, and a group without flag 0x02 carries the bone id per vertex.
     # `vtx_rebuild.revise` rebinds all of them off the model as written whether or not a cell
     # was named, so an empty face map is the whole of what either needs.
-    replaced = {f: (os.path.basename(p), "which was cut off before its checksum" if got is None
-                    else "whose checksum %#x was another model's" % got)
+    replaced = {f: (os.path.basename(p), "beside the source, "
+                    + ("which was cut off before its checksum" if got is None
+                       else "whose checksum %#x was another model's" % got))
                 for f, p, got, _w in mismatched}
     replaced.update((f, (os.path.basename(vtx_path(source, f)),
-                         "which did not go with this .mdl")) for f in faults)
+                         "beside the source, which did not go with this .mdl")) for f in faults)
     own = [f for f in vtx_flavours if f not in replaced]
     if rewrite:
         flavours = [f for f in VTX_FLAVOURS
@@ -12666,18 +12667,21 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                        or meshes_to_redeal or unflexed_records(source, data, own, drops))
                    else [])
     remade = []
+    is_over_source = same_file(source, dest)
+    dx7_at = (donor_vtx(source, "dx7_2bone") if is_over_source
+              else vtx_path(dest, "dx7_2bone"))
     if (dx7 and mismatched_dx7 == "remake") or fault_answer == "remake":
         at = next((x["path"] for x in touched if x["flavour"] == "dx80"), donor_vtx(source))
         remade = remake_vtx(dest, data, at, ["dx7_2bone"], replaced)
-    elif (same_file(source, dest) and [x["flavour"] for x in touched] == ["dx80"]
-          and "dx7_2bone" not in replaced and os.path.exists(donor_vtx(source, "dx7_2bone"))
-          and [[len(mr.kids) for mr in bp.kids] for bp in d.bodyparts]
-          != [[len(mo.meshes) for mo in bp.models] for bp in m.bodyparts]):
+    elif ([x["flavour"] for x in touched] == ["dx80"] and "dx7_2bone" not in replaced
+          and os.path.exists(dx7_at) and vtxw_mod.vtx_fault(
+              mdl_mod.Mdl("<written>", data=data), dest, dx7_at) is not None):
         # Left as it is, it would be another model's to the next import and export.
         replaced["dx7_2bone"] = (
-            os.path.basename(vtx_path(source, "dx7_2bone")),
-            "since a model now has another number of meshes and the old file no longer goes "
-            "with this .mdl")
+            os.path.basename(dx7_at),
+            "beside the source, since a model now has another number of meshes and the old file "
+            "no longer goes with this .mdl" if is_over_source else
+            "that was there, which no longer goes with this .mdl")
         # Its two-bone strips can pass a limit the .dx80.vtx keeps; `stale` then names it.
         with contextlib.suppress(ValueError):
             remade = remake_vtx(dest, data, touched[0]["path"], ["dx7_2bone"], replaced)
