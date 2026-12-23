@@ -12,7 +12,15 @@ plans/vtx-format.md; the reader is vtx.py.
 """
 
 import itertools
+import os
 import struct
+import sys
+
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import mdl as M
+else:
+    from . import mdl as M
 
 VTX_VERSION = 107
 
@@ -500,8 +508,8 @@ def vtx_fault(mdl, mdl_name, path=None, data=None):
     out still carries the right one. The counts agree in all 8875 shipped pairs."""
     try:
         v = VtxFile(path, data)
-    except (ValueError, IndexError, struct.error) as exc:
-        return "cannot be read (%s)" % exc
+    except (OSError, ValueError, IndexError, struct.error) as exc:
+        return "cannot be read (%s)" % M.why_unreadable(exc)
     for i in range(max(len(v.bodyparts), len(mdl.bodyparts))):
         drawn = v.bodyparts[i].models if i < len(v.bodyparts) else ()
         models = mdl.bodyparts[i].models if i < len(mdl.bodyparts) else ()

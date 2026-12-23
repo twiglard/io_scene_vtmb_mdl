@@ -1779,15 +1779,16 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     pass
         self.asked_was = ";".join(getattr(self, prop) for prop in _ASKED)
         base, why = _base_from(self, context)
+        rows = []
         if base:
             try:
                 _cached_mdl(base)
+                blender_export.find_donor_vtx(
+                    base, blender_import.Content(paths.roots(base, *_prefs(context))))
+                rows = blender_export.mismatched_vtx_files(base)
             except mdl.UnreadableFile as exc:
                 self.report({"ERROR"}, "refused: %s" % exc)
                 return {"CANCELLED"}
-            blender_export.find_donor_vtx(
-                base, blender_import.Content(paths.roots(base, *_prefs(context))))
-        rows = blender_export.mismatched_vtx_files(base) if base else []
         dx80 = [r for r in rows if r[0] == "dx80"]
         dx7 = [] if dx80 else [r for r in rows if r[0] == "dx7_2bone"]
         if dx80 and self.mismatched_vtx == "STOP":

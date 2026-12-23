@@ -27,6 +27,15 @@ class UnreadableFile(ValueError):
         self.path, self.reason = path, reason
 
 
+def why_unreadable(exc):
+    """The reason to give for a file whose opening or parsing raised `exc`."""
+    if isinstance(exc, OSError):
+        return exc.strerror or str(exc)
+    if isinstance(exc, (LookupError, struct.error)):
+        return "data it should hold lies past its end"
+    return str(exc) or type(exc).__name__
+
+
 @contextlib.contextmanager
 def raising_unreadable_file(path, kind):
     """`UnreadableFile` in place of what opening or parsing a missing or damaged file raises."""
@@ -35,13 +44,12 @@ def raising_unreadable_file(path, kind):
     except UnreadableFile:
         raise
     except OSError as exc:
-        raise UnreadableFile(path, kind, exc.strerror or exc) from exc
+        raise UnreadableFile(path, kind, why_unreadable(exc)) from exc
     except (ValueError, LookupError, struct.error) as exc:
         # "<written>" and the like are bytes the addon made, whose errors keep their traceback.
         if str(path).startswith("<"):
             raise
-        raise UnreadableFile(path, kind, exc if isinstance(exc, ValueError) else
-                             "data it should hold lies past its end") from exc
+        raise UnreadableFile(path, kind, why_unreadable(exc)) from exc
 
 
 MAGIC = b"IDST"

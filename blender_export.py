@@ -9873,7 +9873,7 @@ def find_donor_vtx(source, content):
 
 
 def _header_u32(path, at):
-    with open(path, "rb") as f:
+    with mdl_mod.raising_unreadable_file(path, os.path.splitext(path)[1]), open(path, "rb") as f:
         head = f.read(at + 4)
     return struct.unpack_from("<I", head, at)[0] if len(head) >= at + 4 else None
 
@@ -10173,7 +10173,7 @@ def donor_phy(source, content=None):
             return None, None
         if blob is not None:
             return src, blob
-    with open(src, "rb") as f:
+    with mdl_mod.raising_unreadable_file(src, "collision file"), open(src, "rb") as f:
         return src, f.read()
 
 
@@ -11030,7 +11030,7 @@ def scene_collision_text(arm_obj, source=None, content=None):
         try:
             _where, data = donor_phy(source, content)
             was = phy_mod.collision_text(data) if data is not None else None
-        except (OSError, phy_mod.PhyError):
+        except phy_mod.PhyError:
             pass
     crc = collision_crc(s)
     if s != was and (crc is None or t.get("vtmb_phy_crc") != crc):
@@ -11317,10 +11317,7 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
     gone. With no hull object and every solid's bone deleted no `.phy` can be written, and
     that answer raises `_HullsNotWritten`."""
     objs = hull_objects(arm_obj)
-    try:
-        where, data = donor_phy(source, content)
-    except OSError:
-        data = None
+    where, data = donor_phy(source, content)
     if data is None:
         return None
     if not objs or not arm_obj.get("vtmb_phy_solids"):
@@ -11504,7 +11501,7 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
                 out = phy_mod.with_collision_text(out, collision)
                 retext = (phy_mod.break_count(was), phy_mod.break_count(collision))
         out, tagged = phy_mod.tag_solids(out)
-    except (OSError, phy_mod.PhyError) as e:
+    except phy_mod.PhyError as e:
         return {"data": None, "renamed": [], "dropped": [], "moved": [], "added": [],
                 "rebuilt": [], "edited": [], "collision": None, "copied": None,
                 "joined": None, "placed": {},
@@ -11594,10 +11591,7 @@ def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, con
     old_names = [g["name"] for g in removed or ()] + [a for a, _ in renamed or ()]
     cited = phy_bone_names(dest, old_names)
     if cited is None and same_file(source, dest):
-        try:
-            _where, data = donor_phy(source, content)
-        except OSError:
-            data = None
+        _where, data = donor_phy(source, content)
         if data is not None:
             cited = phy_bone_names(dest, old_names, data)
     if cited is None:
