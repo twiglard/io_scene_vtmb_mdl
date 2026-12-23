@@ -1044,17 +1044,31 @@ def _eyeball_empty(m, e, model, arm_obj, name, scale, dbs):
     return obj
 
 
-def _vtx_faults(m, content, path, blob):
-    """(`vtx_write.vtx_fault` of the .vtx the faces come from, [that of each other flavour of
-    `m` that has one])."""
-    name = os.path.basename(m.path)
-    others = []
+def _own_vtx(m, path, blob):
+    """(the `vtx.Vtx` of a .vtx that goes with `m`, None), or (None, why it does not)."""
+    try:
+        v = vtx_mod.Vtx(path, blob)
+    except Exception as exc:
+        # The bones and the animations are in the .mdl and are readable, so a broken
+        # companion costs the geometry and not the import.
+        return None, "%s does not parse: %s: %s" % (path, type(exc).__name__, exc)
+    if v.checksum != m.checksum:
+        return None, ("checksum mismatch: %s %#x vs .mdl %#x -- they are not a pair"
+                      % (os.path.basename(path), v.checksum & 0xffffffff,
+                         m.checksum & 0xffffffff))
+    why = vtxw_mod.vtx_fault(m, os.path.basename(m.path), os.path.basename(path), path, blob)
+    return (None, why) if why else (v, None)
+
+
+def _vtx_faults(m, content, but):
+    """[`vtx_write.vtx_fault` of each .vtx of `m` that has one], outside the paths `but`."""
+    out = []
     for suffix in vtx_mod.SUFFIXES:
         at, data = content.companion(m, (suffix,))
-        if at is not None and at != path:
-            why = vtxw_mod.vtx_fault(m, name, os.path.basename(at), at, data)
-            others += [why] if why else []
-    return vtxw_mod.vtx_fault(m, name, os.path.basename(path), path, blob), others
+        if at is not None and at not in but:
+            why = vtxw_mod.vtx_fault(m, os.path.basename(m.path), os.path.basename(at), at, data)
+            out += [why] if why else []
+    return out
 
 
 def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
@@ -1074,21 +1088,20 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
         return [], "%s. %s %s its checksum %#x, and neither the import nor the game reads " \
             "%s" % (why, names, "has" if len(near) == 1 else "have", ck,
                     "it" if len(near) == 1 else "them")
-    try:
-        v = vtx_mod.Vtx(path, blob)
-    except Exception as exc:
-        # The bones and the animations are in the .mdl and are readable, so a broken
-        # companion costs the geometry and not the import.
-        return [], "%s does not parse: %s: %s" % (path, type(exc).__name__, exc)
-    if v.checksum != m.checksum:
-        return [], ("checksum mismatch: .vtx %#x vs .mdl %#x -- they are not a pair"
-                    % (v.checksum & 0xffffffff, m.checksum & 0xffffffff))
-    fault, others = _vtx_faults(m, content, path, blob)
-    if fault:
+    passed_over = None
+    v, fault = _own_vtx(m, path, blob)
+    if v is None:
+        passed_over = path
+        path, blob = content.companion(m, (".dx7_2bone.vtx",))
+        if path is not None and path != passed_over:
+            v, _why = _own_vtx(m, path, blob)
+    faults = [fault] if fault else []
+    faults += _vtx_faults(m, content, (passed_over, path if v else None))
+    if v is None:
         return [], ("%s. No faces were imported, so the scene has the bones and animations and "
                     "no mesh of this model. Put back the .vtx that goes with this .mdl, or the "
                     ".mdl that goes with this .vtx, and import it again"
-                    % ". ".join([fault] + others))
+                    % ". ".join(faults))
 
     models = [(bp, mo) for bp in m.bodyparts for mo in bp.models]
     faces_by_model = {}
@@ -1267,9 +1280,13 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
                      "does not hold" % nflexdrop)
     if cloth_notes:
         note = "; ".join(([note] if note else []) + cloth_notes)
-    if others:
-        note = "%s. The faces came from %s, so the scene lacks nothing%s" % (
-            ". ".join(others), os.path.basename(path), "; " + note if note else "")
+    if faults:
+        dx80 = passed_over is not None and passed_over.lower().endswith(".dx80.vtx")
+        note = "%s. The faces came from %s, so the scene lacks nothing%s%s" % (
+            ". ".join(faults), os.path.basename(path),
+            ". The game still opens the .dx80.vtx: answer the export's question with \"%s\" to "
+            "put it right" % export_mod.REWRITE_VTX_CHOICE[1] if dx80 else "",
+            "; " + note if note else "")
     return objs, note
 
 
