@@ -10897,6 +10897,46 @@ def hull_unchanged(obj, s, scale):
     return loose_parts(me) == [list(range(a, b)) for a, b in zip(starts, ends)]
 
 
+def _hull_positions(obj):
+    """`obj`'s vertex positions in its solid's space, in scene units, x, y, z in turn."""
+    return _moved_points(hull_matrix(obj), _mesh_co(obj.data))
+
+
+def stamp_hull_positions(arm_obj):
+    """`vtmb_phy_orig_co` on each hull: where its vertices are now, which the file holds."""
+    for o in hull_objects(arm_obj):
+        o["vtmb_phy_orig_co"] = _hull_positions(o)
+
+
+def is_hull_as_stamped(obj):
+    """Whether `obj`'s vertices are where `stamp_hull_positions` last saw them, False for a
+    hull it never saw: one made in the scene, or by an import of an older addon."""
+    from . import blender_scratch as scratch_mod
+    was, now = obj.get("vtmb_phy_orig_co"), _hull_positions(obj)
+    return (was is not None and len(was) == len(now)
+            and all(abs(a - b) <= scratch_mod.HOME_TOL for a, b in zip(was, now)))
+
+
+def has_moved_geometry(arm_obj, obj):
+    """Whether the mesh `obj` has a vertex where the import did not put it, or has gained or
+    lost one. False for a mesh that no import stamped."""
+    from . import blender_scratch as scratch_mod
+    tags, home = scratch_mod.stamped_tags(obj.data), obj.get("vtmb_orig_co")
+    if tags is None or home is None:
+        return False
+    if -1 in tags or len(set(tags)) * 3 != len(home):
+        return True
+    held, rel = obj.get(PLACEMENT_KEY), placement_on(arm_obj, obj)
+    if held is not None:
+        home = _moved_points(mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)]),
+                             list(home))
+    co = _mesh_co(obj.data)
+    if rel is not None:
+        co = _moved_points(rel, co)
+    return any(abs(home[tag * 3 + k] - co[i * 3 + k]) > scratch_mod.HOME_TOL
+               for i, tag in enumerate(tags) for k in range(3))
+
+
 class _HullsNotWritten(SceneRefused):
     """The user answered that no hull edit is written: the donor's `.phy` stays as the file
     has it, or with no donor none is written."""
@@ -13241,6 +13281,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             hulls_dropped = [o for o in restamp_hulls(arm_obj, phy_rewrite["data"],
                                                       phy_rewrite["ordinals"])
                              if o.name not in _hulls_left_out]
+            stamp_hull_positions(arm_obj)
             if built is not None:
                 arm_obj["vtmb_phy_solids"] = 1
         if hulls or built is not None:

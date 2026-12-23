@@ -2788,7 +2788,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "%s names bone %r, which this export removes, so its solid "
                             "will not be found and that part of the ragdoll will not be "
                             "created" % (phy["file"], a))
-            if phy["geometry"] and not phy["renamed"] and not phy["removed"]:
+            if (phy["geometry"] and not phy["renamed"] and not phy["removed"]
+                    and not (phy["rebuilt"] or phy["added"] or phy["built"])):
                 self.report({"WARNING"},
                             "%s keeps the hulls the collision objects hold, and the engine "
                             "never compares them with the mesh: edit those (an import with "
@@ -3439,6 +3440,11 @@ def _report_scratch_phy(op, phy):
                        phy["breaks"], "" if phy["breaks"] == 1 else "s"))
         if phy["joined"]:
             _report_joined(op, "the .phy", phy["joined"])
+        if phy["geometry"]:
+            op.report({"WARNING"},
+                      "the .phy holds the hulls of the collision objects, which were not edited "
+                      "with the mesh, and the engine never compares the two: edit those "
+                      "objects for collision to follow the new geometry")
         _report_answered_hulls(op, phy)
 
 

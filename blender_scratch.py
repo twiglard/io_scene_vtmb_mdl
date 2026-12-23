@@ -2525,6 +2525,10 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     if phy is not None:
         phy = {k: phy[k] for k in ("solids", "joints", "totalmass", "parts", "breaks",
                                    "joined")}
+        phy["geometry"] = (
+            any(export_mod.has_moved_geometry(arm_obj, o) for o in mesh_objs)
+            and all(export_mod.is_hull_as_stamped(o) for o in export_mod.hull_objects(arm_obj)
+                    if o.name not in export_mod._hulls_left_out))
         phy["hulls_left_out"] = sorted(export_mod._hulls_left_out)
         phy["hull_pieces"] = sorted(export_mod._hull_pieces)
     else:

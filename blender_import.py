@@ -989,6 +989,7 @@ def build_hulls(context, m, arm_obj, name, scale, content):
         made.append(obj)
     if every:
         arm_obj["vtmb_phy_solids"] = 1
+    export_mod.stamp_hull_positions(arm_obj)
     return made, None
 
 
