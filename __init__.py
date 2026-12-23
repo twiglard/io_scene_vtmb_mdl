@@ -648,6 +648,22 @@ def _report_unfitted(op, names):
                  blender_export.listed(names)))
 
 
+def _report_file_travel(op, rows):
+    """Name the actions made in Blender that `replacing_poses` wrote with the file's movement
+    blocks: `rows` is `ActionSampler.file_travel`."""
+    for travels, level, text in (
+            (False, "WARNING", "made in place, so the engine moves the character as far as the "
+             "replaced animation of the file does: %s. To write it without that movement, set "
+             "Root motion to \"Nothing moves\""),
+            (True, "INFO", "the engine moves the character as the replaced animation of the file "
+             "does, and the skeleton goes the rest of the action's own way: %s. To have the "
+             "engine follow the action, set Root motion to \"Engine carries the character\"")):
+        got = ["%s, %.4g units" % (name, dist) for name, dist, own in rows or () if own == travels]
+        if got:
+            op.report({level}, text % blender_export.listed(got, "; ")
+                      + " in the Dope Sheet's sidebar, VTMB tab")
+
+
 def _report_unkeyed_pose(op, got):
     if got:
         op.report({"WARNING"}, "not written: %s. The written animation holds them at rest "
@@ -2370,6 +2386,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             blender_export.picked_model_objects.clear()
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
+        _report_file_travel(self, r.get("file_travel"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))

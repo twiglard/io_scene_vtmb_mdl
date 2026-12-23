@@ -1064,7 +1064,8 @@ class ActionSampler:
     chose to write that. `moving_object` names those whose object motion is left out,
     `scaling_object` those that scale the object, which no animation holds, `scaled_motion`
     those whose object motion is written off a scaled object, and `unwritable` those `assign`
-    returned False for.
+    returned False for. `file_travel` is (name, how far along the ground, does it travel
+    itself) for each action made in Blender written with the file's movement blocks.
     """
 
     def __init__(self, context, arm_obj):
@@ -1072,6 +1073,7 @@ class ActionSampler:
         self.saved = self.unkeyed_pose = None
         self.others, self.moving_object, self.object_motion = {}, [], False
         self.scaling_object, self.scaled_motion, self.unwritable = [], [], []
+        self.file_travel = []
 
     def __enter__(self):
         return self
@@ -5647,6 +5649,20 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
     return rows
 
 
+def is_made_in_place(path, travel):
+    """Whether an action whose root is at `path[i]` on frame i stays in place for the movement
+    blocks of an animation that carry it `travel` along the ground.
+
+    With their blocks taken out, the 286 walks, runs and combat steps shipped with one end at
+    most 0.03 of the travel from their start and never get over 0.54 of it away. Of all 1043
+    animations with a block, 1014 stay within the bounds here.
+    """
+    def ground(p):
+        return math.dist(p[:2], path[0][:2])
+
+    return ground(path[-1]) <= 0.15 * travel and max(map(ground, path)) <= 0.6 * travel
+
+
 def replacing_poses(context, arm_obj, m, frames, scale, anim, action, mode, sampler,
                     root_motion_in_keys=True, keep_missing=False):
     """(poses, movements) of the assigned action written over `anim`. `movements` is None
@@ -5668,21 +5684,25 @@ def replacing_poses(context, arm_obj, m, frames, scale, anim, action, mode, samp
         movements, poses = write_mod.extract_root_motion(m, poses)
         return poses, movements if mode == "extract" else []
     blocks = None
-    if anim.movements and (in_keys is None or anim.movements[-1].endframe != last):
+    is_own = in_keys is None
+    if anim.movements and (is_own or anim.movements[-1].endframe != last):
         poses = read()
-        ends = poses and in_keys is None and read(frames=action_frames(action))
-        if poses is None or ends is None:
+        start, end = action_frames(action)
+        whole = (poses if not is_own or (frames[0], frames[-1]) == (start, end)
+                 else read(frames=range(start, end + 1)))
+        if poses is None or whole is None:
             return None, None
-        path = [p[0][0] for p in poses]
-        if in_keys is None:
-            # Only its path says whether it travels itself or stays in place for the blocks.
-            # 16 of 1044 shipped roots in place end over a quarter of the block's way off.
-            in_keys = (math.dist(ends[0][0][0][:2], ends[-1][0][0][:2])
-                       > 0.25 * math.hypot(*anim.movements[-1].position[:2]))
+        if is_own:
+            in_keys = not is_made_in_place(
+                [p[0][0] for p in whole],
+                max(math.hypot(*mv.position[:2]) for mv in anim.movements))
         if anim.movements[-1].endframe != last:
-            start, end = action_frames(action)
-            blocks = _fitting_movements(anim, path, in_keys and root_motion_in_keys,
-                                        last >= end - start)
+            blocks = _fitting_movements(anim, [p[0][0] for p in poses],
+                                        in_keys and root_motion_in_keys, last >= end - start)
+        kept = anim.movements if blocks is None else blocks
+        travel = math.hypot(*kept[-1].position[:2]) if kept else 0.0
+        if is_own and travel >= 0.05:
+            sampler.file_travel.append((action.name, travel, bool(in_keys)))
     return read(blocks, bool(in_keys and root_motion_in_keys)), blocks
 
 
@@ -13621,7 +13641,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose,
             "moving_object": sampler.moving_object, "unwritable": sampler.unwritable,
             "scaling_object": sampler.scaling_object, "scaled_motion": sampler.scaled_motion,
-            "bones": len(m.bones),
+            "file_travel": sampler.file_travel, "bones": len(m.bones),
             "mesh": mesh, "scene": scene, "bytes": len(data), "was": len(m.d),
             "anims": len(m.anims), "sequences": len(d.seqs),
             "vtx": vtx, "removed": removed, "added_bones": added_bones,
