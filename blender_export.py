@@ -5057,14 +5057,18 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 # A loose copy an earlier export wrote shadows the pack, as it does in the engine.
                 path, blob = content.find(inc.split("!", 1)[1]) if "!" in inc else (inc, None)
                 m = mdl_mod.Mdl(path or inc, blob)
-            except (OSError, ValueError, TypeError) as exc:
-                out.append((inc, [], "unreadable: %s" % exc))
+            except (mdl_mod.UnreadableFile, TypeError) as exc:
+                out.append((inc, [], "it cannot be read: %s" % getattr(exc, "reason", exc)))
                 continue
             if dest is None:
                 out.append((inc, [], "it is in a pack and no content root holds %s"
                             % os.path.basename(source)))
                 continue
-            bad = verify_writer(bytes(m.d))
+            try:
+                bad = verify_writer(bytes(m.d), m.path)
+            except mdl_mod.UnreadableFile as exc:
+                out.append((inc, [], "it cannot be read: %s" % exc.reason))
+                continue
             if bad:
                 out.append((inc, [], "the writer does not reproduce it: %s" % listed(bad, "; ")))
                 continue
@@ -9714,14 +9718,16 @@ def _apply_events(rec, events):
     return 1
 
 
-def verify_writer(src):
+def verify_writer(src, path="<donor>"):
     """The writer must reproduce this donor before anything from the scene is fed in.
 
     Grades the relayout alone, which is what makes the differences that follow attributable
     to the scene: an edit is an intended difference and would drown the check, so the
     comparison is `emit(from_bytes(x))` against `x` and never against the edited output.
+    `path` is the file a `mdl.UnreadableFile` names where `src` is damaged.
     """
-    d = build_mod.from_bytes(src)
+    with mdl_mod.raising_unreadable_file(path, "model"):
+        d = build_mod.from_bytes(src)
     plain = build_mod.emit(d, drop=leave_out_parts_not_carried(d))
     bad, _n = rebuild_mod.verify(src, plain)
     return bad
@@ -11064,10 +11070,11 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
     objs = _without_left_out(hull_objects(arm_obj))
     if not objs:
         return None
-    _where, data = donor_phy(source, content) if source else (None, None)
+    where, data = donor_phy(source, content) if source else (None, None)
     gone, edit = [], {}
     if data is not None:
-        gone, edit = phy_mod.solid_names(data), phy_mod.text_values(data)[2]
+        with mdl_mod.raising_unreadable_file(where, "collision file"):
+            gone, edit = phy_mod.solid_names(data), phy_mod.text_values(data)[2]
     tail = scene_collision_text(arm_obj, source, content)
     if tail is None:
         tail = phy_mod.collision_text(data).encode("latin-1") if data is not None else b""
@@ -11272,7 +11279,7 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
     that answer raises `_HullsNotWritten`."""
     objs = hull_objects(arm_obj)
     try:
-        _where, data = donor_phy(source, content)
+        where, data = donor_phy(source, content)
     except OSError:
         data = None
     if data is None:
@@ -11308,8 +11315,9 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
     if not arm_obj.get("vtmb_phy_solids"):
         ask("hulls_without_solids", None,
             "the armature has %d collision hull object%s and its import did not make one "
-            "per solid of the file's .phy (Collision was off, or a solid names a bone the "
-            "armature has not got), so none can be matched to its solid. Re-import with "
+            "per solid of the file's .phy (Collision was off, the .phy could not be read, or a "
+            "solid names a bone the armature has not got), so none can be matched to its solid. "
+            "Re-import with "
             "Collision on, or delete the hull objects to keep the .phy as it is"
             % (len(objs), "" if len(objs) == 1 else "s"),
             [("keep", "Keep the file's .phy",
@@ -11317,6 +11325,8 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
               "deleting them would do")])
         return {}
     names = {v: k for k, v in bone_map(m, arm_obj).items()}
+    with mdl_mod.raising_unreadable_file(where, "collision file"):
+        phy_mod.Phy(data)
     return read_hulls(arm_obj, m, data, scale, names, source, d, moves)
 
 
@@ -11734,7 +11744,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "%s: no .dx80.vtx was found beside it to remake the .dx7_2bone.vtx from"
             % os.path.basename(source), [KEEP_DX7_CHOICE])
     if verify:
-        bad = verify_writer(bytes(m.d))
+        bad = verify_writer(bytes(m.d), source)
         if bad:
             raise SceneRefused("the writer does not reproduce %s, so nothing was written: %s"
                                % (os.path.basename(source), listed(bad, "; ")))

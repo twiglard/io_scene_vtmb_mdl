@@ -3243,7 +3243,8 @@ class VTMB_OT_copy_action(bpy.types.Operator):
         try:
             taken = {a.name for a in mdl_mod.Mdl(obj["vtmb_source"]).anims}
         except Exception as exc:
-            self.report({"ERROR"}, "cannot read %s: %s" % (obj["vtmb_source"], exc))
+            self.report({"ERROR"}, "cannot read %s: %s"
+                        % (obj.get("vtmb_source"), getattr(exc, "reason", exc)))
             return {"CANCELLED"}
         # A name the file already has would replace that animation instead of appending.
         base = str(act.get("vtmb_anim_name") or act.name.rpartition("|")[2])

@@ -372,7 +372,8 @@ class OBJECT_OT_vtmb_merge_skeleton(bpy.types.Operator, ImportHelper):
         try:
             m = mdl_mod.Mdl(self.filepath)
         except (OSError, ValueError, struct.error) as exc:
-            self.report({"ERROR"}, "cannot read %s: %s" % (self.filepath, exc))
+            self.report({"ERROR"}, "cannot read %s: %s"
+                        % (self.filepath, getattr(exc, "reason", exc)))
             return {"CANCELLED"}
         try:
             r = merge_skeleton(context, arm, m)

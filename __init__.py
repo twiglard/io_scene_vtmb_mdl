@@ -598,7 +598,8 @@ _MDL_CACHE = {}
 
 def _cached_mdl(path):
     """One parsed Mdl, so the panel can count meshes on every redraw."""
-    key = (path, os.path.getmtime(path))
+    with mdl.raising_unreadable_file(path, "model"):
+        key = (path, os.path.getmtime(path))
     if key not in _MDL_CACHE:
         _MDL_CACHE.clear()
         _MDL_CACHE[key] = mdl.Mdl(path)
@@ -1185,7 +1186,7 @@ def _refused():
     """Every module's `Refused`, looked up at the raise: `register` reloads the modules, and
     a tuple built at import would keep the classes the reload replaced."""
     return (mdl_build.Refused, mdl_rebuild.Refused, blender_scratch.Refused,
-            bone_templates.Refused, cloth.Refused)
+            bone_templates.Refused, cloth.Refused, mdl.UnreadableFile)
 
 
 class VTMB_AddonPreferences(bpy.types.AddonPreferences):
@@ -1316,6 +1317,9 @@ class IMPORT_OT_vtmb_mdl(bpy.types.Operator, ImportHelper):
                 with_phy=self.with_phy, with_anims=self.with_anims, with_chained=self.with_chained,
                 game_root=game_root, mods=mods, extra_roots=extract,
                 use_packs=self.use_packs, root_motion=self.root_motion)
+        except mdl.UnreadableFile as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
         except Exception as exc:
             traceback.print_exc()
             self.report({"ERROR"}, "%s: %s -- traceback on the console"
@@ -1777,6 +1781,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         self.asked_was = ";".join(getattr(self, prop) for prop in _ASKED)
         base, why = _base_from(self, context)
         if base:
+            try:
+                _cached_mdl(base)
+            except mdl.UnreadableFile as exc:
+                self.report({"ERROR"}, "refused: %s" % exc)
+                return {"CANCELLED"}
             blender_export.find_donor_vtx(
                 base, blender_import.Content(paths.roots(base, *_prefs(context))))
         rows = blender_export.mismatched_vtx_files(base) if base else []

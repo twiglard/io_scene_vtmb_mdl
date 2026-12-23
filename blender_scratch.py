@@ -1296,7 +1296,7 @@ class _FileBones(object):
         try:
             m = mdl_mod.Mdl(source) if source else None
         except (OSError, ValueError, struct.error) as exc:
-            self.unread = "%s: %s" % (source, getattr(exc, "strerror", None) or exc)
+            self.unread = "%s: %s" % (source, getattr(exc, "reason", exc))
             m = None
         bones = m.bones if m is not None else []
         # A bone renamed to what the file calls another, deleted one is not that one.

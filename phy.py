@@ -170,7 +170,9 @@ class Surface:
         if len(starts) != 1:
             raise PhyError(f"ledges point at {len(starts)} point arrays")
         self.points_offset = starts.pop()
-        n = 1 + max(i for l in self.ledges for i in l.point_indices())
+        n = 1 + max((i for l in self.ledges for i in l.point_indices()), default=-1)
+        if not n:
+            raise PhyError("no ledge has a triangle")
         if self.points_offset < 0 or self.points_offset + n * POINT.size > size:
             raise PhyError(f"{n} points at {self.points_offset} overrun the surface")
         self.points = [POINT.unpack_from(view, self.points_offset + POINT.size * i)

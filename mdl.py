@@ -5,6 +5,7 @@ Clean room: written from the disassembly and from parsing shipped files. Format
 evidence is in plans/todo-ghidra-vtmb-recon.md sections 19 and 21.
 """
 
+import contextlib
 import math
 import os
 import re
@@ -16,6 +17,32 @@ if __package__ in (None, ""):
     import normal_table as NT
 else:
     from . import normal_table as NT
+
+
+class UnreadableFile(ValueError):
+    """The file at `path` cannot be read as a `kind`, and `reason` says why."""
+
+    def __init__(self, path, kind, reason):
+        ValueError.__init__(self, "%s cannot be read as a %s: %s" % (path, kind, reason))
+        self.path, self.reason = path, reason
+
+
+@contextlib.contextmanager
+def raising_unreadable_file(path, kind):
+    """`UnreadableFile` in place of what opening or parsing a missing or damaged file raises."""
+    try:
+        yield
+    except UnreadableFile:
+        raise
+    except OSError as exc:
+        raise UnreadableFile(path, kind, exc.strerror or exc) from exc
+    except (ValueError, LookupError, struct.error) as exc:
+        # "<written>" and the like are bytes the addon made, whose errors keep their traceback.
+        if str(path).startswith("<"):
+            raise
+        raise UnreadableFile(path, kind, exc if isinstance(exc, ValueError) else
+                             "data it should hold lies past its end") from exc
+
 
 MAGIC = b"IDST"
 VERSION = 2531
@@ -676,22 +703,26 @@ class Vertex:
 class Mdl:
     def __init__(self, path, data=None):
         self.path = path
-        if data is None:
-            with open(path, "rb") as f:
-                data = f.read()
-        self.d = data
+        with raising_unreadable_file(path, "model"):
+            if data is None:
+                with open(path, "rb") as f:
+                    data = f.read()
+            self.d = data
+            self._read()
+
+    def _read(self):
         d = self.d
         if d[0:4] != MAGIC:
-            raise ValueError("not an MDL: magic is %r" % d[0:4])
+            raise ValueError("it starts with %r, and a .mdl with %r" % (bytes(d[0:4]), MAGIC))
         self.version = struct.unpack_from("<i", d, 4)[0]
         if self.version != VERSION:
-            raise ValueError("expected STUDIO_VERSION %d, got %d"
-                             % (VERSION, self.version))
+            raise ValueError("it is of .mdl version %d, and this game's models are of version %d"
+                             % (self.version, VERSION))
         self.checksum = struct.unpack_from("<i", d, 8)[0]
         self.name = self._cstr(12)
         self.length = struct.unpack_from("<i", d, HDR_LENGTH)[0]
         if self.length > len(d):
-            raise ValueError("header length %d exceeds file size %d"
+            raise ValueError("its header gives a length of %d bytes and the file has %d"
                              % (self.length, len(d)))
         self.trailer = d[self.length:]
         self.eyeposition = struct.unpack_from("<3f", d, HDR_EYEPOSITION)
@@ -1261,6 +1292,10 @@ class Mdl:
 
     def vertices(self, model):
         """Decoded vertices for one model, in model.vertexbase order."""
+        with raising_unreadable_file(self.path, "model"):
+            return self._vertices(model)
+
+    def _vertices(self, model):
         d, out = self.d, []
         stride = VERTEX_STRIDE.get(model.filetype)
         if stride is None:
@@ -1333,10 +1368,11 @@ class Mdl:
         if anim.base != self._chan_base:
             self._chan, self._chan_base = {}, anim.base
             d, nf, tab = self.d, max(1, anim.numframes), []
-            for b in self.bones:
-                o = anim.base + b.index * ANIM_STRIDE
-                offs = struct.unpack_from("<7i", d, o + 4)
-                tab.append([self.channel(o + x, nf) if x else None for x in offs])
+            with raising_unreadable_file(self.path, "model"):
+                for b in self.bones:
+                    o = anim.base + b.index * ANIM_STRIDE
+                    offs = struct.unpack_from("<7i", d, o + 4)
+                    tab.append([self.channel(o + x, nf) if x else None for x in offs])
             self._chan_table = tab
         return self._chan_table
 

@@ -50,6 +50,7 @@ class Content:
     def __init__(self, roots, use_packs=True):
         self.roots = list(roots)
         self.packs = [_packs(r) if use_packs else None for r in self.roots]
+        self.unreadable = {}    # {relative path: why} of each file `mdl` could not read
 
     def find(self, rel):
         """(path, bytes or None). The bytes are set only for a pack hit, where path is
@@ -95,7 +96,8 @@ class Content:
             return None
         try:
             m = mdl_mod.Mdl(path, blob)
-        except (OSError, ValueError):
+        except mdl_mod.UnreadableFile as exc:
+            self.unreadable[rel] = exc.reason
             return None
         m.rel = rel
         return m
@@ -1610,7 +1612,8 @@ def action_name(m, src, a):
 
 def chain(m, content, seen=None):
     """Included models depth first, loaded lazily so a filled quota stops the walk.
-    Yields (relative path, model or None); None means it is on no content root."""
+    Yields (relative path, model or None); None means it is on no content root, or is in
+    `content.unreadable`."""
     if seen is None:
         seen = set()
         own = getattr(m, "rel", None) or paths_mod.relative(m.path, content.roots)
@@ -1704,9 +1707,16 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
     # Over what was imported, not over m.anims: a chained import's actions come mostly from
     # included files, and the export dialogs seed Root motion from this count.
     arm_obj["vtmb_movement_anims"] = sum(1 for _, a in wanted if a.movements)
-    if missing:
+    damaged = [rel for rel in missing if rel in content.unreadable]
+    absent = [rel for rel in missing if rel not in content.unreadable]
+    if absent:
         note = "%d chained model(s) not found on any content root: %s" \
-            % (len(missing), export_mod.listed(missing))
+            % (len(absent), export_mod.listed(absent))
+        warning = "%s; %s" % (warning, note) if warning else note
+    if damaged:
+        note = "%d chained model(s) cannot be read, so their animations are not imported: %s" \
+            % (len(damaged), export_mod.listed("%s (%s)" % (rel, content.unreadable[rel])
+                                               for rel in damaged))
         warning = "%s; %s" % (warning, note) if warning else note
 
     # Flattened because a Blender ID property takes no nested list. Slots built from row N
