@@ -145,6 +145,8 @@ picked_model_objects = set()
 _unwritten_files = {}
 # {object pointer: its own mesh} while `placed` has a temporary copy of that mesh on the object.
 _scene_mesh_by_object = {}
+# {object pointer: `_normals_not_set` of its mesh as the scene has it} during `placed`.
+_normals_by_object = {}
 # {object pointer: `slot_faces` of its mesh} from before `placed` moved the mesh.
 _slot_faces_by_object = {}
 # {mesh pointer: (the import's normals, `_live_normals`)} from before `placed` moved the mesh.
@@ -1751,8 +1753,9 @@ def _flipped_corners(me):
     return [p.loop_start + (-i % p.loop_total) for p in me.polygons for i in range(p.loop_total)]
 
 
-def _normals_to_set_again(me):
-    """`_corner_normals`, with the import's own normal at each corner within the rounding of
+def _normals_to_set_again(me, shown=()):
+    """`_corner_normals`, with the stashed normal at each corner of the vertices `shown`, which
+    `_show_normals` set, and the import's own at each other corner within the rounding of
     custom normals of it, since setting a normal again rounds it a second time. A dead corner
     gets the normal of another corner of its vertex, else the import's. A vertex an edit added
     keeps Blender's, since its stash is what the last export wrote, rounded once more each time."""
@@ -1766,8 +1769,8 @@ def _normals_to_set_again(me):
     for i, vi in enumerate(corner_verts):
         want = mdl_mod.unit_normal(stash[vi]) if stash else ()
         if i not in dead:
-            if any(want) and all(abs(a - b) <= NORMAL_NOISE
-                                 for a, b in zip(nor[i * 3:i * 3 + 3], want)):
+            if any(want) and (vi in shown or all(
+                    abs(a - b) <= NORMAL_NOISE for a, b in zip(nor[i * 3:i * 3 + 3], want))):
                 nor[i * 3:i * 3 + 3] = array.array("f", want)
             live.setdefault(vi, nor[i * 3:i * 3 + 3])
     for i in dead:
@@ -1777,16 +1780,16 @@ def _normals_to_set_again(me):
     return nor
 
 
-def _transform_mesh(me, rel):
+def _transform_mesh(me, rel, shown=()):
     """`me` through `rel`, shaded as the viewport shades an object moved by `rel`. A mirror
     winds each face the other way so it still faces out. Blender keeps custom normals relative
     to the faces, which a mirror or a non-uniform scale bends. Any other move rounds the
     positions, which can turn a face of almost no area by any angle. So the normals are set
-    again after every move."""
+    again after every move. `shown` is `_normals_to_set_again`'s."""
     mirrored = rel.determinant() < 0
     turned = None
     if me.has_custom_normals:
-        turned = _turned_normals(rel, _normals_to_set_again(me))
+        turned = _turned_normals(rel, _normals_to_set_again(me, shown))
     me.transform(rel, shape_keys=True)
     if mirrored:
         me.flip_normals()
@@ -1975,7 +1978,15 @@ def _restore_applied_normals(obj, move, stash):
     is_bending = mirrored or _has_nonuniform_scale(move)
     if not is_bending and not off:
         return None
+    angles, stamped = _corner_angles(me), _corner_angles(me, ANGLES_ATTR)
     me.normals_split_custom_set(out)
+    if stamped is not None:
+        # The angles of a corner on which no normal was set are no edit now either.
+        now = _corner_angles(me)
+        for i in range(0, len(now), 2):
+            if angles[i:i + 2] == stamped[i:i + 2]:
+                stamped[i:i + 2] = now[i:i + 2]
+        me.attributes[ANGLES_ATTR].data.foreach_set("value", stamped)
     if not is_bending:
         return len(off), 0
     drawn = {vi for i, vi in enumerate(corner_verts) if i not in dead}
@@ -2022,6 +2033,107 @@ def _take_applied_transform(obj):
             o[PLACEMENT_KEY] = [x for row in held for x in row]
 
 
+def _vertices_off_home(obj):
+    """({vertex: its position in the file}, the vertices of `obj`'s mesh that aren't there, an
+    added one among them), both empty for a mesh the import didn't stamp."""
+    from . import blender_scratch as scratch_mod
+    me, home = obj.data, list(obj.get("vtmb_orig_co") or ())
+    at = {vi: mathutils.Vector(home[j * 3:j * 3 + 3])
+          for j, vi in (scratch_mod.identity_map(obj, me) or {}).items()
+          if j * 3 + 3 <= len(home)}
+    if not at:
+        return {}, set()
+    # A quantised model holds a position no closer than a step of its box.
+    steps = mdl_mod.QUANT_MAX.get(obj.get("vtmb_filetype"), 1e5)
+    near = max(max(p[c] for p in at.values()) - min(p[c] for p in at.values())
+               for c in range(3)) / steps
+    near = max(near, 1e-5 * max(1.0, max(abs(c) for c in home)))
+    return at, {v.index for v in me.vertices if v.index not in at
+                or max(abs(c) for c in v.co - at[v.index]) > near}
+
+
+def _smooth_normal(faces, vi, at):
+    """The mean normal of `faces` around vertex `vi`, weighted by the angle each has there, with
+    the vertices at `at`."""
+    out = mathutils.Vector()
+    for face in faces:
+        i, normal = face.index(vi), mathutils.Vector()
+        for a, b in zip(face, face[1:] + face[:1]):
+            normal += (at[a] - at[face[0]]).cross(at[b] - at[face[0]])
+        sides = at[face[i - 1]] - at[vi], at[face[(i + 1) % len(face)]] - at[vi]
+        if all(side.length for side in sides):
+            out += normal.normalized() * sides[0].angle(sides[1])
+    return out.normalized()
+
+
+def _normals_not_set(obj, fields):
+    """{vertex: the normal to write} for each vertex that shows another normal than the stashed
+    one though none was set on it since `stash_corner_angles`.
+
+    Where no vertex of its faces moved, that is the stashed normal, else that one turned as
+    the smooth normal of its faces turned: a flat face turns its own corners alone, and the
+    mean of a vertex's can then point into the mesh. A vertex whose corners agree, or whose
+    shading was edited, keeps what Blender shows. So does a moved one while positions aren't
+    written or another object shares the mesh, since `_restamp` then stamps half of this."""
+    from . import blender_scratch as scratch_mod
+    me = obj.data
+    angles, stamped = _corner_angles(me), _corner_angles(me, ANGLES_ATTR)
+    stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
+    home, moved = _vertices_off_home(obj)
+    if angles is None or stamped is None or not stash or not home:
+        return {}
+    left_out = scratch_mod._marked_added(me)
+    left_out.update(vi for e in me.edges if e.use_edge_sharp for vi in e.vertices)
+    faces_of, corners_of = {}, {}
+    normals, dead = _corner_normals(me), _dead_loops(me)
+    for p in me.polygons:
+        face = tuple(p.vertices)
+        if p.use_smooth:
+            left_out.update(face)
+        for i, vi in zip(p.loop_indices, face):
+            faces_of.setdefault(vi, []).append(face)
+            if i not in dead:
+                corners_of.setdefault(vi, []).append(normals[i * 3:i * 3 + 3])
+            if angles[i * 2:i * 2 + 2] != stamped[i * 2:i * 2 + 2]:
+                left_out.add(vi)
+
+    def is_shown(vi, normal, eps):
+        return all(abs(a - b) <= eps for n in corners_of[vi] for a, b in zip(n, normal))
+
+    can_turn = {"positions", "normals"} <= set(fields) and not _mesh_sharers(obj)
+    co, out = [v.co for v in me.vertices], {}
+    for vi in corners_of:
+        if vi in left_out or vi not in home or not any(stash[vi]):
+            continue
+        unit, around = mdl_mod.unit_normal(stash[vi]), {u for f in faces_of[vi] for u in f}
+        if moved.isdisjoint(around):
+            if not is_shown(vi, unit, NORMAL_NOISE):
+                out[vi] = stash[vi]
+        elif (can_turn and around <= home.keys()
+              and not is_shown(vi, mdl_mod.unit_normal(scratch_mod._settled_normal(
+                  stash[vi], corners_of[vi])[0]), NORMAL_NOISE)):
+            was, now = (_smooth_normal(faces_of[vi], vi, at) for at in (home, co))
+            if was.length and now.length:
+                out[vi] = tuple(was.rotation_difference(now) @ mathutils.Vector(unit))
+    return out
+
+
+def _show_normals(me, normals):
+    """Set and stash `normals`, {vertex: normal}, on `me`, a temporary copy of a scene's mesh.
+    Every other corner keeps its angles, since setting its normal again would round it."""
+    stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
+    angles, stash = _corner_angles(me), [normals.get(vi, n) for vi, n in enumerate(stash)]
+    me.normals_split_custom_set([stash[loop.vertex_index] for loop in me.loops])
+    now = _corner_angles(me)
+    for loop in me.loops:
+        if loop.vertex_index in normals:
+            i = loop.index * 2
+            angles[i:i + 2] = now[i:i + 2]
+    me.attributes["custom_normal"].data.foreach_set("value", angles)
+    me.attributes[NORMAL_ATTR].data.foreach_set("vector", [c for n in stash for c in n])
+    me.update()
+
+
 @contextlib.contextmanager
 def placed(objs, arm_obj, fields=("positions", "normals")):
     """Each mesh object's transform relative to the armature, baked into its vertices, shape
@@ -2037,11 +2149,14 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     custom normals is moved on a copy too, since the move sets them again. `fields` is
     what the export writes of a mesh, a mirror needing both positions and normals. Without
     positions every move is made on a copy, `_mesh_at_file_placement` reading the original.
+    A mesh with `_normals_not_set` is replaced by a copy that shows them.
     """
     written = {o.as_pointer() for o in objs}
     todo, moved_as_copy = [], set()
+    _normals_by_object.clear()
     for obj in objs:
         _take_applied_transform(obj)
+        _normals_by_object[obj.as_pointer()] = _normals_not_set(obj, fields)
         rel = placement_on(arm_obj, obj)
         if rel is None:
             continue
@@ -2089,10 +2204,15 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             "stretched": stretched}))
     saved = []
     try:
+        for obj in objs:
+            if _normals_by_object[obj.as_pointer()] and "normals" in fields:
+                _scene_mesh_by_object[obj.as_pointer()] = scene_me = obj.data
+                obj.data = scene_me.copy()
+                _show_normals(obj.data, _normals_by_object[obj.as_pointer()])
         for obj, rel, _row in todo:
-            scene_me = me = obj.data
+            scene_me, me = _scene_mesh(obj), obj.data
             _slot_faces_by_object[obj.as_pointer()] = slot_faces(me)
-            if obj.as_pointer() in moved_as_copy:
+            if obj.as_pointer() in moved_as_copy and me == scene_me:
                 _scene_mesh_by_object[obj.as_pointer()] = scene_me
                 obj.data = me = scene_me.copy()
             held = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
@@ -2113,7 +2233,8 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             home = obj.get("vtmb_orig_co")
             home = list(home) if home is not None else None
             turned = moved = None
-            _transform_mesh(me, rel)
+            _transform_mesh(me, rel, _normals_by_object[obj.as_pointer()]
+                            if "normals" in fields else ())
             if nor is not None:
                 turned = _turned_normals(rel, nor)
                 att.data.foreach_set("vector", turned)
@@ -2125,7 +2246,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
         yield [row for _obj, _rel, row in todo]
     finally:
         copies = set()
-        for obj, _rel, _row in todo:
+        for obj in objs:
             _slot_faces_by_object.pop(obj.as_pointer(), None)
             _normals_before_move.pop(obj.data.as_pointer(), None)
             scene_me = _scene_mesh_by_object.pop(obj.as_pointer(), None)
@@ -2155,6 +2276,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             elif now is not None and now != home:
                 obj["vtmb_orig_co"] = _moved_points(back, now)
             me.update()
+        _normals_by_object.clear()
 
 
 @contextlib.contextmanager
@@ -2162,11 +2284,13 @@ def _mesh_at_file_placement(obj, held):
     """`obj` on a temporary copy of its scene mesh, moved as the file holds the model: by
     `held`, the 4x4 row by row an earlier export stamped, or not at all where it is None."""
     baked, obj.data = obj.data, _scene_mesh(obj).copy()
-    me = obj.data
+    me, normals = obj.data, _normals_by_object.get(obj.as_pointer())
     try:
+        if normals:
+            _show_normals(me, normals)
         if held is not None:
             rel = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
-            _transform_mesh(me, rel)
+            _transform_mesh(me, rel, normals or ())
             stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
             if stash:
                 me.attributes[NORMAL_ATTR].data.foreach_set(
@@ -2498,7 +2622,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     them. The others keep its tags where those number their models too, and else have none.
     `matrix` is the move `placed` made for `obj`, or None."""
     from . import blender_scratch as scratch_mod
-    me = _scene_mesh(obj)
+    me, moved = _scene_mesh(obj), _vertices_off_home(obj)[1]
     if mo is None:
         return "the file as written has no model for it"
     verts = w.vertices(mo)
@@ -2571,7 +2695,8 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
             obj["vtmb_eye_slots"] = eye
         else:
             obj.pop("vtmb_eye_slots", None)
-    if "positions" in wrote and (tags is not None or runs is None):
+    has_new_home = "positions" in wrote and (tags is not None or runs is None)
+    if has_new_home:
         obj["vtmb_orig_co"] = [c * unit for v in verts for c in v.pos]
     if tags is not None or runs is None:
         obj[HOME_UV_KEY] = [c for v in verts for c in (v.uv[0], 1.0 - v.uv[1])]
@@ -2593,7 +2718,9 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
                     {b: 0 for b in range(len(me.vertices)) if b not in others}, [[number]])
         me[MODEL_ATTR] = number
     # A placement an earlier export wrote stands between the file's normals and the mesh's.
-    if "normals" in wrote and ("positions" in wrote or PLACEMENT_KEY not in obj):
+    has_new_normals = "normals" in wrote and ("positions" in wrote or PLACEMENT_KEY not in obj)
+    left_out = set()
+    if has_new_normals:
         normals = [v.normal for v in verts]
         # The first copy of a vertex split at a hard edge can hold one corner's normal, and the
         # next export would settle on another from that stash.
@@ -2612,6 +2739,17 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
             normals = [tuple(flat[i:i + 3]) for i in range(0, len(flat), 3)]
         _set_points(me, NORMAL_ATTR, "vector", 3, own, normals)
         stash_corner_angles(me)
+        shown, dead = _corner_normals(me), _dead_loops(me)
+        written = {b: mdl_mod.unit_normal(normals[j]) for b, j in own.items()}
+        left_out = {loop.vertex_index for loop in me.loops
+                    if loop.index not in dead and loop.vertex_index in written
+                    and any(abs(a - b) > NORMAL_EPS for a, b in zip(
+                        shown[loop.index * 3:loop.index * 3 + 3], written[loop.vertex_index]))}
+        left_out.difference_update(_normals_by_object.get(obj.as_pointer(), ()))
+    if has_new_home != has_new_normals:
+        left_out.update(vi for p in me.polygons if not moved.isdisjoint(p.vertices)
+                        for vi in p.vertices)
+    _leave_out_normals(me, left_out)
     if mo.filetype == 0:
         _set_points(me, SKIN_ATTR, "color", 4, own, [[float(b) for b in v.bones] for v in verts])
         _set_points(me, WEIGHT_ATTR, "color", 4, own, [v.weights for v in verts])
@@ -3414,7 +3552,31 @@ def stash_corner_angles(me):
     att.data.foreach_set("value", angles)
 
 
-def _hard_edges(me):
+def _leave_out_normals(me, vertices):
+    """Make `_normals_not_set` leave out `vertices`, whose stashed normal isn't what the next
+    export must write there, by the smallest change to one stamped angle of each corner."""
+    angles, stamped = _corner_angles(me), _corner_angles(me, ANGLES_ATTR)
+    if not vertices or angles is None or stamped is None:
+        return
+    for loop in me.loops:
+        if loop.vertex_index in vertices:
+            stamped[loop.index * 2] = angles[loop.index * 2] ^ 1
+    me.attributes[ANGLES_ATTR].data.foreach_set("value", stamped)
+
+
+def _num_turned(me, normals):
+    """How many vertices of `normals`, {vertex: the normal written}, show a face one more than
+    `TURNED_DEGREES` from it."""
+    shown, dead = _corner_normals(me), _dead_loops(me)
+    least = math.cos(math.radians(TURNED_DEGREES))
+    units = {vi: mdl_mod.unit_normal(n) for vi, n in normals.items()}
+    return len({loop.vertex_index for loop in me.loops
+                if loop.index not in dead and loop.vertex_index in units
+                and sum(a * b for a, b in zip(shown[loop.index * 3:loop.index * 3 + 3],
+                                              units[loop.vertex_index])) < least})
+
+
+def _hard_edges(me, not_set=None):
     """(whether an edge was made hard, how many of the other vertices show a face a normal more
     than `TURNED_DEGREES` from the mean, which is the one written).
 
@@ -3424,7 +3586,8 @@ def _hard_edges(me):
     flat, so moving a vertex turns the normals of each face around it on its own: such a vertex
     keeps one normal. Faces shaded smooth since then turn together, so any difference across
     their edge counts, unless they wind it alike or a third face shares it, where Blender
-    turns them apart too. A mesh with no stash cannot be split and keeps its numbering."""
+    turns them apart too. A mesh with no stash cannot be split and keeps its numbering.
+    The vertices of `not_set`, which is `_normals_not_set`'s, are at no hard edge."""
     from . import blender_scratch as scratch_mod
     stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
     if not stash:
@@ -3440,6 +3603,8 @@ def _hard_edges(me):
 
     added, off = scratch_mod.unstamped_vertices(me) | scratch_mod._marked_added(me), {}
     for vi, loops in corners_of.items():
+        if vi in (not_set or ()):
+            continue
         live = [normals[i] for i in loops]
         base = mdl_mod.unit_normal(scratch_mod._mean_normal(live) if vi in added
                                    else scratch_mod._settled_normal(stash[vi], live)[0])
@@ -3484,13 +3649,9 @@ def _hard_edges(me):
                     and any(is_apart(normals[i], normals[at[0]])
                             and not is_apart(imported[i], imported[at[0]]) for i in at[1:])):
                 return True, 0
-    least, num_turned = math.cos(math.radians(TURNED_DEGREES)), 0
-    for vi in off:
-        # `_one_normal` counts a value several corners share once.
-        mean = scratch_mod._mean_normal({tuple(normals[i]) for i in corners_of[vi]})
-        num_turned += any(sum(a * b for a, b in zip(normals[i], mean)) < least
-                          for i in corners_of[vi])
-    return False, num_turned
+    # `_one_normal` counts a value several corners share once.
+    return False, _num_turned(me, {vi: scratch_mod._mean_normal(
+        {tuple(normals[i]) for i in corners_of[vi]}) for vi in off})
 
 
 def _must_rebuild(obj, model, fields, donor_faces=None, box=None, donor_meshes=None):
@@ -3526,7 +3687,8 @@ def _must_rebuild(obj, model, fields, donor_faces=None, box=None, donor_meshes=N
     if "positions" in fields and outside_box(me, model, box):
         return True
     # On the scene's own mesh, since a moved copy had its normals set a second time.
-    if "normals" in fields and _hard_edges(_scene_mesh(obj))[0]:
+    if "normals" in fields and _hard_edges(
+            _scene_mesh(obj), _normals_by_object.get(obj.as_pointer()))[0]:
         return True
     if "uvs" not in fields:
         return False
@@ -4984,6 +5146,8 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
         odd = stray_groups(obj, bone_index)
         if odd:
             stray.append((obj.name, odd))
+        not_set = _normals_by_object.get(obj.as_pointer(), {})
+        num_turned = _num_turned(_scene_mesh(obj), not_set) if "normals" in ok else 0
         # StudioRender 0x2c01aba2 draws no cloth on a model of filetype 1 or 2.
         if (rebuild_all
                 or (write_cloth and mo.filetype in mdl_mod.QUANT_MAX and needs_cloth(mo, obj))
@@ -4993,6 +5157,8 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
             # The split writes 44-byte records, so a quantised model gains the weights and
             # normals its own record has no field for; nothing is unsupported there.
             rebuild[(bi, mi)] = obj
+            if num_turned:
+                turned.append((obj.name, num_turned))
             continue
         unsupported |= set(no)
         if ok:
@@ -5001,7 +5167,7 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
                 edits[(bi, mi)], n, nb, nu = read_mesh(obj, mo, bone_index, ok)
             renormals += n
             blind_normals += nb
-            num_turned = _hard_edges(_scene_mesh(obj))[1] if "normals" in ok else 0
+            num_turned += _hard_edges(_scene_mesh(obj), not_set)[1] if "normals" in ok else 0
             if num_turned:
                 turned.append((obj.name, num_turned))
             unskinned += nu if skin_counted(mo) else 0
@@ -12578,7 +12744,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if (bi, mi) in faceless_emptied | kept_models:
             continue
         held = place = place_of.get((bi, mi))
-        if obj.as_pointer() in _scene_mesh_by_object:
+        if obj.as_pointer() in _scene_mesh_by_object and obj.name in placed:
             held = None if place and place == placed.get(obj.name) else obj.get(PLACEMENT_KEY)
         elif place:
             # `placed` has moved the scene's own mesh here, so the move is taken off it.
