@@ -5848,6 +5848,62 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
     return out, files
 
 
+# `action_digest` of an imported action as the file has it.
+FILE_DIGEST = "vtmb_file_digest"
+
+
+def curve_checksum(data_path, index, co):
+    return zlib.crc32(co, zlib.crc32(b"%s %d" % (data_path.encode(), index)))
+
+
+def action_digest(action, total=None):
+    """A checksum of the keys, the length and the sequence values an export reads off the
+    action, but for the curves' handles and interpolation. `total` is the sum of the
+    `curve_checksum`s, for a caller that has the keys: reading them back is slow."""
+    from . import blender_import
+    for fc in blender_import.action_fcurves(action) if total is None else ():
+        co = array.array("f", bytes(8 * len(fc.keyframe_points)))
+        fc.keyframe_points.foreach_get("co", co)
+        total = (total or 0) + curve_checksum(fc.data_path, fc.array_index, co)
+    values = [action.get(k) for k in ("vtmb_fps", "vtmb_flags", "vtmb_seq_flags",
+                                      "vtmb_activity", MODE_ATTR)]
+    text = repr((action_frames(action), values))
+    return "%08x" % (((total or 0) + zlib.crc32(text.encode())) & 0xffffffff)
+
+
+def is_edited(action):
+    """Whether the action differs from the file's, as one made here does. False for one that an
+    earlier version of the addon imported, since nothing says what the file had."""
+    had = action.get(FILE_DIGEST)
+    if had is None:
+        return not action.get("vtmb_source")
+    return had != action_digest(action)
+
+
+def stamp_file_digests(arm_obj, actions, written):
+    """Record that the file written holds these actions, if it is the armature's own."""
+    if same_file(written, arm_obj.get("vtmb_source")):
+        for act in actions:
+            act[FILE_DIGEST] = action_digest(act)
+
+
+def ignored_strips(arm_obj, actions):
+    """["name (scale 2, muted)"] for the NLA strips of `actions` whose scale or mute changes
+    what plays in Blender. A muted and locked track is where Blender stashes an action."""
+    ad = arm_obj.animation_data
+    out = []
+    for track in ad.nla_tracks if ad else ():
+        for strip in track.strips:
+            why = []
+            if abs(strip.scale - 1.0) > 1e-4:
+                why.append("scale %.3g" % strip.scale)
+            if strip.mute or track.mute and not track.lock:
+                why.append("muted")
+            if why and strip.action in actions:
+                out.append("%s (%s)" % (strip.action.name, ", ".join(why)))
+    return out
+
+
 def is_copy_of(act, original):
     """Whether both actions have the same animation from the same import, so that one was
     duplicated from the other. An earlier import of the file made no copies of this one's."""

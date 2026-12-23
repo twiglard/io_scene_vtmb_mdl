@@ -1592,14 +1592,17 @@ def build_actions(m, arm_obj, wanted, scale, root_motion=True):
                 # File quaternions are unit only to ~3e-5, so the decomposition leaves a
                 # residual in scale; unkeyed it would hold the last frame's value.
                 k[7][at], k[8][at], k[9][at] = sca[0], sca[1], sca[2]
+        checksum = 0
         for b in m.bones:
             name, path = paths[b.index]
             k, c = keys[b.index], 0
             for prop, ncomp in _CURVES:
+                data_path = "%s.%s" % (path, prop)
                 for i in range(ncomp):
-                    fcu = new_curve("%s.%s" % (path, prop), i, name)
+                    fcu = new_curve(data_path, i, name)
                     fcu.keyframe_points.add(nframes)
                     fcu.keyframe_points.foreach_set("co", k[c])
+                    checksum += export_mod.curve_checksum(data_path, i, k[c])
                     # Handles are left at the origin by the bulk fill, which makes every
                     # value between two keys garbage until they are recomputed.
                     fcu.update()
@@ -1628,6 +1631,7 @@ def build_actions(m, arm_obj, wanted, scale, root_motion=True):
         # Per action rather than one choice for the whole export. On an animation with no
         # block "keep" and "none" are the same write, so this reproduces the file.
         action["vtmb_root_motion_mode"] = "keep" if a.movements else "none"
+        action[export_mod.FILE_DIGEST] = export_mod.action_digest(action, checksum)
         made.append(action)
     # Leave the first action assigned and slotted. Blender 4.4+ actions hold channels
     # per slot, and an unslotted assignment shows an empty Action Editor.

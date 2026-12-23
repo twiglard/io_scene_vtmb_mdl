@@ -547,6 +547,37 @@ def _report_other_characters(op, acts, donor=False):
                      "Assign one to this armature or add it as an NLA strip to write it"))
 
 
+def _report_events_past_end(op, rows):
+    """Name each event whose marker was off its action's frames."""
+    if rows:
+        op.report({"WARNING"},
+                  "events written on the nearest frame of their action, since their markers "
+                  "were outside it: %s" % blender_export.listed(
+                      "event %d of %s, frame %d instead of %d" % (
+                          eid, act.name, min(max(frame, first), last), frame)
+                      for act, eid, frame in rows
+                      for first, last in [blender_export.action_frames(act)]))
+
+
+def _report_ignored_strips(op, arm_obj, actions):
+    strips = blender_export.ignored_strips(arm_obj, actions)
+    if strips:
+        op.report({"WARNING"},
+                  "each action is written by itself, at the speed of its keys, so the scale and "
+                  "the mute of these NLA strips change nothing in the file: %s"
+                  % blender_export.listed(strips))
+
+
+def _report_one_action_only(op, edited, new):
+    """Name what an export of one action leaves out of the file."""
+    if edited or new:
+        op.report({"WARNING"},
+                  "edited or new, and not written, since Replace is set to one action: %s. To "
+                  "write them, set Replace to Every matching action%s"
+                  % (blender_export.listed(a.name for a in [*edited, *new]),
+                     " and tick Add the rest as new" if new and not op.add_new else ""))
+
+
 def _report_copy_over_original(op, m, actions):
     """Name the active action where it is a copy and the action it was copied from is in the
     scene, since the export writes the copy over that one's animation."""
@@ -2250,7 +2281,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 if i < len(was) and getattr(self, prop) != was[i]:
                     context.scene[_ASKED[prop]] = getattr(self, prop)
         target = self.target
-        blender_panel.sync_armature_events(obj, with_new=self.add_new)
+        _report_events_past_end(self, blender_panel.sync_armature_events(
+            obj, with_new=self.add_new))
         try:
             _set_answers(self, context)
             m = mdl.Mdl(src)
@@ -2334,7 +2366,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         m, act, "" if target == ACTIVE else target): act}
                     adds = [a for a in adds if a is not act]
             if adds and not self.add_new:
-                blender_panel.sync_armature_events(obj, with_new=True)
+                _report_events_past_end(self, blender_panel.sync_armature_events(
+                    obj, with_new=True))
             # Writing an animation and removing it in the same pass is contradictory, and
             # appending its action back is worse: the delete runs last and would leave the
             # file holding a fresh copy of what was asked to go.
@@ -2443,6 +2476,12 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             _report_copy_over_original(self, m, actions)
         if target != NONE:
             written = set(actions.values()) | set(adds)
+            _report_ignored_strips(self, obj, written)
+            if target != ALL:
+                _report_one_action_only(
+                    self, [a for i, a in sorted(matched.items()) if a not in written
+                           and m.anims[i].name != gone and blender_export.is_edited(a)],
+                    [a for a in addable if a not in written and a != act])
             if chained_actions == "write":
                 _report_includes(self, blender_export.write_include_actions(
                     context, obj, src, arm_scale, emitted=included))
@@ -3265,6 +3304,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 act["vtmb_source"] = self.filepath
                 if obj.get(blender_import.IMPORT):
                     act[blender_import.IMPORT] = obj[blender_import.IMPORT]
+        blender_export.stamp_file_digests(obj, [*actions.values(), *adds], self.filepath)
         what = blender_export.listed("%s from %r (%d frames)" % (n, a, f)
                          for _, n, a, f, _ in r["wrote"]) or "nothing"
         if r["added"]:
@@ -4036,13 +4076,14 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                 self.write_vmt, self.write_tth))
 
         _set_answers(self, context)
-        blender_panel.sync_armature_events(obj, with_new=True)
+        _report_events_past_end(self, blender_panel.sync_armature_events(obj, with_new=True))
+        scene_actions = _scratch_actions(obj)
         try:
             with blender_export.placed(meshes, obj) as moved:
                 hull = blender_scratch.fit_hull(meshes, self.scale) if self.fit_hull else None
                 typed = blender_scratch.scene_hull(obj, self.scale)
                 r = blender_scratch.export_scene(
-                    context, obj, meshes, _scratch_actions(obj), self.filepath, self.checksum,
+                    context, obj, meshes, scene_actions, self.filepath, self.checksum,
                     before_write=vet, scale=self.scale,
                     surfaceprop=(self.surfaceprop if self.properties.is_property_set("surfaceprop")
                                  else None),
@@ -4066,6 +4107,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_other_characters(self, blender_export.other_characters_actions(obj))
+        _report_ignored_strips(self, obj, scene_actions)
+        blender_export.stamp_file_digests(obj, scene_actions, self.filepath)
         _report_include_markers(self, obj)
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
