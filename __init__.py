@@ -1622,14 +1622,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     "without cloth whose Cloth box is ticked gets one. Off leaves the "
                     "file's own cloth object alone, which after a geometry edit simulates "
                     "the garment the model used to be; either way the report says what "
-                    "the scene asked for. Nothing is written where the scene and the file "
-                    "already agree, so an unedited model still comes back byte for byte")
+                    "the scene asked for. Where the scene and the file already agree, the "
+                    "file's own cloth is written")
     write_flexes: bpy.props.BoolProperty(
         name="Shape keys as flexes", default=False,
         description="Rewrite each model's flexes from its shape keys -- the way to get a "
-                    "facial morph authored in Blender into the file. Off carries the "
-                    "file's own flex records through untouched, which is what makes an "
-                    "unedited face model come back byte for byte. On, an unedited key "
+                    "facial morph authored in Blender into the file. Off keeps the "
+                    "file's own flex records. On, an unedited key "
                     "is written as the file had it, and an edited one is the scene's "
                     "morph entire and not a patch: a shape key holds coordinates, "
                     "so the normal delta each flex record also carries is recomputed from "
@@ -2224,8 +2223,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     # Derived only for a dialog, where the field is on screen with the
                     # derived value in it and the user can see and change it. A scripted call
                     # runs `execute` straight and gets `""`, which keeps the donor's name --
-                    # otherwise every export to a new path would silently rewrite @12 and an
-                    # otherwise-unedited file would stop coming back byte for byte.
+                    # otherwise every export to a new path would silently rewrite @12.
                     model_name=(self.model_name or
                                 (blender_scratch.embedded_name(self.filepath)
                                  if self.options.is_invoke else "")),

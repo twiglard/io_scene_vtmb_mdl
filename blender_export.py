@@ -4,7 +4,8 @@
 The file is rebuilt from its own decoded records with the scene applied on top: the
 animations named, the skeleton, the material names, the sequence table, and whichever of
 positions, normals, UVs and weights the caller asked for. Everything else keeps the donor's
-bytes, so an unedited model comes back byte for byte.
+content. The first export lays the file out again, dropping what no offset reaches, so an
+unedited model's bytes change once and a second export writes the first's.
 
 A mesh whose vertex count moved, or whose UV corners disagree -- a seam, which the format
 spells by duplicating the vertex -- is rebuilt whole and its `.dx80.vtx` rewritten beside
@@ -1257,9 +1258,9 @@ def reparented(m, k, db, file_of, kept=()):
 def read_bones(m, arm_obj, scale, blind=None):
     """{index: (pos, quat, flags, parent)} for the bones of `m` the armature actually moved.
 
-    A bone still sitting on its imported pose is left out, so an unedited export does not
-    touch the bone array and comes back byte for byte -- the same reason the mesh puts an
-    unmoved vertex back with its file bytes rather than Blender's.
+    A bone still sitting on its imported pose is left out, so an unedited export keeps the
+    file's bone values -- the same reason the mesh puts an unmoved vertex back with its file
+    bytes rather than Blender's.
 
     `parent` is None on all but a reparented bone. The local matrix is taken against the
     chain the OUTPUT will have -- the file's where Blender agrees with it, Blender's where
@@ -7626,8 +7627,7 @@ def apply_cloth(d, m, source, edits=None):
 
     A spring's own `rest2 / d2` carries the group-1 slack and whatever else the compiler
     left in it, so that ratio is what a geometry refit multiplies. The panel's slack
-    replaces it only where the user moved that number, which is what keeps an unedited
-    re-export byte for byte.
+    replaces it only where the user moved that number, so an unedited spring keeps its value.
     """
     if edits is None:
         edits = cloth_edits(m, source, d)
@@ -11654,7 +11654,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     The skeleton, the material names and the sequence table come from the scene too, and
     unconditionally: each is compared against what the file already says and written only
-    where it differs, so an unedited model still comes back byte for byte.
+    where it differs.
 
     `placed` is {object name: the 4x4 `placed` baked into it}, which turns the donor's
     tangents with the object rather than recomputing every one.
@@ -11883,7 +11883,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     # Compared normalised and written only where the lists differ, because normalising is
     # not free: separators and repeats fold on 106 of 4445 models, which resolve the same
-    # either way but would stop coming back byte for byte if this rewrote them anyway.
+    # either way but would lose the file's own spelling if this rewrote them anyway.
     cdtex = None
     if cdtexture is not None:
         want = paths_mod.cdtexture_list(cdtexture)

@@ -24,7 +24,9 @@ the Unofficial Patch works with no extraction step.
   using an existing file as the donor. Animations come from Blender's poses; vertex
   positions, normals, UVs and weights are optional. Vertex and face counts may change: a
   mesh that moved is rebuilt whole and its `.dx80.vtx` rewritten beside the model, while a
-  mesh that did not comes back byte for byte. Geometry is written to `.dx80.vtx` only, so
+  mesh that did not keeps the file's vertices. Even with nothing edited, the first export
+  lays the file out again, so its size changes and its content does not; a second export
+  writes the same bytes as the first. Geometry is written to `.dx80.vtx` only, so
   a `.dx7_2bone.vtx`, `.dx90.vtx` or `.sw.vtx` beside the model goes stale and is named in
   a warning — the engine asks for `.dx80.vtx` first and tests only the flavour it loaded.
   An export over the source that changes how many meshes a model has remakes its

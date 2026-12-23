@@ -295,7 +295,7 @@ def build_armature(context, m, name, scale, root_motion=True):
             chain = export_mod.SpringChain(pb, nth)
             # The five floats are what the eight bc_* ConVars override at runtime; writing
             # them here is the same retune made permanent. unk08 is read by nothing in the
-            # whole install and is carried so an untouched export stays byte-identical.
+            # whole install and is carried so an untouched export keeps the file's value.
             for key, value in export_mod.spring_record_keys(m, sb).items():
                 chain[key] = value
 
