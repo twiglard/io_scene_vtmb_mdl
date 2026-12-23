@@ -5718,7 +5718,7 @@ def materials_with_imported_name(objs, arm_obj):
     """{material: name} for each imported material of `objs`, the meshes of `arm_obj`, that
     Blender numbered because the scene has one of that name already, as an appended mesh's are,
     where no mesh of `objs` uses that one. It is written under the name without the number."""
-    # The import puts no name on a material, only on the armature and on each mesh object.
+    # A scene of an older import has the names on the armature and on each mesh object alone.
     in_file = [str(x) for x in arm_obj.get("vtmb_skin_was") or arm_obj.get("vtmb_skin_materials")
                or ()][:arm_obj.get("vtmb_skin_textures")]
     imported = set(in_file).union(*(map(str, o.get("vtmb_slot_mats") or ()) for o in objs))
@@ -5726,7 +5726,8 @@ def materials_with_imported_name(objs, arm_obj):
     names, out = {mat.name for mat in used}, {}
     for mat in sorted(used, key=lambda x: x.name):
         name = unnumbered_name(mat.name)
-        if (name in imported and name not in names and mat.name not in in_file
+        if (name and (name in imported or name == mat.get("vtmb_vmt_name"))
+                and name not in names and mat.name not in in_file
                 and mat.get("vtmb_search_paths") and mat.library is None):
             names.add(name)
             out[mat] = name

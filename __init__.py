@@ -174,7 +174,8 @@ def _record_only_text(names):
 
 def _vmt_names(context, arm_obj, mat, name, old=None):
     """The names the `.vmt` of `mat`, written as `name`, may be found under, best first. `old` is
-    the name its texture record had. `vtmb_vmt_name` keeps an earlier one for a later export."""
+    the name its texture record had. `vtmb_vmt_name` is the name it was imported under. An older
+    import stamped none, so an export stamps the first of the other names, for a later one."""
     if mat is None:
         return [name] + ([old] if old and old not in bpy.data.materials else [])
     was, numbered = [old] if old else [], None
@@ -192,7 +193,7 @@ def _vmt_names(context, arm_obj, mat, name, old=None):
     was = [n for n in was if n not in (name, mat.name) and is_own_name(n)]
     if was and "vtmb_vmt_name" not in mat:
         mat["vtmb_vmt_name"] = was[0]
-    return [name] + was + [str(mat.get("vtmb_vmt_name", name))]
+    return [name, str(mat.get("vtmb_vmt_name", name))] + was
 
 
 def _vmt_to_copy(context, content, arm_obj, mat, name, old=None):
