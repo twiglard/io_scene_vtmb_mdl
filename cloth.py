@@ -311,6 +311,25 @@ def face_edges(f, seen=()):
     return best[1], best[2]
 
 
+def face_normals(pos, faces):
+    """Per particle, the sum of its faces' cross products, which is the direction of its cloth
+    normal at rest before the flip bit."""
+    out = [(0.0, 0.0, 0.0)] * len(pos)
+    for f in faces:
+        a, b, c = (pos[p] for p in f)
+        u, v = [y - x for x, y in zip(a, b)], [y - x for x, y in zip(a, c)]
+        cross = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        for p in f:
+            out[p] = tuple(x + y for x, y in zip(out[p], cross))
+    return out
+
+
+def needs_flip_bit(face_normal, normal):
+    """Whether a vertex with `normal` needs bit 15 of +0x34 set for the cloth to draw it with
+    that normal. `face_normal` is its particle's, of `face_normals`."""
+    return sum(x * y for x, y in zip(face_normal, normal)) < 0
+
+
 def generate(pos, faces, npin, pv=None, sigma=None, slack=None, scale=None, collide=None,
              preset=None, sigma0=None, bend_sigma=None):
     """`pos` is one rest position per particle, `faces` triangles over particle indices, and

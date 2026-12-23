@@ -2613,20 +2613,22 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
 
 
 def _restamp_cloth(me, mo, nvert, nth, copies):
-    """The stamps of the model's `nth` cloth on each vertex of `me`: its particle and its side.
-    `copies` lists the file vertices written from it, and any one of them can be the anchor of a
-    pin that moves nothing, while the others have no particle."""
+    """The stamps of the model's `nth` cloth on each vertex of `me`: its particle, side and
+    flip bit. `copies` lists the file vertices written from it, and any one of them can be the
+    anchor of a pin that moves nothing, while the others have no particle."""
     from . import blender_import
     stamps = blender_import.cloth_particle_stamps(mo, nvert, nth)
     own = {b: max(js, key=lambda j: stamps[j] > 0) for b, js in copies.items()}
     _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "value", 1, own,
                 [[x] for x in stamps])
     c = [c for c in mo.cloths if c.row == 0][nth]
-    bound = {e.vertexoffset + v: p for e in mo.meshes if e.clothbind
-             for v, (col, p, _flip) in e.clothbind[0].items() if col == c.col}
-    particles = [None] * len(me.vertices)
-    for b, js in copies.items():
-        particles[b] = next((bound[j] for j in js if j in bound), None)
+    bound = {e.vertexoffset + v: (p, flip) for e in mo.meshes if e.clothbind
+             for v, (col, p, flip) in e.clothbind[0].items() if col == c.col}
+    own = {b: next(j for j in js if j in bound) for b, js in copies.items()
+           if not bound.keys().isdisjoint(js)}
+    _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_flip", nth), "value", 1, own,
+                {j: [flip] for j, (_p, flip) in bound.items()})
+    particles = [bound[own[b]][0] if b in own else None for b in range(len(me.vertices))]
     _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_side", nth), "value", 1,
                 {b: b for b in copies},
                 [[x] for x in blender_import.cloth_side_stamps(me, particles, c.faces)])
@@ -7173,19 +7175,27 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     preset, sigma, slack, cscale, group = params
     vertex = [vi for run in origins for vi in run]
     co = [tuple(c / scale for c in v.co) for v in obj.data.vertices]
+    # Five decimals, as `pin_first` reads the pin group's positions.
+    place = [tuple(round(c, 5) for c in p) for p in co]
     stamps = scratch_mod.stamped_particles(obj, nth)
-
-    def key_of(vi):
-        # Five decimals, as `pin_first` reads the pin group's positions.
-        place = tuple(round(c, 5) for c in co[vi])
-        stamp = stamps and stamps[vi]
-        return place if stamp is None else stamp or ("rigid",) + place
-
-    at = {}
-    of = [at.setdefault(key_of(vi), len(at)) for vi in vertex]
     vg = obj.vertex_groups.get(group)
     members = set(v.index for v in obj.data.vertices
                   if vg is not None and any(g.group == vg.index for g in v.groups))
+    # On every shipped model the cloth binds each vertex at a free particle's place, but only
+    # some of those at a pin's.
+    pin_places = set(place[vi] for vi in members)
+    free_at = {place[vi]: stamps[vi] for vi in vertex
+               if stamps and stamps[vi] and place[vi] not in pin_places}
+    on_cloth = scratch_mod.vertices_on_any_cloth(obj)
+
+    def key_of(vi):
+        stamp = stamps and stamps[vi]
+        if stamp == 0 and vi not in on_cloth:
+            stamp = free_at.get(place[vi], 0)
+        return place[vi] if stamp is None else stamp or ("rigid",) + place[vi]
+
+    at = {}
+    of = [at.setdefault(key_of(vi), len(at)) for vi in vertex]
     pinned = set(at.get(key_of(vi)) for vi in members)
     corners, base = [], 0
     for run, mesh_tris in zip(origins, tris):
@@ -7271,6 +7281,12 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
                                cloth_mod.pair(index[of[a]], index[of[b]]): s
                                for (a, b), s in per_edge.items()
                                if of[a] in index and of[b] in index})
+    if side and not whole:
+        # The import had no bit to stamp on a vertex the file's cloth doesn't bind.
+        normals = cloth_mod.face_normals([co[vertex[j]] for j in pv], faces)
+        flips = [flip or not side[vi] and p in index and cloth_mod.needs_flip_bit(
+            normals[index[p]], obj.data.vertices[vi].normal)
+            for flip, vi, p in zip(flips, vertex, of)]
     # A pin beside no free particle stays unbound, as on the shipped objects, so a triangle
     # of pins alone keeps its strip group and the morphs that group draws.
     moved = set()
@@ -7907,13 +7923,60 @@ def apply_cloth(d, m, source, edits=None):
                 out["repinned"] += 1
                 out["pinned"] += got[0]
                 e["unpinned"] = sum(got[1].values())
-                out["redeal"].update(got[1])
+                out["redeal"].update(got[1], got[2])
         out["models"] += 1
         out["sigma"] += 1 if sigma is not None else 0
         out["slack"] += 1 if slack is not None else 0
         if e["flattens"]:
             out["flattened"].append(e["object"])
     return out
+
+
+def cloth_at_freed_pins(obj, co, keep, npin, scene, counts, bound, flips):
+    """What the scene's mesh adds to the cloth object `co` where its pin group lost particles:
+    (`keep` without the freed ones on no cloth face, `added` for `cloth.rebuild`).
+
+    As on the shipped models, the cloth binds each vertex at a free particle's place, and its
+    faces are those with each corner on a particle that is free or shares a face with a free
+    one. `keep` holds its `npin` pins first, `counts` is each mesh's vertex count, and `bound`
+    and `flips` are `cloth_repin`'s.
+    """
+    me, (vertex, _rest, _rest_b, offsets) = obj.data, scene
+    place = [tuple(round(c, 5) for c in v.co) for v in me.vertices]
+    free, stands_on = set(keep[npin:]), {vertex[v]: q for q, v in enumerate(co["pv"])}
+    stands_on.update((vertex[offsets[k] + j], q) for k, j, q, _flip, _n in bound)
+    free_at = {place[vertex[co["pv"][q]]]: q for q in free}
+    written = [(k, j, vertex[offsets[k] + j]) for k, n in enumerate(counts) for j in range(n)]
+    for _k, _j, vi in written:
+        if vi not in stands_on and place[vi] in free_at:
+            stands_on[vi] = free_at[place[vi]]
+    me.calc_loop_triangles()
+    tris = [[stands_on.get(vi) for vi in reversed(t.vertices)] for t in me.loop_triangles]
+    tris = [vtxr_mod._canon(t) for t in tris if None not in t and len(set(t)) == 3]
+    moved = set(q for t in tris if free.intersection(t) for q in t)
+    windings = {frozenset(f[2:5]): [vtxr_mod._canon(f[2:5])] for f in co["faces"]}
+    in_file = set(windings)
+    for t in tris:
+        if moved.issuperset(t) and frozenset(t) not in in_file:
+            seen = windings.setdefault(frozenset(t), [])
+            if t not in seen:
+                seen.append(t)
+    wound = _faces_wound_alike(windings)
+    on_face = set(q for f in windings for q in f)
+    keep = [q for q in keep if q in on_face or q not in free]
+    at = {q: i for i, q in enumerate(keep)}
+    faces = [tuple(at[q] for q in wound[f]) for f in windings]
+    normals = cloth_mod.face_normals(
+        [me.vertices[vertex[co["pv"][q]]].co for q in keep], faces)
+    have, new = set((k, j) for k, j, _q, _flip, _n in bound), []
+    for k, j, vi in written:
+        q = stands_on.get(vi)
+        if (k, j) not in have and q in moved:
+            flip = flips if isinstance(flips, bool) else (
+                bool(flips and flips[offsets[k] + j])
+                or cloth_mod.needs_flip_bit(normals[at[q]], me.vertices[vi].normal))
+            new.append((k, j, at[q], flip))
+    return keep, {"pv": [], "pos": [], "faces": faces, "bound": new}
 
 
 def cloth_repin(d, m, obj, e):
@@ -7924,10 +7987,11 @@ def cloth_repin(d, m, obj, e):
     every ring distance and the collision-triangle block are functions of the pin set and
     none of them can be written in place. `mdl_build._rebuild_cloth` is the same
     regeneration for a geometry edit; here nothing was deleted, so every particle survives
-    and its model-local vertex is the one the file gave it.
+    but a freed one on no cloth face, and its model-local vertex is the one the file gave it.
 
     Returns (how many particles the written object pins, {(bodypart, model, mesh): bound
-    vertices left out because no pin holds their part}), or None where no pin holds a face.
+    vertices left out because no pin holds their part}, {(bodypart, model, mesh)} binding
+    vertices the file didn't), or None where no pin holds a face.
     """
     bi, mi = e["key"]
     cl = d.bodyparts[bi].kids[mi].extra["cloth"]
@@ -7940,8 +8004,6 @@ def cloth_repin(d, m, obj, e):
             + [q for q in range(npart) if q not in pinned])
     me = obj.data
     vertex, _rest, _rest_b, offsets = e["scene"]
-    pv_new = [co["pv"][q] for q in keep]
-    pos = [tuple(me.vertices[vertex[v]].co) for v in pv_new]
     flips = cloth_flip_bits(obj, list(vertex))
     bound = []
     for k in sorted(cl["meshes"]):
@@ -7959,25 +8021,34 @@ def cloth_repin(d, m, obj, e):
                 flip = bool(flips[off + j])
             bound.append((k, j, raw & 0x7fff, flip,
                           struct.unpack_from("<H", data, p38_at + j * 2)[0]))
+    counts = [struct.unpack_from("<i", x.raw, 0x08)[0] for x in d.bodyparts[bi].kids[mi].kids]
+    added = None
+    if any(q not in pinned for q in range(co[0x08])):
+        keep, added = cloth_at_freed_pins(obj, co, keep, len(pinned), e["scene"], counts,
+                                          bound, flips)
+    pv_new = [co["pv"][q] for q in keep]
+    pos = [tuple(me.vertices[vertex[v]].co) for v in pv_new]
     try:
-        c, bind, _counts = cloth_mod.rebuild(co, keep, pv_new, pos, bound, npin=len(pinned))
+        c, bind, _counts = cloth_mod.rebuild(co, keep, pv_new, pos, bound, npin=len(pinned),
+                                             added=added)
     except cloth_mod.Refused:
         # Its one raise is a face list with no pin.
         return None
     full, unpinned = {}, {}
-    for k in sorted(cl["meshes"]):
-        n = sum(1 for b in bound if b[0] == k) - len(bind.get(k, {}))
+    new = [x[0] for x in added["bound"]] if added else []
+    for k in sorted({*cl["meshes"], *new}):
+        n = sum(1 for b in bound if b[0] == k) + new.count(k) - len(bind.get(k, {}))
         if n:
             unpinned[(bi, mi, k)] = n
             if k not in bind:
                 continue
-        ent = [None] * cl["meshes"][k][1]
+        ent = [None] * counts[k]
         for v, rec in bind.get(k, {}).items():
             ent[v] = rec
         full[k] = ent
     d.bodyparts[bi].kids[mi].extra["cloth"] = cloth_mod.region(
         cloth_mod.pack(c), c.numparticles, full)
-    return len(pinned), unpinned
+    return len(pinned), unpinned, {(bi, mi, k) for k in new}
 
 
 def apply_flex(d, m, arm_obj):

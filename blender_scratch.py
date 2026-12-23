@@ -790,6 +790,17 @@ def is_flip_normals_on(obj):
     return bool(obj.get("vtmb_cloth_flip", True))
 
 
+def vertices_on_any_cloth(obj):
+    """The vertices the import stamped with a particle of any cloth object of the model."""
+    out, nth = set(), 0
+    while True:
+        stamps = _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+        if stamps is None:
+            return out
+        out.update(vi for vi, s in enumerate(stamps) if s)
+        nth += 1
+
+
 def flip_flags(obj, origins, nth=0):
     """One flip bit per output vertex, from the mesh attribute or from the object key.
 
