@@ -2373,8 +2373,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         if mesh["crowded"]:
             total = sum(k for _n, k in mesh["crowded"])
             self.report({"WARNING"}, "%d vertex%s carr%s a fifth vertex group, which no "
-                                     "record can hold: %s. The four heaviest are written "
-                                     "and the fourth bone takes what the rest held"
+                                     "record can hold: %s. The four heaviest are written, "
+                                     "scaled up to share what the rest held"
                         % (total, "" if total == 1 else "es",
                            "ies" if total == 1 else "y",
                            ", ".join("%s x%d" % (n, k) for n, k in mesh["crowded"][:3])
@@ -3839,8 +3839,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         if r["crowded"]:
             total = sum(k for _n, k in r["crowded"])
             self.report({"WARNING"}, "%d vertex%s carr%s a fifth vertex group, which no "
-                                     "record can hold: %s. The four heaviest are written "
-                                     "and the fourth bone takes what the rest held"
+                                     "record can hold: %s. The four heaviest are written, "
+                                     "scaled up to share what the rest held"
                         % (total, "" if total == 1 else "es",
                            "ies" if total == 1 else "y",
                            ", ".join("%s x%d" % (n, k) for n, k in r["crowded"][:3])

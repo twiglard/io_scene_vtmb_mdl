@@ -2852,10 +2852,29 @@ def bone_weights(v, groups, bone_index):
     return out if not deleted or any(w > 0.0 for w in out.values()) else deleted
 
 
+def _is_imported_skin(weight_of, stash):
+    """Whether {bone: weight} is what the import put in the vertex groups for a record of
+    these (weights, bones, count), which need not add up to 1."""
+    weights, bones, count = stash
+    put = {bone: round(x * 255.0) for x, bone in zip(weights[:count], bones) if x > 0.0}
+    return bool(put) and put == {bone: q for bone, q in (
+        (bone, round(x * 255.0)) for bone, x in weight_of.items()) if q}
+
+
+def _weights_adding_up_to_1(weights):
+    """`weights` divided by their total, in the 255ths a record stores. Blender deforms by the
+    divided ones too, while the engine pulls a vertex short of 1 toward the origin."""
+    total = sum(weights)
+    q = [round(x / total * 255.0) for x in weights]
+    q[q.index(max(q))] += 255 - sum(q)
+    return [x / 255.0 for x in q]
+
+
 def _one_skin(v, groups, bone_index, stash, parent=None):
     """(weights, bones, count, whether a binding was lost) for one vertex, keeping the
     file's slot order where the vertex keeps the file's bones -- the order is not
-    derivable, so losing it would move bytes on a rewrite that changed nothing.
+    derivable, so losing it would move bytes on a rewrite that changed nothing. An edited
+    vertex gets weights that add up to 1, and one nobody edited keeps the file's.
 
     A vertex the file binds to nothing keeps its stash outright. 5716 shipped vertices
     over 13 models have numbones 0 and weight bytes (255, 0, 0); the importer makes no
@@ -2873,8 +2892,8 @@ def _one_skin(v, groups, bone_index, stash, parent=None):
     `parent` is the bone that takes a vertex no group binds: the one the object is parented
     to in Object mode, or one of `stray_bindings`.
     """
-    pairs = sorted(((x, -b) for b, x in bone_weights(v, groups, bone_index).items()),
-                   reverse=True)[:4]
+    weight_of = bone_weights(v, groups, bone_index)
+    pairs = sorted(((x, -b) for b, x in weight_of.items()), reverse=True)[:4]
     if parent is not None and not any(x > 0.0 for x, _ in pairs):
         pairs = [(1.0, -parent)]
     w = [x for x, _ in pairs] + [0.0] * (4 - len(pairs))
@@ -2883,8 +2902,14 @@ def _one_skin(v, groups, bone_index, stash, parent=None):
     if stash is not None:
         sw, sb, sn = stash
         sb = [int(x) for x in sb]
-        if (not n and not sn) or _skinning(sw, sb) == _skinning(w, b):
+        # The padding of `b` names bone 0, which must not take the shortfall of an edit.
+        is_whole = n == 4 or sum(w) > 1.0 - 0.5 / 255.0
+        if ((not n and not sn) or _is_imported_skin(weight_of, (sw, sb, sn))
+                or (is_whole and _skinning(sw, sb) == _skinning(w, b))):
             return list(sw), sb, sn, False
+    if n:
+        w = _weights_adding_up_to_1(w)
+    if stash is not None:
         weighted = [s for s, _bone in _weighted_slots(sw, sb)]
         if n and len(set(b[:n])) == n and sorted(sb[s] for s in weighted) == sorted(b[:n]):
             # The same bones at new weights stay in the file's slots, so the donor's .vtx
@@ -2911,9 +2936,8 @@ def crowded_vertices(obj, bone_index):
 
     Counted off the object and not off what `_one_skin` returns, which has already taken
     the four heaviest. A group naming no bone is not a binding and does not count -- that
-    is a group which never skinned, not skinning the format lost. What the fifth held is
-    not simply gone: the three stored bytes come from the kept weights and the engine
-    derives the fourth as their shortfall, so the fourth bone absorbs it.
+    is a group which never skinned, not skinning the format lost. The four kept weights are
+    divided by their total, so each takes its part of what the fifth held.
     """
     groups = obj.vertex_groups
     n = 0

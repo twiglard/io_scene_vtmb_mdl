@@ -3177,7 +3177,7 @@ def _skin_key(rec, at):
     return sorted(zip(struct.unpack_from("<4h", rec, at + 4)[:n], w[:n]))
 
 
-def _carry_vertex_fields(pvb, old_vb, was, new_n, carry=None):
+def _carry_vertex_fields(pvb, old_vb, was, verts, carry=None):
     """Give each vertex an edit did not add its donor `bonecountcode` and tangent back, and
     its normal where the scene's is the same but for rounding.
 
@@ -3188,9 +3188,12 @@ def _carry_vertex_fields(pvb, old_vb, was, new_n, carry=None):
 
     `carry` names the donor vertex each written one came from; without it written index j
     is donor index j, which a delete breaks.
+
+    `verts` holds the scene's weights as they are. `_pack_verts` divides them by their total,
+    so the donor's bytes also stay where their own total falls short and nobody edited them.
     """
     old_n, old_off = was
-    for j in range(new_n):
+    for j, (_pos, _nrm, _uv, binding) in enumerate(verts):
         o = j if carry is None else (carry[j] if j < len(carry) else None)
         if o is None or not 0 <= o < old_n:
             continue
@@ -3203,7 +3206,8 @@ def _carry_vertex_fields(pvb, old_vb, was, new_n, carry=None):
         # Nothing in a Blender scene spells the count-0 form -- `split_mesh` gives a vertex
         # in no group `[(0, 1.0)]` -- so the donor's reading is kept where the two only
         # differ that way. 1453 of 4423 shipped models are rigid.
-        if donor == ours or (not donor and ours == [(0, 255)]):
+        if (donor == ours or (not donor and ours == [(0, 255)])
+                or [x for x in donor if x[1]] == sorted((b, round(255 * w)) for b, w in binding)):
             pvb[at:at + 12] = old_vb[src:src + 12]
         else:
             pvb[at + 3] = (old_vb[src + 3] - old_vb[src + 3] % 5) + pvb[at + 3] % 5
@@ -3457,7 +3461,7 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
         cmap = None if carry is None else carry[k]
         pvb, ptb = _pack_verts(verts, tris)
         if old_ft == 0:
-            _carry_vertex_fields(pvb, old_vb, was[k], len(verts), cmap)
+            _carry_vertex_fields(pvb, old_vb, was[k], verts, cmap)
             retang += _retangent_run(ptb, pvb, old_vb, old_tb, was[k], len(verts),
                                      tris, donor_tris, cmap, place)
         vb += pvb

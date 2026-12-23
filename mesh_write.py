@@ -58,9 +58,9 @@ def u8_weights(weights):
     """The first three of four weights as bytes; the fourth is the shortfall from 255 and
     is never stored, so the three are left short exactly when there is a fourth bone.
 
-    A fifth weight is gone before this sees it, and what it held lands on the fourth bone:
-    the three bytes are written from the kept weights and the engine derives the fourth as
-    whatever they leave short of 255. `dropped_weights` is what counts the loss.
+    A fifth weight is gone before this sees it, and `dropped_weights` is what counts the
+    loss. A caller that dropped one divides the other four by their total first, or the
+    fourth bone would take what the fifth held.
     """
     w = (list(weights) + [0.0] * 4)[:4]
     total = sum(w)
