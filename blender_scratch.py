@@ -561,9 +561,8 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
     take_uv, take_normal = "uvs" in fields, "normals" in fields
     dead = export_mod._dead_loops(me)
     corners_of = {}
-    for tri in me.loop_triangles:
-        for li in tri.loops:
-            corners_of.setdefault(me.loops[li].vertex_index, []).append(li)
+    for loop in me.loops:
+        corners_of.setdefault(loop.vertex_index, []).append(loop.index)
 
     in_file = set(originals) or {vi for _slot, members in runs for vi in members}
     fresh = {}
@@ -619,8 +618,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         """The corner an original keeps, and how far its UV moved.
 
         The file keeps this vertex's number and a flex key or a cloth row names it by
-        that, so of the corners a seam split apart the original takes the one nearest what
-        was imported. Untouched, every corner answers the stash and the first wins.
+        that, so of the corners a seam split apart the original takes the one whose UV is
+        nearest the import's, then whose normal is nearest what the vertex settled on, which
+        the next export settles on too. Untouched, the first wins.
 
         No corner at all is a vertex only a stripped lower LOD drew -- 3716 of
         blueblood_female's 9129 -- and it is written anyway, the .vtx still naming it.
@@ -630,9 +630,8 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         for li in corners_of.get(vi, ()):
             n, u, w = corner(vi, li)
             duv = max(abs(u - su), abs(w - sw))
-            was = decided[vi] if vi in added else stash[vi]
             dn = max(abs(a - b) for a, b in zip(mdl_mod.unit_normal(n),
-                                                mdl_mod.unit_normal(was)))
+                                                mdl_mod.unit_normal(decided[vi])))
             if best is None or (duv, dn) < best[:2]:
                 best = (duv, dn, n, u, w)
         if best is None:

@@ -2592,10 +2592,10 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     if "normals" in wrote and ("positions" in wrote or PLACEMENT_KEY not in obj):
         normals = [v.normal for v in verts]
         # The first copy of a vertex split at a hard edge can hold one corner's normal, and the
-        # next export of a mesh with no numbering would settle on another from that stash.
+        # next export would settle on another from that stash.
         stash = _stashed(obj.data, NORMAL_ATTR, len(obj.data.vertices), width=3,
                          field="vector")
-        if stash and runs is not None and all(carry[k] is None for k in kept):
+        if stash and runs is not None:
             num_copies = collections.Counter(b for b, _home in flat)
             settled = scratch_mod.settled_normals(obj.data, stash)
             for b, j in own.items():
