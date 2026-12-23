@@ -2381,6 +2381,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     is_over_import = export_mod.same_file(arm_obj.get("vtmb_source"), path)
     if is_over_import:
         follow_written_file(d, arm_obj, kw.get("scale", 1.0))
+        export_mod.adopt_objects(arm_obj)
         if mesh_objs:
             arm_obj[export_mod.WRITTEN_ANEW_KEY] = export_mod.mdl_digest(data)
     return {"bytes": len(data), "vtx_bytes": len(vtx),

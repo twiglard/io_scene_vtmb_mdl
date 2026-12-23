@@ -1675,8 +1675,10 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
     }
     objs, warning = ([], None) if not with_mesh else \
         build_meshes(context, m, arm_obj, name, scale, content, with_flexes)
-    build_accessories(context, m, arm_obj, name, scale)
+    empties = build_accessories(context, m, arm_obj, name, scale)
     hulls = build_hulls(context, m, arm_obj, name, scale, content) if with_phy else []
+    for obj in objs + empties + hulls:
+        obj[IMPORT] = arm_obj[IMPORT]
     # Only where every model with a vertex got its object does a missing one mean the user
     # deleted it, which the donor export of this same file writes as a model of no vertex.
     drawn = sum(1 for bp in m.bodyparts for mo in bp.models if mo.numvertices)

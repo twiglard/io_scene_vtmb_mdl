@@ -1582,7 +1582,8 @@ def ownerless_models(m, source):
         gi = obj.get("vtmb_index") if obj.type == "MESH" else None
         if (gi is not None and 0 <= gi < len(flat) and tuple(flat[gi][:2]) not in claims
                 and obj.get(DIGEST_KEY) == digest and scenes & set(obj.users_scene)
-                and blender_panel.owning_armature(obj) is None):
+                and blender_panel.owning_armature(obj) is None
+                and not is_of_other_import(obj, m.exported_armature)):
             out.append(obj.name)
     return sorted(out)
 
@@ -6157,7 +6158,7 @@ def stray_eyeballs(m, arm_obj):
         up = obj.parent
         while up is not None and up.type != "ARMATURE":
             up = up.parent
-        if up is None:
+        if up is None and not is_of_other_import(obj, arm_obj):
             out.append(obj.name)
     return sorted(out)
 
@@ -6238,12 +6239,30 @@ ACCESSORY_KEYS = (("vtmb_attachment", "attachment"), ("vtmb_hitbox_group", "hitb
                   ("vtmb_phy_hull", "collision hull"))
 
 
+def is_of_other_import(obj, arm_obj):
+    """Whether an import made `obj` for another armature than `arm_obj`. False where either has
+    no import id, as one made in Blender or by an older addon version."""
+    from . import blender_import
+    ids = obj.get(blender_import.IMPORT), arm_obj.get(blender_import.IMPORT)
+    return None not in ids and ids[0] != ids[1]
+
+
+def adopt_objects(arm_obj):
+    """Every mesh and accessory under `arm_obj` given its import id: the file written over the
+    armature's own holds them all, wherever they came from."""
+    from . import blender_import
+    keys = [key for key, _kind in ACCESSORY_KEYS] + ["vtmb_eyeball", "vtmb_index"]
+    for obj in arm_obj.children_recursive if arm_obj.get(blender_import.IMPORT) else ():
+        if any(obj.get(key) is not None for key in keys):
+            obj[blender_import.IMPORT] = arm_obj[blender_import.IMPORT]
+
+
 def stray_accessories(arm_obj, eyes=False):
     """[(kind, name)]: accessory empties in the armature's scene under no armature.
 
     Clear Parent (Alt+P) leaves the empty in the outliner and takes it out of what the
-    export reads, which would write it as deleted. An armature is the only owner an empty
-    names, so one stray stops the export of every armature in its scene.
+    export reads, which would write it as deleted. One left by another import's deleted armature
+    is not listed (`is_of_other_import`).
     """
     keys = ACCESSORY_KEYS + ((("vtmb_eyeball", "eyeball"),) if eyes else ())
     scenes = set(arm_obj.users_scene)
@@ -6255,7 +6274,7 @@ def stray_accessories(arm_obj, eyes=False):
         up = obj.parent
         while up is not None and up.type != "ARMATURE":
             up = up.parent
-        if up is None:
+        if up is None and not is_of_other_import(obj, arm_obj):
             out.append((kind, obj.name))
     return sorted(out)
 
@@ -11692,7 +11711,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                         "under the armature, and one the scene added is left out")]
                       if keepable else [])
                      + [LEAVE_STRAY_OBJECTS_CHOICE]) == "keep":
-        # No stamp names the armature a stray came from, so one whose record this
+        # An older import stamped none of them with its id, so one whose record this
         # armature's own empties still hold belongs to another armature.
         own = {_record_ordinal(o) for o in arm_obj.children_recursive} | {None}
         kept_stray_empties = [o for o in (bpy.data.objects[n] for _k, n in stray)
@@ -12514,6 +12533,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # are not what the armature's stashes describe.
         if same_file(arm_obj.get("vtmb_source"), dest):
             restamp_bones(d, m, arm_obj, scene, anim_only)
+            adopt_objects(arm_obj)
             if WRITTEN_ANEW_KEY in arm_obj:
                 arm_obj[WRITTEN_ANEW_KEY] = mdl_digest(data)
             if not anim_only:
