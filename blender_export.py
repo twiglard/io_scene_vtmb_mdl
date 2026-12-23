@@ -1565,18 +1565,42 @@ def _model_claims(m, source):
     return out
 
 
+def _is_ownerless(obj, arm_obj):
+    """Whether `obj` is in the scene of `arm_obj` and under no armature, and no import made it
+    for another one."""
+    from . import blender_panel
+    return (bool(set(arm_obj.users_scene) & set(obj.users_scene))
+            and blender_panel.owning_armature(obj) is None
+            and not is_of_other_import(obj, arm_obj))
+
+
 def ownerless_models(m, source):
     """The meshes in the armature's scene that an import of this very file made and that are
     under no armature now, where no object of the armature holds their model. By name."""
     flat, claims, digest = mesh_mod.models_of(m), _model_claims(m, source), mdl_digest(m.d)
-    from . import blender_panel
-    scenes, out = set(m.exported_armature.users_scene), []
+    out = []
     for obj in bpy.data.objects:
         gi = obj.get("vtmb_index") if obj.type == "MESH" else None
         if (gi is not None and 0 <= gi < len(flat) and tuple(flat[gi][:2]) not in claims
-                and obj.get(DIGEST_KEY) == digest and scenes & set(obj.users_scene)
-                and blender_panel.owning_armature(obj) is None
-                and not is_of_other_import(obj, m.exported_armature)):
+                and obj.get(DIGEST_KEY) == digest
+                and _is_ownerless(obj, m.exported_armature)):
+            out.append(obj.name)
+    return sorted(out)
+
+
+def ownerless_meshes(arm_obj, mesh_objs):
+    """`ownerless_models` with no file to read: the meshes that the import of `arm_obj` made and
+    that are under no armature now, where none of `mesh_objs` holds their model. By name."""
+    from . import blender_import
+    indices = {o.get("vtmb_index") for o in mesh_objs} | {None}
+    digests = {o.get(DIGEST_KEY) for o in mesh_objs} - {None}
+    out = []
+    for obj in bpy.data.objects:
+        if obj.type != "MESH" or obj.get("vtmb_index") in indices:
+            continue
+        # An older addon version gave no import id, so there the digest of its file tells.
+        has_ids = None not in (obj.get(blender_import.IMPORT), arm_obj.get(blender_import.IMPORT))
+        if (has_ids or obj.get(DIGEST_KEY) in digests) and _is_ownerless(obj, arm_obj):
             out.append(obj.name)
     return sorted(out)
 

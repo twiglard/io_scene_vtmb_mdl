@@ -2216,6 +2216,11 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     if stray:
         export_mod.ask("stray_accessories_without_donor", None, export_mod.stray_text(stray),
                        [export_mod.LEAVE_STRAY_OBJECTS_CHOICE])
+    ownerless = [] if no_mesh else export_mod.ownerless_meshes(arm_obj, mesh_objs)
+    if ownerless:
+        export_mod.ask("mesh_under_no_armature", None,
+                       export_mod.stray_text([("mesh", n) for n in ownerless]),
+                       [export_mod.LEAVE_STRAY_OBJECTS_CHOICE])
     bone_index = add_bones(d, arm_obj, scale, surfaceprop)
     if not bone_index:
         raise Refused("the armature has no bones")
