@@ -12761,6 +12761,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 "beside the source, since a model now has another number of meshes and the old "
                 "file no longer goes with this .mdl" if is_over_source else
                 "that was there, which no longer goes with this .mdl")
+        elif removed and is_over_source and os.path.exists(dx7_at):
+            replaced["dx7_2bone"] = (
+                os.path.basename(dx7_at),
+                "beside the source, which has the bones' numbers from before some were deleted")
         if "dx7_2bone" in replaced or not is_over_source and (
                 os.path.exists(source_dx7) or os.path.exists(dx7_at)):
             # Its two-bone strips can pass a limit the .dx80.vtx keeps.
