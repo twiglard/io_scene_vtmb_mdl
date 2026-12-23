@@ -1214,6 +1214,12 @@ class IMPORT_OT_vtmb_mdl(bpy.types.Operator, ImportHelper):
             return {"CANCELLED"}
         if r["warning"]:
             self.report({"WARNING"}, r["warning"])
+        for name, num_cloths in r["cloths"]:
+            if num_cloths > 1:
+                self.report({"INFO"}, "%s has %d cloth objects. The Cloth panel shows and changes "
+                                      "the first alone, and an export with a donor writes the "
+                                      "others' settings, normal flips and pins as the file has "
+                                      "them" % (name, num_cloths))
         self.report({"INFO"}, "vtmb mdl: %d bones, %d verts, %d faces, %d animations "
                               "(%d chained), %d sequences, %d/%d materials textured, "
                               "%d collision solids"

@@ -1306,11 +1306,6 @@ def _stamp_cloth(obj, model, verts, nth=0):
         return cloth_mod.nth_cloth_name(name, nth)
 
     out = []
-    if nth == 1:
-        out.append("%s has %d cloth objects. The Cloth panel shows and changes the first "
-                   "alone, and an export with a donor writes the others' settings, normal "
-                   "flips and pins as the file has them"
-                   % (obj.name, len(row0)))
     c = row0[nth]
     obj["vtmb_cloth"] = 1
     pos = [verts[v].pos if v < len(verts) else (0.0, 0.0, 0.0) for v in c.pv]
@@ -1713,5 +1708,7 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
         "chained": sum(1 for src, _ in wanted if src is not m),
         "faces": sum(len(o.data.polygons) for o in objs), "hulls": len(hulls),
         "verts": sum(len(o.data.vertices) for o in objs),
+        "cloths": [(o.name, sum(k.startswith("vtmb_cloth_pin_group") for k in o.keys()))
+                   for o in objs],
         "warning": warning,
     }
