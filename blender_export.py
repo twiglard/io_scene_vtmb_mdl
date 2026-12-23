@@ -11846,14 +11846,23 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # Before `bone_map` raises on an unresolvable one, and before the appends make each copy
     # a bone of the file in its own right.
     dup_bones = duplicate_bones(m, arm_obj)
+    anew = new_model_objects(m, source, arm_obj)
     new_objs, already_written = ([], ()) if anim_only else ask_about_models_written_anew(
-        m, arm_obj, new_model_objects(m, source, arm_obj),
+        m, arm_obj, anew,
         [] if rewrite else [o for o in arm_obj.children_recursive
                             if o.as_pointer() in _ignored_stale_objects])
+    # One of `anew` is appended or was asked about, so only the others are left out in silence.
+    dup_models = [x for x in dup_models if x[0] not in {o.name for o in anew}]
+    picked = {o["vtmb_index"]: o for o in bpy.data.objects
+              if o.as_pointer() in picked_model_objects}
+    copies_of_picked = {}
+    for name, _label in dup_models:
+        obj = bpy.data.objects[name]
+        got = picked.get(obj["vtmb_index"])
+        if got is not None:
+            copies_of_picked[name] = got.name, _scene_mesh(got) == _scene_mesh(obj)
     kept_models |= set(already_written)
     eye_models = resolve_eyeball_models(m, arm_obj, new_objs)
-    appending = set(o.name for o in new_objs)
-    dup_models = [x for x in dup_models if x[0] not in appending]
     # Before the first reader: `read_poses` and `read_bones` both walk the FILE's bone list
     # and refuse by name on one the armature does not have, so a bone deleted in Blender has
     # to leave the description here or it never reaches the writer.
@@ -11999,7 +12008,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
              "slots_moved": 0, "slots_gone": [],
              "renamed_anims": [],
              "seqlist": {},
-             "dup_models": dup_models, "dup_bones": dup_bones,
+             "dup_models": dup_models, "copies_of_picked": copies_of_picked,
+             "dup_bones": dup_bones,
              "blind_bones": []}
     poses = read_bones(m, arm_obj, scale, scene["blind_bones"])
     if poses:

@@ -3122,7 +3122,18 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"WARNING"}, "%r says it was copied from %r, which another bone "
                                      "still is, so it is appended as a new bone and %r "
                                      "keeps the record" % (name, was, was))
+        copies_of_picked = scene.get("copies_of_picked") or {}
         for name, model in scene.get("dup_models") or ():
+            if name in copies_of_picked:
+                picked, is_linked = copies_of_picked[name]
+                self.report({"WARNING"}, "%r %s %r, which was chosen to write model %r, so "
+                                         "nothing of it reached the file%s"
+                            % (name, "shares its mesh with" if is_linked else
+                               "was copied from the same object as", picked, model,
+                               ". Make the copy single-user (Object > Relations > Make Single "
+                               "User > Object & Data) to have it written as a model of its own"
+                               if is_linked else ""))
+                continue
             self.report({"WARNING"}, "%r claims model %r, which another object owns, so "
                                      "nothing of it reached the file -- a copy is appended "
                                      "as a model of its own only as the armature's child"
