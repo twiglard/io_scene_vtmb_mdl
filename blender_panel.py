@@ -3507,18 +3507,46 @@ def _first_label(arm_obj, act):
     """A free label for the first sequence of an action: its animation's name, without a
     number Blender added."""
     name = _stash_name(arm_obj, act)
-    return _free_label(arm_obj, blender_export.written_names([act])[act]
-                       if name == act.name else name)
+    # A copy in the file the action came from keeps its number: the original has the name.
+    if name == act.name and not blender_export.same_file(arm_obj.get("vtmb_source"),
+                                                         act.get("vtmb_source")):
+        name = blender_export.written_names([act])[act]
+    return _free_label(arm_obj, name)
+
+
+def _copied_events(arm_obj, act):
+    """The events of an action with no sequence: those the addon's markers on it stood for
+    when it was copied, with the options that the copied action's events have."""
+    was, left = act.get("vtmb_anim_name"), []
+    for seq in arm_obj.get("vtmb_sequences") or ():
+        first = [str(name) for col in list(seq.get("blends") or ())[:1] for name in col[:1]]
+        if first == [was] or was is None and seq.get("action") is not None:
+            left += [dict(e) for e in seq.get("events") or ()]
+    span, rows = _stamped_markers(act)
+    out = []
+    for eid, frame, is_addons, _mk in rows:
+        if not is_addons:
+            continue
+        length = float(max(1, span[1] - span[0]))
+        cycle = min(1.0, max(0.0, (frame - span[0]) / length))
+        got = min((k for k, e in enumerate(left) if int(e.get("event") or 0) == eid),
+                  key=lambda k: abs(float(left[k].get("cycle") or 0.0) - cycle), default=None)
+        e = {"type": 0, "options": ""} if got is None else left.pop(got)
+        if got is None or blender_export.frame_at(span, float(e.get("cycle") or 0.0)) != frame:
+            e["cycle"] = cycle
+        out.append({**e, "event": eid})
+    return out
 
 
 def _add_first_sequence(arm_obj, act, label=None):
-    """Give an action with no sequence one in the stash, which the export appends. With no
-    activity or flags here, they are the action's own or the export's."""
+    """Give an action with no sequence one in the stash, which the export appends, with the
+    events a copy took along. With no activity or flags here, they are the action's own or the
+    export's."""
     name = _stash_name(arm_obj, act)
     stash = [dict(x) for x in arm_obj.get("vtmb_sequences") or ()]
     stash.append({"new": 1, "action": act, "label": label or _first_label(arm_obj, act),
-                  "groupsize": [1, 1], "blends": [[name]], "events": [], "params": [],
-                  "autolayers": []})
+                  "groupsize": [1, 1], "blends": [[name]], "params": [], "autolayers": [],
+                  "events": _copied_events(arm_obj, act)})
     _write_stash(arm_obj, stash)
 
 
@@ -3680,10 +3708,24 @@ def _share_new_sequences(arm_obj):
             _write_events(arm_obj, _action_seqs(arm_obj, act)[0][0], [dict(e) for e in events])
 
 
-def sync_armature_events(arm_obj):
-    """`_sync_events` over every action whose events `arm_obj` holds, for an export."""
+def _give_copies_sequences(arm_obj):
+    """Give each copied action of `arm_obj` that took events along a sequence with them."""
+    own = arm_obj.get(blender_import.IMPORT)
+    for act in [*blender_export.actions_made_here(arm_obj)[0],
+                *(a for a in bpy.data.actions if a.get("vtmb_source")
+                  and a.get(blender_import.IMPORT) == own)]:
+        if (act.get(EVENT_MARKERS) and not _action_seqs(arm_obj, act)
+                and can_have_new_sequence(arm_obj, act) and _copied_events(arm_obj, act)):
+            _add_first_sequence(arm_obj, act)
+
+
+def sync_armature_events(arm_obj, with_copies):
+    """`_sync_events` over every action whose events `arm_obj` holds, for an export, which with
+    `with_copies` adds the copied actions."""
     _follow_renamed_actions(arm_obj)
     _share_new_sequences(arm_obj)
+    if with_copies:
+        _give_copies_sequences(arm_obj)
     names = {str(seq["blends"][0][0]) for seq in arm_obj.get("vtmb_sequences") or ()
              if seq.get("events") and seq.get("blends") and seq["blends"][0]}
     for act in bpy.data.actions:
@@ -3814,6 +3856,10 @@ class VTMB_OT_remove_event(bpy.types.Operator):
     def execute(self, context):
         act = panel_action(context)
         arm_obj = _action_armature(context, act) if act else None
+        added_to = _new_sequence_armature(context, act) if act and arm_obj is None else None
+        if added_to is not None and _copied_events(added_to, act):
+            _add_first_sequence(added_to, act)
+            arm_obj = added_to
         if act is None or arm_obj is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
@@ -3844,12 +3890,16 @@ def draw_action_events(lay, context, act):
     only thing that can say what an event's options string was. The frame is the marker's.
     """
     arm_obj = _action_armature(context, act)
+    seqs = [seq for _k, seq in _action_seqs(arm_obj, act)]
     if arm_obj is None:
-        if _new_sequence_armature(context, act) is None:
+        added_to = _new_sequence_armature(context, act)
+        if added_to is None:
             lay.label(text="no imported sequence names this action", icon="INFO")
             return
-        lay.label(text="no sequence yet: the first event gives this action one", icon="INFO")
-    seqs = [seq for _k, seq in _action_seqs(arm_obj, act)]
+        seqs = [{"events": _copied_events(added_to, act)}]
+        lay.label(text="no sequence yet: an export that adds this action gives it one"
+                  if seqs[0]["events"] else
+                  "no sequence yet: the first event gives this action one", icon="INFO")
     events = [e for seq in seqs for e in seq.get("events") or ()]
     labels = [str(seq.get("label") or "") for seq in seqs for _e in seq.get("events") or ()]
     first, last = blender_export.action_frames(act)
