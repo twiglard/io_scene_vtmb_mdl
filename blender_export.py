@@ -1461,7 +1461,7 @@ def drop_missing_bones(d, m, arm_obj):
         stop = build_mod.bone_removal_stop(d, k)
         if stop is not None:
             ask(stop[0], m.bones[k].name,
-                "bone %r was deleted in the scene, but %s. Nothing was written"
+                "bone %r was deleted in the scene, but %s"
                 % (m.bones[k].name, stop[1]),
                 [("keep", "Keep the bone in the file",
                   "The file still holds bone %r with its records as the donor had them, so "
@@ -9887,17 +9887,13 @@ def _checksums_text(rows):
 
 def mismatched_vtx_text(rows, source):
     return ("%s: %s. The game draws no geometry from such a pair and the import read no faces "
-            "from it, so nothing was written. Put the model's own .vtx beside it, or export "
-            "from the dialog, or pass mismatched_vtx=\"rewrite\" to write a new .vtx from the "
-            "scene's meshes or mismatched_vtx=\"animations_only\" to export the animations "
-            "and nothing else" % (os.path.basename(source), _checksums_text(rows)))
+            "from it. Put the model's own .vtx beside it and import it again to export the whole "
+            "model" % (os.path.basename(source), _checksums_text(rows)))
 
 
 def mismatched_dx7_text(rows, source):
     return ("%s: %s. The .dx80.vtx is the model's own, and the game opens the .dx7_2bone.vtx "
-            "only under -dxlevel 70, where it draws no geometry from this pair. Nothing was "
-            "written. Export from the dialog, or pass mismatched_dx7=\"remake\" to remake it "
-            "from the .dx80.vtx (recommended) or mismatched_dx7=\"keep\" to leave it as it is"
+            "only under -dxlevel 70, where it draws no geometry from this pair"
             % (os.path.basename(source), _checksums_text(rows)))
 
 
@@ -9931,9 +9927,7 @@ def unmeshed_text(source, missing=False):
 
 def missing_vtx_text(source):
     return ("%s: no .dx80.vtx of it was found beside it, on a content root or in a pack, and "
-            "the game draws no geometry for a model without one. Nothing was written. Pass "
-            "missing_vtx=\"keep\" to write the .mdl with no .vtx, or missing_vtx=\"rewrite\" to "
-            "write one from the scene's meshes" % os.path.basename(source))
+            "the game draws no geometry for a model without one" % os.path.basename(source))
 
 
 REWRITE_VTX_CHOICE = ("rewrite", "Write a new .vtx from the scene's meshes",
@@ -9956,7 +9950,7 @@ def ask_about_vtx_faults(m, source, faults, missing):
     for the flavours the game never opens. None with no fault."""
     if not faults:
         return None
-    text = ". ".join(faults.values()) + ". Nothing was written. "
+    text = ". ".join(faults.values()) + ". "
     keep = "It is neither rewritten nor copied to another folder"
     if "dx80" in faults:
         return ask(
@@ -10347,7 +10341,7 @@ def hull_ledges(obj, scale, with_dents_filled=False, phy_choice=None, move=None)
                             "scene has it" % (obj.name, "" if len(no_piece) == 1 else "s",
                                               nums)))
         if ask("hull_part_makes_no_convex_piece" + _no_file_phy_site_end(phy_choice), obj.name,
-               "%s: %s. Nothing was written"
+               "%s: %s"
                % (obj.name, "; ".join("loose part %d makes no convex piece (%s)" % (n, e)
                                       for n, e in no_piece)),
                choices + [phy_choice]) != "leave":
@@ -10366,9 +10360,9 @@ def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choi
     try:
         return phy_mod.build_surface(ledges, tag), dents
     except phy_mod.PhyError as e:
-        text = "%s: %s. Nothing was written" % (obj.name, e)
+        text = "%s: %s" % (obj.name, e)
         if phy_choice is None:
-            raise SceneRefused(text) from None
+            raise SceneRefused(text + ". Nothing was written") from None
     ask("hull_makes_no_surface" + _no_file_phy_site_end(phy_choice), obj.name, text,
         [phy_choice])
     raise _HullsNotWritten(obj.name)
@@ -10398,11 +10392,11 @@ def _pick_hull_on_bone(hulls):
     bone = hulls[0].parent_bone
     if len(names) == 2:
         text = ("%s and %s are both collision hulls on bone %r, and the engine finds a "
-                "bone's solid by name, first match winning: delete one of the two. Nothing "
-                "was written" % (names[0], names[1], bone))
+                "bone's solid by name, first match winning: delete one of the two"
+                % (names[0], names[1], bone))
     else:
         text = ("%s are all collision hulls on bone %r, and the engine finds a bone's solid "
-                "by name, first match winning: delete all but one. Nothing was written"
+                "by name, first match winning: delete all but one"
                 % (", ".join(names), bone))
     got = ask("hulls_on_one_bone", bone, text,
               [(n, "Use %s" % n,
@@ -10468,7 +10462,7 @@ def _ask_hull_bone_missing(obj, bones_gone):
     _ask_about_hull(
         "hull_bone_not_in_armature", obj,
         "%s is a collision hull on bone %r, %s. A solid is named for its bone: parent the "
-        "hull to one (Ctrl+P > Bone) to keep it. Without it %s. Nothing was written"
+        "hull to one (Ctrl+P > Bone) to keep it. Without it %s"
         % (obj.name, obj.parent_bone, "which was deleted in the scene" if deleted else
            "which the armature has not got", NO_SOLID_TEXT))
 
@@ -10667,8 +10661,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
 
             got = ask("hulls_claim_one_solid", str(k),
                       "%s all carry vtmb_phy_solid %d, the solid of %r, and the file holds one "
-                      "solid for it. A Shift+D copy keeps the stamp: delete the copies, or %s. "
-                      "Nothing was written"
+                      "solid for it. A Shift+D copy keeps the stamp: delete the copies, or %s"
                       % (", ".join(repr(n) for n in names_k), k, solids[k].get("name", ""),
                          "join them into one object (Ctrl+J), each loose part a piece of the "
                          "prop's body" if prop else
@@ -10692,7 +10685,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             if o.get("vtmb_phy_piece") or _ask_about_hull(
                     "second_hull_on_prop", o,
                     "%s would be a second solid, and the game makes a prop's body from its "
-                    ".phy's first solid alone, which is %s. Nothing was written"
+                    ".phy's first solid alone, which is %s"
                     % (o.name, body),
                     [("piece", "Write it as another piece of the body's solid",
                       "The .phy's one solid holds %s and, as another convex piece, %s, with the "
@@ -10708,7 +10701,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             "several_hulls_for_one_solid", arm_obj.name,
             "%s are all new collision hulls, and the file's .phy is a single-body prop's, "
             "with one solid: join them into one object (Ctrl+J), each loose part a piece of "
-            "the body, or delete all but one. Nothing was written" % _quoted(names_k),
+            "the body, or delete all but one" % _quoted(names_k),
             [(n, "Use %s" % n,
               "%s is written as the prop's one solid, the others left out of the .phy, and "
               "the rest as the scene has it" % n) for n in names_k[:3]])
@@ -10808,15 +10801,15 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             _ask_about_hull(
                 "hull_not_parented_to_bone", o,
                 "%s is a collision hull parented to the armature itself, and a solid is "
-                "named for its bone: parent it to one (Ctrl+P > Bone). Nothing was written"
+                "named for its bone: parent it to one (Ctrl+P > Bone)"
                 % o.name)
             continue
         if fb.lower() in taken:
             _ask_about_hull(
                 "second_solid_on_bone", o,
                 "%s would be a second solid on bone %r, and the engine finds a bone's solid "
-                "by name, first match winning: delete one of the two hulls. Nothing was "
-                "written" % (o.name, fb))
+                "by name, first match winning: delete one of the two hulls"
+                % (o.name, fb))
             continue
         taken.add(fb.lower())
         try:
@@ -10830,7 +10823,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     if dents and ask("hull_part_concave", None,
             "every loose part of a collision hull is written as its convex hull, and %s. "
             "Move those vertices back out, or cut the part into convex pieces, each a loose "
-            "part of the same object. Nothing was written"
+            "part of the same object"
             % "; ".join("%s (solid %r) loose part %d is concave at %d %s"
                         % (o, label, n, c, "vertex" if c == 1 else "vertices")
                         for o, label, n, c in dents),
@@ -10906,7 +10899,7 @@ def add_hull_solids(data, adds, m, rest, limits=None):
             if _ask_about_hull(
                     "hull_with_no_ancestor_solid", o,
                     "%s on bone %r would be a solid with no parent solid, a ragdoll in pieces: "
-                    "%s. Nothing was written"
+                    "%s"
                     % (o.name, fb, "give one of the bones above it a hull first"
                        if m.bones[at[fb]].parent >= 0 else
                        "it is a root bone, so there is no bone above it to give a hull"),
@@ -10969,7 +10962,7 @@ def _dents_text(dents):
     """The error for [(object name, loose part, vertices in a dent)]."""
     return ("every loose part of a collision hull is written as its convex hull, and %s. "
             "Move those vertices back out, or cut the part into convex pieces, each a loose "
-            "part of the same object. Nothing was written"
+            "part of the same object"
             % "; ".join("%s loose part %d is concave at %d %s"
                         % (o, n, c, "vertex" if c == 1 else "vertices")
                         for o, n, c in dents))
@@ -11017,8 +11010,8 @@ def scene_collision_text(arm_obj, source=None, content=None):
                                 "is written as the scene has it"))
             got = ask("collision_text_with_errors", t.name,
                       "the collision text %r, the break blocks written after editparams: %s. "
-                      "Fix it in the Text Editor, or delete the Text to write none. Nothing "
-                      "was written" % (t.name, "; ".join(errs)), choices)
+                      "Fix it in the Text Editor, or delete the Text to write none"
+                      % (t.name, "; ".join(errs)), choices)
             return None if got == "keep" else b""
     return s.encode("latin-1")
 
@@ -11113,7 +11106,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
         got = ask("several_hulls_on_armature", arm_obj.name,
                   "%s are collision hulls on the armature itself, and a single-body prop's "
                   ".phy has one solid: parent them to bones (Ctrl+P > Bone), or delete all "
-                  "but one. Nothing was written" % ", ".join(names),
+                  "but one" % ", ".join(names),
                   [(n, "Write %s as the prop's one solid" % n,
                     "%s is written as the .phy's one solid, %s left out of the .phy but kept "
                     "in the scene, and the rest as the scene has it"
@@ -11127,7 +11120,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
     if whole and len(objs) > 1:
         text = ("%s is a collision hull on the armature itself, a single-body prop's one "
                 "solid, beside %d other hull%s: parent it to a bone (Ctrl+P > Bone), or "
-                "delete the others. Nothing was written"
+                "delete the others"
                 % (whole[0].name, len(objs) - 1, "" if len(objs) == 2 else "s"))
         on_bones = [o for o in objs if o.parent_type == "BONE"]
         choices = []
@@ -11233,8 +11226,8 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
         joined = (d.bones[root].name, [d.bones[k].name for k in others])
         if ask("ragdoll_in_pieces", None,
                "the collision hulls on %s each have no hull on any ancestor bone, so the "
-               "ragdoll would be in %d pieces: give a bone above them all a hull. Nothing was "
-               "written" % (", ".join(repr(d.bones[k].name) for k in roots), len(roots)),
+               "ragdoll would be in %d pieces: give a bone above them all a hull"
+               % (", ".join(repr(d.bones[k].name) for k in roots), len(roots)),
                [("join", "Join the pieces to %r" % joined[0],
                  "The .phy is written with the hull on %r, the heaviest of them, as the "
                  "ragdoll's root, and %s jointed to it with the limits each hull carries, 0 "
@@ -11307,7 +11300,7 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
             ask("no_hull_and_no_solid_left", None,
                 "the armature has no collision hull object, and every bone that a solid of the "
                 "file's .phy is named for was deleted, so no solid is left to write. Hull from "
-                "weights makes a hull on a bone that is left. Nothing was written",
+                "weights makes a hull on a bone that is left",
                 [_no_phy_choice()])
             raise _HullsNotWritten from None
         except phy_mod.PhyError:
@@ -11315,8 +11308,7 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
     if not objs and arm_obj.get("vtmb_phy_solids"):
         ask("all_hull_objects_deleted", None,
             "every collision hull object the import made is gone, and a .phy of no solid "
-            "is not something this export writes: undo the deletion, or keep one hull. "
-            "Nothing was written",
+            "is not something this export writes: undo the deletion, or keep one hull",
             [("keep", "Keep the file's .phy",
               "The .phy is written as the file has it, and the deletion of the hull "
               "objects is not")])
@@ -11328,8 +11320,8 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
             "the armature has %d collision hull object%s and its import did not make one "
             "per solid of the file's .phy (Collision was off, or a solid names a bone the "
             "armature has not got), so none can be matched to its solid. Re-import with "
-            "Collision on, or delete the hull objects to keep the .phy as it is. Nothing "
-            "was written" % (len(objs), "" if len(objs) == 1 else "s"),
+            "Collision on, or delete the hull objects to keep the .phy as it is"
+            % (len(objs), "" if len(objs) == 1 else "s"),
             [("keep", "Keep the file's .phy",
               "The .phy is written as the file has it and the hull objects are ignored, as "
               "deleting them would do")])
@@ -11409,7 +11401,7 @@ def drop_solids_or_ask(data, removed, h, moves, m, pairs):
            if hulled else []))
     got = ask("ragdoll_split_by_deletion", shown(split.above),
               "with %s gone, the collision solids of %s have no parent solid, so the ragdoll "
-              "would fall apart into %d pieces. Nothing was written"
+              "would fall apart into %d pieces"
               % (what, shown(split.loose), len(split.loose)), choices)
     if got == "keep":
         return kept + (None,)
@@ -12493,8 +12485,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                   if needs_cloth(m.bodyparts[bi].models[mi], o)]
         cloth_not_added = [(o.name, "Cloth from the scene is off") for o in ticked
                            + [x["object"] for x in appended if x["object"].get("vtmb_cloth")]]
-    # Before `before_write`, which writes `.vmt` files: a question about the hulls or the
-    # `.phy` says that nothing was written.
+    # Before `before_write`, which writes `.vmt` files: Cancel in a question about the hulls
+    # or the `.phy` writes nothing.
     hulls = built = collision = None
     hulls_alone = False
     moves = phy_moves(d, m, donor_pose)
