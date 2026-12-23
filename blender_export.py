@@ -11890,8 +11890,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     # Both names are `char name[128]` inline, so writing either moves nothing.
     remodelled = {} if anim_only else renamed_models(m, source)
+    models_named_anew = []
     for (bi, mi), name in sorted(remodelled.items()):
-        build_mod.set_model_name(d, bi, mi, _model_name_within_field(name))
+        written = _model_name_within_field(name)
+        build_mod.set_model_name(d, bi, mi, written)
+        if written != m.bodyparts[bi].models[mi].name:
+            models_named_anew.append((written, (bi, mi)))
     # A bodypart's name is a string-table offset, and `mdl_build.emit` lays the table out.
     rebodied = {} if anim_only else renamed_bodyparts(m, source)
     for bi, name in sorted(rebodied.items()):
@@ -12702,7 +12706,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             # narrows, so a pose this export authored can widen a bone for every animation
             # already in it. `emit` is what runs the fit, so this is read after it.
             "requant_bones": d.requant_bones, "requant_carried": d.requant_carried,
-            "remodelled": sorted((v, k) for k, v in remodelled.items()),
+            "remodelled": sorted(models_named_anew),
             "rebodied": sorted((v, k) for k, v in rebodied.items()),
             "includes": [r.name for r in d.includes],
             # `drops` with the rest: a model or eye mesh written with no mesh moves every
