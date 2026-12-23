@@ -2316,9 +2316,10 @@ def embedded_name(path):
     return base + ".mdl"
 
 
-def write(d, faces, path, checksum):
-    """Emit the three files. Returns (mdl bytes, .dx80.vtx bytes, its stats), with the
-    `.dx7_2bone.vtx`'s size and stats under `st["dx7_2bone"]`.
+def write(d, faces, path, checksum, phy=None):
+    """Emit the three files, and `phy`, the bytes of a `.phy`, beside them. Returns (mdl
+    bytes, .dx80.vtx bytes, its stats), with the `.dx7_2bone.vtx`'s size and stats under
+    `st["dx7_2bone"]`.
 
     The engine opens `.dx7_2bone.vtx` alone under `-dxlevel 70`, with no fallback, so a
     model written without one loads nothing there; and one left beside the path from an
@@ -2337,12 +2338,9 @@ def write(d, faces, path, checksum):
     st2["bytes"] = len(two)
     st["dx7_2bone"] = st2
     stem = path[:-4] if path.lower().endswith(".mdl") else path
-    with open(stem + ".mdl", "wb") as f:
-        f.write(data)
-    with open(stem + ".dx80.vtx", "wb") as f:
-        f.write(vtx)
-    with open(stem + ".dx7_2bone.vtx", "wb") as f:
-        f.write(two)
+    export_mod.write_files([(stem + ".dx80.vtx", vtx), (stem + ".dx7_2bone.vtx", two)]
+                           + ([(stem + ".phy", phy)] if phy is not None else [])
+                           + [(stem + ".mdl", data)])
     return data, vtx, st
 
 
@@ -2368,12 +2366,11 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
         build_mod.set_physicsbones(d, phy["solids"])
     if before_write is not None:
         before_write(d, [r.name for r in d.textures])
-    data, vtx, st = write(d, faces, path, checksum)
+    data, vtx, st = write(d, faces, path, checksum, None if phy is None else
+                          phy_mod.phy_file(checksum, phy["surfaces"], phy["text"]))
     deleted_groups = export_mod.groups_of_deleted_bones(mesh_objs, d.file_bones, {
         name: d.bones[k].name for name, k in d.file_bones.survivors.items()})
     if phy is not None:
-        with open(stem + ".phy", "wb") as f:
-            f.write(phy_mod.phy_file(checksum, phy["surfaces"], phy["text"]))
         phy = {k: phy[k] for k in ("solids", "joints", "totalmass", "parts", "breaks",
                                    "joined")}
         phy["hulls_left_out"] = sorted(export_mod._hulls_left_out)

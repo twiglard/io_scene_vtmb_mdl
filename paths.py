@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Resolving a v2531 relative path against content roots. No bpy.
+"""Resolving a v2531 relative path against content roots, and putting files there. No bpy.
 
 Search order comes from the engine's -game argument and is recorded nowhere on disk, so
 the roots list is the caller's to state; only the candidates can be discovered.
 """
 
+import contextlib
+import errno
 import os
 import re
 
@@ -12,6 +14,85 @@ _VMT_TOKEN = re.compile(r'"([^"]*)"|(\S+)')
 
 MODELS_DIR = "models"
 MATERIALS_DIR = "materials"
+
+
+class FileNotWritten(Exception):
+    """`path` is the file `write_files` could not write and `reason` why. `not_restored` lists
+    the files it could not give their old bytes back."""
+
+    def __init__(self, path, reason, not_restored):
+        Exception.__init__(self, "%s: %s" % (path, reason))
+        self.path, self.reason, self.not_restored = path, reason, not_restored
+
+
+def _file_bytes(path):
+    """The bytes of the file at `path`, or None where there is none."""
+    if not os.path.exists(path):
+        return None
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _put_in_place(path, temp, data):
+    """Gives `path` the bytes `data`, which the file `temp` beside it holds."""
+    # Replacing one of several hard links would leave the others with the old bytes.
+    if not (os.path.exists(path) and os.stat(path).st_nlink > 1):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            # Windows replaces no file that a program has open, and may still let it be written.
+            pass
+    with open(path, "r+b" if os.path.exists(path) else "wb") as f:
+        f.write(data)
+        f.truncate()
+
+
+def write_files(files):
+    """Writes each (path, bytes) of `files`, or none of them, a symlink's target in its place.
+
+    All of them are written whole under temporary names first, then put in place in the order
+    given. Raises `FileNotWritten` where one cannot be, with every file as it was.
+    """
+    rows, temps, replaced, path = [], [], [], None
+    try:
+        for path, data in files:
+            real = os.path.realpath(path)
+            if os.path.exists(real) and not os.access(real, os.W_OK):
+                raise PermissionError(errno.EACCES, "it is read-only")
+            old = _file_bytes(real)
+            temp = os.path.join(os.path.dirname(real), "%s.tmp" % os.urandom(4).hex())
+            with open(temp, "xb") as f:
+                temps.append(temp)
+                f.write(data)
+            rows.append((path, real, temp, data, old))
+        for path, real, temp, data, old in rows:
+            replaced.append((path, real, old))
+            _put_in_place(real, temp, data)
+    except OSError as exc:
+        raise FileNotWritten(path, exc.strerror or str(exc), _restore(replaced)) from exc
+    finally:
+        for temp in temps:
+            with contextlib.suppress(OSError):
+                if os.path.exists(temp):
+                    os.remove(temp)
+
+
+def _restore(replaced):
+    """Gives each (path, file, its old bytes or None for no file) back what it was. Answers the
+    paths where that failed."""
+    failed = []
+    for path, real, old in reversed(replaced):
+        try:
+            now = _file_bytes(real)
+            if old is None and now is not None:
+                os.remove(real)
+            elif now != old:
+                with open(real, "wb") as f:
+                    f.write(old)
+        except OSError:
+            failed.append(path)
+    return failed
 
 
 def root_of(path):

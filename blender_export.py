@@ -136,6 +136,8 @@ _vtx_left_alone = set()
 # Pointers of the objects the user picked, for the running export, to write a model that
 # several objects claim. The other claimants are left out.
 picked_model_objects = set()
+# {normalised path: (path, bytes)} of the files the running export has made and not written yet.
+_unwritten_files = {}
 # {object pointer: its own mesh} while `placed` has a temporary copy of that mesh on the object.
 _scene_mesh_by_object = {}
 # {object pointer: `slot_faces` of its mesh} from before `placed` moved the mesh.
@@ -4907,10 +4909,15 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
     what `emit_include_actions` returned for these arguments, written instead of emitting."""
     rows, files = emitted if emitted is not None else emit_include_actions(
         context, arm_obj, source, scale, content, root_motion, root_motion_in_keys)
-    for dest, data in files:
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "wb") as f:
-            f.write(data)
+    if not files:
+        return rows
+    try:
+        for dest, _data in files:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+        write_files(files)
+    except (OSError, SceneRefused) as exc:
+        return [(dest, [], str(exc)) if wrote else (dest, wrote, why)
+                for dest, wrote, why in rows]
     return rows
 
 
@@ -9525,6 +9532,39 @@ def _source_key(source):
     return os.path.normcase(os.path.abspath(source)) if source else ""
 
 
+def write_files(files):
+    """`paths.write_files`, the file it could not write stopping the export."""
+    try:
+        paths_mod.write_files(files)
+    except paths_mod.FileNotWritten as exc:
+        left = ", ".join(exc.not_restored)
+        raise SceneRefused(
+            "%s could not be written: %s. %s" % (
+                exc.path, exc.reason,
+                "%s could not be given back what %s held either, so export again once the "
+                "cause is gone, or copy %s back from a backup"
+                % (left, *(("it", "it") if len(exc.not_restored) == 1 else ("they", "them")))
+                if left else "The file and every other one of this export are as they were")
+        ) from exc
+
+
+def _keep_unwritten(path, data):
+    _unwritten_files[_source_key(path)] = path, bytes(data)
+
+
+def _export_has_file(path):
+    """Whether the running export made the file at `path`, or it is on disk."""
+    return _source_key(path) in _unwritten_files or os.path.exists(path)
+
+
+def _export_file_bytes(path):
+    """The file at `path` as the running export leaves it."""
+    if _source_key(path) in _unwritten_files:
+        return _unwritten_files[_source_key(path)][1]
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def donor_vtx(source, flavour="dx80"):
     """The donor's .vtx as the import found it: beside the source, else where
     `find_donor_vtx` found it. The beside path when there is none."""
@@ -9742,8 +9782,7 @@ def scratch_vtx(dest, data, revised, flavours, drop, replaced):
     for flavour in flavours:
         blob, st = vtxr_mod.scratch(written, faces, written.checksum, flavour)
         path = vtx_path(dest, flavour)
-        with open(path, "wb") as f:
-            f.write(blob)
+        _keep_unwritten(path, blob)
         st.update(path=path, bytes=len(blob), flavour=flavour,
                   replaced=replaced.get(flavour))
         out.append(st)
@@ -9754,7 +9793,7 @@ def scratch_vtx(dest, data, revised, flavours, drop, replaced):
 def vtx_faces(written, path):
     """faces[bodypart][model][mesh]: the LOD-0 triangles of the .vtx at `path`, as indices
     into each mesh's own vertices, which is what `vtx_rebuild.scratch` takes."""
-    reader = vtx_mod.Vtx(path)
+    reader = vtx_mod.Vtx(path, _export_file_bytes(path))
     models = mesh_mod.models_of(written)
     faces = [[[[] for _e in mo.meshes] for mo in bp.models] for bp in written.bodyparts]
     for sg in reader.groups:
@@ -9775,8 +9814,7 @@ def remake_vtx(dest, data, at, flavours, replaced):
     for flavour in flavours:
         blob, st = vtxr_mod.scratch(written, faces, written.checksum, flavour)
         path = vtx_path(dest, flavour)
-        with open(path, "wb") as f:
-            f.write(blob)
+        _keep_unwritten(path, blob)
         st.update(path=path, bytes=len(blob), flavour=flavour,
                   replaced=replaced.get(flavour))
         out.append(st)
@@ -9817,10 +9855,9 @@ def cut_vtx_lods(source, dest, written=(), carry=True):
         at = dst_p if flavour in written else src_p if carry else dst_p
         found = at == src_p and os.path.normcase(os.path.abspath(
             vtx_path(source, flavour))) == os.path.normcase(os.path.abspath(dst_p))
-        if not os.path.exists(at):
+        if not _export_has_file(at):
             continue
-        with open(at, "rb") as f:
-            data = f.read()
+        data = _export_file_bytes(at)
         try:
             cut, was, dropped = vtxw_mod.cut_lods(data)
         except (ValueError, struct.error) as exc:
@@ -9828,8 +9865,7 @@ def cut_vtx_lods(source, dest, written=(), carry=True):
                         "dropped": [], "why": str(exc)})
             continue
         if cut != data or (at != dst_p and not found):
-            with open(dst_p, "wb") as f:
-                f.write(cut)
+            _keep_unwritten(dst_p, cut)
         out.append({"flavour": flavour, "file": os.path.basename(dst_p), "was": was,
                     "dropped": dropped, "why": None,
                     "bytes": len(data) - len(cut)})
@@ -9850,17 +9886,15 @@ def vtx_eye_flags(d, dest):
     out = []
     for flavour in VTX_FLAVOURS:
         p = vtx_path(dest, flavour)
-        if flavour in _vtx_left_alone or not os.path.exists(p):
+        if flavour in _vtx_left_alone or not _export_has_file(p):
             continue
-        with open(p, "rb") as f:
-            data = f.read()
+        data = _export_file_bytes(p)
         try:
             new, n = vtxw_mod.set_eye_flags(data, eyed)
         except struct.error:
             continue
         if n:
-            with open(p, "wb") as f:
-                f.write(new)
+            _keep_unwritten(p, new)
             out.append((flavour, n))
     return out
 
@@ -11172,8 +11206,8 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
     hull (`add_hull_solids`, with `m` and `rest`), then its bone names following `pairs`,
     every remaining bone's (file name, name now) in file order, then `collision`, bytes from
     `scene_collision_text`, as its `phy.collision_text` where it differs, then `IVPS` on
-    every solid of a file with more than one (`phy.tag_solids`). `write_phy` puts it beside
-    `dest` once the `.mdl` is written.
+    every solid of a file with more than one (`phy.tag_solids`). The export puts it beside
+    `dest` with the `.mdl`.
 
     It is written when it changed, and on a save-as whether or not it did: the new model has
     no collision and no ragdoll without it (the user, 2026-10-29). None when the donor has
@@ -11249,20 +11283,6 @@ def built_phy(checksum, built):
                                             "breaks", "gone")}}
 
 
-def write_phy(dest, rewrite):
-    """`rewrite_phy`'s bytes beside `dest`, and its result with any write error in it."""
-    if rewrite is None or rewrite["data"] is None:
-        return rewrite
-    try:
-        with open(phy_path(dest), "wb") as f:
-            f.write(rewrite["data"])
-    except OSError as e:
-        return dict(rewrite, data=None, renamed=[], dropped=[], moved=[], added=[],
-                    rebuilt=[], edited=[], collision=None, copied=None, built=None,
-                    joined=None, tagged=0, error=str(e))
-    return rewrite
-
-
 def restamp_hulls(arm_obj, data, ordinals):
     """Each hull's `vtmb_phy_solid` as an import of `data`, the `.phy` just written over the
     donor's, would set it: `ordinals` is ({ordinal in the donor: ordinal now or None}, {name
@@ -11300,7 +11320,7 @@ def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, con
     """What the `.phy` the engine will load for `dest` no longer describes, or None when
     there is nothing to say.
 
-    `rewrite` is `write_phy`'s result. Once it has written, the renames are its to report:
+    `rewrite` is `rewrite_phy`'s result. Once it is written, the renames are its to report:
     a swap of two names leaves each old name cited in the file, now for the other bone. With
     nothing beside `dest`, the donor's `.phy` out of a pack is the one in force."""
     done = rewrite is not None and rewrite["error"] is None
@@ -11369,8 +11389,7 @@ def revise_vtx(source, dest, data, revised, flavours=("dx80",), drop=None,
         blob, st = vtxr_mod.revise(written, src, revised, lod0_only=True, drop=drop,
                                    meshes_to_redeal=meshes_to_redeal)
         path = vtx_path(dest, flavour)
-        with open(path, "wb") as f:
-            f.write(blob)
+        _keep_unwritten(path, blob)
         st["path"] = path
         st["bytes"] = len(blob)
         st["flavour"] = flavour
@@ -12327,11 +12346,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     lods = cut_vtx_lods(source, dest, [x["flavour"] for x in touched + remade],
                         carry=not touched)
     eye_flags = vtx_eye_flags(d, dest)
-    no_vtx = missing and not os.path.exists(vtx_path(dest))
-    with open(dest, "wb") as f:
-        f.write(data)
-    # After the .mdl, so a write that fails there leaves the donor's `.phy` as it was.
-    phy_rewrite = write_phy(dest, phy_rewrite)
+    no_vtx = missing and not _export_has_file(vtx_path(dest))
+    if phy_rewrite is not None and phy_rewrite["data"] is not None:
+        _keep_unwritten(phy_path(dest), phy_rewrite["data"])
+    write_files([*_unwritten_files.values(), (dest, data)])
     deleted_groups = groups_of_deleted_bones(
         [scene_objs[k] for k in sorted(reskinned)] + [x["object"] for x in appended],
         m, bone_map(m, arm_obj))
@@ -12432,9 +12450,11 @@ def export_actions(*args, **kwargs):
     _hulls_left_out.clear()
     _hull_pieces.clear()
     _vtx_left_alone.clear()
+    _unwritten_files.clear()
     try:
         return _export_actions(*args, **kwargs)
     finally:
+        _unwritten_files.clear()
         _ignored_stale_objects.clear()
         _faceless_objects_left_out.clear()
         picked_model_objects.clear()
