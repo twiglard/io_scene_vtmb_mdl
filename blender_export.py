@@ -5500,6 +5500,67 @@ def armature_meshes(scene, arm_obj):
                                    for mo in o.modifiers))]
 
 
+def unnumbered_name(name):
+    """`name` without the `.001` Blender ends a second material of one name with, or None."""
+    hit = re.match(r"(.+)\.\d{3,}$", name)
+    return hit and hit.group(1)
+
+
+def slot_names_at_import(objs, mat):
+    """What the import called the materials of the slots of `objs` that hold `mat` now."""
+    out = []
+    for obj in objs:
+        mats, stamp = obj.data.materials, [str(x) for x in obj.get("vtmb_slot_mats") or ()]
+        for slot, at in sorted((slot_moves(obj)[0] or {}).items()):
+            if at is not None and at < len(mats) and mats[at] == mat:
+                out.append(stamp[slot])
+    return out
+
+
+def materials_with_imported_name(objs, arm_obj):
+    """{material: name} for each imported material of `objs`, the meshes of `arm_obj`, that
+    Blender numbered because the scene has one of that name already, as an appended mesh's are,
+    where no mesh of `objs` uses that one. It is written under the name without the number."""
+    # The import puts no name on a material, only on the armature and on each mesh object.
+    in_file = [str(x) for x in arm_obj.get("vtmb_skin_was") or arm_obj.get("vtmb_skin_materials")
+               or ()][:arm_obj.get("vtmb_skin_textures")]
+    imported = set(in_file).union(*(map(str, o.get("vtmb_slot_mats") or ()) for o in objs))
+    used = {mat for o in objs for mat in o.data.materials if mat is not None}
+    names, out = {mat.name for mat in used}, {}
+    for mat in sorted(used, key=lambda x: x.name):
+        name = unnumbered_name(mat.name)
+        if (name in imported and name not in names and mat.name not in in_file
+                and mat.get("vtmb_search_paths") and mat.library is None):
+            names.add(name)
+            out[mat] = name
+    return out
+
+
+def _swap_names(mat, name):
+    """Gives `mat` the name `name`, and the scene's material of that name the name of `mat`."""
+    other, was = bpy.data.materials.get((name, None)), mat.name
+    if other is not None:
+        other.name = "vtmb renaming"
+    mat.name = name
+    if other is not None:
+        other.name = was
+
+
+@contextlib.contextmanager
+def imported_material_names(objs, arm_obj):
+    """`materials_with_imported_name` under those names in the scene for one export, which
+    finds materials by name throughout. Yields [(name in the scene, name in the file)]."""
+    swapped = []
+    try:
+        for mat, name in materials_with_imported_name(objs, arm_obj).items():
+            swapped.append((mat, mat.name, name))
+            _swap_names(mat, name)
+        yield [(was, name) for _mat, was, name in swapped]
+    finally:
+        for mat, was, _name in reversed(swapped):
+            _swap_names(mat, was)
+
+
 def skin_slots(objs):
     """[(object, slot it is in now, skinref)] for every slot an import or export stamped."""
     out = []

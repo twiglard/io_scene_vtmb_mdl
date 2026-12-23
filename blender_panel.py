@@ -318,7 +318,9 @@ def material_lines(context, obj, mat):
     arm = mesh_owner(obj)
     if arm is None:
         return [("no armature owns this mesh, so no material directories apply", "INFO")]
-    stems = paths_mod.material_stems(mat.name, blender_scratch.scene_cdtextures(arm))
+    name = blender_export.materials_with_imported_name(
+        arm_meshes(context, arm), arm).get(mat, mat.name)
+    stems = paths_mod.material_stems(name, blender_scratch.scene_cdtextures(arm))
     tried = [("    %s.vmt" % st, "NONE") for st in stems]
     content = _content(context, arm)
     if content is None:
@@ -326,19 +328,21 @@ def material_lines(context, obj, mat):
     for st in stems:
         hit = content.where(st + ".vmt")
         if hit is not None:
-            return [("%r resolves to %s.vmt" % (mat.name, st), "CHECKMARK"),
+            return [("%r resolves to %s.vmt" % (name, st), "CHECKMARK"),
                     ("    found at %s" % hit, "NONE")]
     return [("%r resolves against nothing, so the game draws it as the purple "
-             "checkerboard" % mat.name, "ERROR")] + tried
+             "checkerboard" % name, "ERROR")] + tried
 
 
 def scene_material_names(context, arm_obj):
-    """Every material slot name on the meshes this armature owns, first-seen order."""
-    out = []
-    for o in arm_meshes(context, arm_obj):
+    """Every material name an export writes for the meshes this armature owns, first-seen
+    order."""
+    out, meshes = [], arm_meshes(context, arm_obj)
+    imported = blender_export.materials_with_imported_name(meshes, arm_obj)
+    for o in meshes:
         for m in o.data.materials:
-            if m is not None and m.name not in out:
-                out.append(m.name)
+            if m is not None and imported.get(m, m.name) not in out:
+                out.append(imported.get(m, m.name))
     return out
 
 
@@ -363,12 +367,19 @@ def skin_slots(context, arm_obj):
 
 def sync_skin_names(context, arm_obj):
     """`blender_export.sync_skin_table` over this armature's meshes."""
-    return blender_export.sync_skin_table(arm_obj, arm_meshes(context, arm_obj),
-                                          bpy.data.materials)
+    meshes = arm_meshes(context, arm_obj)
+    with blender_export.imported_material_names(meshes, arm_obj):
+        return blender_export.sync_skin_table(arm_obj, meshes, bpy.data.materials)
 
 
 def show_skin_family(context, arm_obj, family):
-    """Point every stamped slot at `family`'s material. (slots moved, [names not found]).
+    """Point every stamped slot at `family`'s material. (slots moved, [names not found])."""
+    with blender_export.imported_material_names(arm_meshes(context, arm_obj), arm_obj):
+        return _show_skin_family(context, arm_obj, family)
+
+
+def _show_skin_family(context, arm_obj, family):
+    """`show_skin_family` under the names an export writes the materials by.
 
     Nothing moves when a name is not found: a slot left on another family's material
     would be read back by the export as this family's record renamed.

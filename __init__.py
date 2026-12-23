@@ -171,6 +171,61 @@ def _record_only_text(names):
             % (len(names), "" if len(names) == 1 else "s", blender_export.listed(names)))
 
 
+def _vmt_names(context, arm_obj, mat, name, old=None):
+    """The names the `.vmt` of `mat`, written as `name`, may be found under, best first. `old` is
+    the name its texture record had. `vtmb_vmt_name` keeps an earlier one for a later export."""
+    if mat is None:
+        return [name] + ([old] if old and old not in bpy.data.materials else [])
+    was, numbered = [old] if old else [], None
+    if mat.get("vtmb_search_paths"):
+        numbered = blender_export.unnumbered_name(mat.name)
+        was = ([numbered] if numbered else []) + was + blender_export.slot_names_at_import(
+            blender_export.armature_meshes(context.scene, arm_obj), mat)
+
+    def is_own_name(n):
+        """With a material of that name still in the scene, the slot may show another one."""
+        other = bpy.data.materials.get(n)
+        return (other is None or n == numbered or bool(mat.get("vtmb_texture"))
+                and mat["vtmb_texture"] == other.get("vtmb_texture"))
+
+    was = [n for n in was if n not in (name, mat.name) and is_own_name(n)]
+    if was and "vtmb_vmt_name" not in mat:
+        mat["vtmb_vmt_name"] = was[0]
+    return [name] + was + [str(mat.get("vtmb_vmt_name", name))]
+
+
+def _vmt_to_copy(context, content, arm_obj, mat, name, old=None):
+    """The bytes of the `.vmt` that `mat`, written as `name`, was imported with, or None."""
+    search = ((list(mat.get("vtmb_search_paths") or ()) if mat is not None else [])
+              or blender_scratch.scene_cdtextures(arm_obj))
+    return next((b for b in (content.read(s + ".vmt")
+                             for n in _vmt_names(context, arm_obj, mat, name, old)
+                             for s in paths.material_stems(n, search))
+                 if b is not None), None)
+
+
+def _copied_vmt_text(op, dirs, mat, name, blob):
+    """The text of the `.vmt` `blob`, `$basetexture` pointed at the image Write .tth writes."""
+    img = _base_image(mat) if op.write_tth and mat is not None else None
+    is_image_written = img is not None and _image_rgba(img) is not None
+    return paths.vmt_with_basetexture(
+        blob, vmt_write.texture_path(dirs[0], name) if is_image_written else None)
+
+
+def _copied_vmts(op, context, arm_obj, dirs, names):
+    """{name: text} for each imported material in `names` whose `.vmt` a content root has."""
+    if not (op.write_vmt and dirs):
+        return {}
+    content, out = blender_import.Content(_roots(context, arm_obj, op.filepath)), {}
+    for name in names:
+        mat = bpy.data.materials.get(name)
+        if mat is not None and mat.get("vtmb_search_paths"):
+            blob = _vmt_to_copy(context, content, arm_obj, mat, name)
+            if blob is not None:
+                out[name] = _copied_vmt_text(op, dirs, mat, name, blob)
+    return out
+
+
 def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
     """{name: text} for each eye mesh material in `names` whose `.vmt` is to be written.
 
@@ -190,11 +245,7 @@ def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
         if os.path.exists(os.path.join(where, rel)):
             continue
         mat = bpy.data.materials.get(name)
-        search = ((list(mat.get("vtmb_search_paths") or ()) if mat is not None else [])
-                  or blender_scratch.scene_cdtextures(arm_obj))
-        blob = next((b for b in (content.read(s + ".vmt")
-                                 for s in paths.material_stems(name, search))
-                     if b is not None), None)
+        blob = _vmt_to_copy(context, content, arm_obj, mat, name)
         if blob is None:
             bad.append((name, (paths.MATERIALS_DIR + "/" + rel).replace("\\", "/")))
             continue
@@ -243,8 +294,7 @@ def _write_missing_vmts(op, context, arm_obj, dirs, renamed, drawn, eyes):
 
     The text is the `.vmt` the material was imported with, `$basetexture` pointed at the image
     where Write .tth writes one. A material in `eyes` with nothing to copy gets none, since
-    only that file could say its $iris. `vtmb_vmt_name` keeps the name that `.vmt` is under for
-    a later export, when the file has the new name already.
+    only that file could say its $iris.
     """
     content = blender_import.Content(_roots(context, arm_obj, op.filepath))
     texts, old_names = {}, {new: old for old, new in renamed}
@@ -257,33 +307,19 @@ def _write_missing_vmts(op, context, arm_obj, dirs, renamed, drawn, eyes):
         said = ("no .vmt of material %r is found" % new if old is None else
                 "material %r is named %r in the file now, and no .vmt of that name is found"
                 % (old, new))
-        # With the old name still in the scene, the slot shows another material instead.
-        names = [new] if old is None or old in bpy.data.materials else [new, old]
-        if mat is not None:
-            if len(names) == 2 and "vtmb_vmt_name" not in mat:
-                mat["vtmb_vmt_name"] = old
-            names.append(str(mat.get("vtmb_vmt_name", new)))
+        # Read with the option off too, which leaves `vtmb_vmt_name` for a later export.
+        blob = _vmt_to_copy(context, content, arm_obj, mat, new, old)
         if not is_ticked:
             op.report({"WARNING"}, "%s, so the game draws the purple checkerboard. It looks for "
                                    "%s: write that, or tick Write .vmt for new materials"
                       % (said, looks_for or "none, the file naming no material directory"))
             continue
-        search = ((list(mat.get("vtmb_search_paths") or ()) if mat is not None else [])
-                  or blender_scratch.scene_cdtextures(arm_obj))
-        blob = next((b for b in (content.read(s + ".vmt") for n in names
-                                 for s in paths.material_stems(n, search))
-                     if b is not None), None)
         if blob is None and new in eyes:
             op.report({"WARNING"}, "%s, and there is no .vmt to copy for this eye: write %s by "
                                    "hand (Eyes, with $basetexture and $iris)" % (said, looks_for))
             continue
-        base = vmt_write.texture_path(dirs[0], new)
-        if blob is None:
-            texts[new] = vmt_write.vmt_text(base)
-        else:
-            img = _base_image(mat) if op.write_tth and mat is not None else None
-            is_image_written = img is not None and _image_rgba(img) is not None
-            texts[new] = paths.vmt_with_basetexture(blob, base if is_image_written else None)
+        texts[new] = (vmt_write.vmt_text(vmt_write.texture_path(dirs[0], new)) if blob is None
+                      else _copied_vmt_text(op, dirs, mat, new, blob))
     if not texts:
         return ""
     names = sorted(texts)
@@ -499,6 +535,16 @@ def _report_modifiers(op, objs):
                                    "to export what %s"
                       % (obj.name, "" if one else "s", blender_export.listed(names),
                          "it" if one else "them", "it does" if one else "they do"))
+
+
+def _report_renamed_materials(op):
+    if _renamed_materials:
+        one = len(_renamed_materials) == 1
+        op.report({"INFO"}, "%d material%s written under the name %s imported with, since no "
+                            "mesh of the model uses another material of that name: %s"
+                  % (len(_renamed_materials), " is" if one else "s are",
+                     "it was" if one else "they were",
+                     blender_export.listed("%s as %s" % x for x in _renamed_materials)))
 
 
 def _report_placed(op, moved, mesh=None):
@@ -1098,12 +1144,21 @@ def _edits_in_data(context):
         layer.objects.active = active
 
 
+# (name in the scene, name in the file) of the materials the running export writes under the
+# name they were imported with.
+_renamed_materials = []
+
+
 def _reads_edits(execute):
-    """An export's `execute` with `_edits_in_data` around it. A message box it returns opens
-    after the user's mode is back."""
+    """An export's `execute` with `_edits_in_data` and `imported_material_names` around it. A
+    message box it returns opens after the user's mode is back."""
     @functools.wraps(execute)
     def run(self, context):
-        with _edits_in_data(context):
+        obj = _export_armature(context)
+        names = (blender_export.imported_material_names(
+            blender_export.armature_meshes(context.scene, obj), obj)
+            if obj else contextlib.nullcontext(()))
+        with _edits_in_data(context), names as _renamed_materials[:]:
             got = execute(self, context)
         return got() if callable(got) else got
     return run
@@ -2285,6 +2340,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         mesh = r["mesh"]
         _report_restored_normals(self, objs)
         _report_placed(self, moved, mesh)
+        if not r.get("only_animations"):
+            _report_renamed_materials(self)
         _report_modifiers(self, objs)
         for name, left in mesh["edits_left_out"]:
             self.report({"WARNING"}, "%s has edits the file does not hold, since the option that "
@@ -3265,7 +3322,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 extra += "; " + _record_only_text(unread)
             if mats:
                 extra += _write_vmts(context, dirs, self.filepath, mats, self.write_vmt,
-                                     eye_vmts)
+                                     dict(_copied_vmts(self, context, obj, dirs, mats),
+                                          **eye_vmts))
                 extra += _write_tths(context, dirs, self.filepath, mats, self.write_tth,
                                      self.tth_format)
         extra += _write_missing_vmts(self, context, obj, out_dirs, scene["renamed_materials"],
@@ -3897,6 +3955,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unwritable(self, r.get("unwritable"))
         _report_restored_normals(self, meshes)
         _report_placed(self, moved)
+        _report_renamed_materials(self)
         _report_modifiers(self, meshes)
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:
