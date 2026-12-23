@@ -6477,23 +6477,26 @@ def follow_deleted_bones(m, arm_obj, scale, bmap):
         if name not in dbs}, {*(b.name for b in dbs), *getattr(m, "deleted_bones_kept", ())})
 
 
-def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()):
+def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=(), written=None):
     """[(name, type, bone, 12 floats)] out of the scene, in bone space (`bone_space`).
 
     `file_records` is the file's own list. An empty the user kept the file's record for,
-    and each of `kept_stray_empties`, takes its record from there.
+    and each of `kept_stray_empties`, takes its record from there. `written`, a list, collects
+    the empty of each record.
     """
     bmap = bone_map(m, arm_obj)
-    out = []
+    out, written = [], [] if written is None else written
     for obj in accessory_objects(arm_obj, kept_stray_empties)[0]:
         rec = _file_record(obj, "vtmb_attachment_index", file_records)
         if obj in kept_stray_empties:
             if rec is not None:
                 out.append(rec)
+                written.append(obj)
             continue
         bi = _accessory_bone(obj, m, arm_obj, bmap, "attachment", rec is not None, True)
         if bi == "keep":
             out.append(rec)
+            written.append(obj)
         if bi in ("keep", "leave"):
             continue
         local = record_space(obj, m, scale)
@@ -6501,6 +6504,7 @@ def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()
                     int(obj.get("vtmb_attachment_type") or 0), bi,
                     tuple(local[r][c] / (scale if c == 3 else 1.0)
                           for r in range(3) for c in range(4))))
+        written.append(obj)
     return out
 
 
@@ -6545,11 +6549,12 @@ def hitbox_extent(obj, scale, m=None):
     return lo, hi
 
 
-def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
+def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=(), written=None):
     """[(set name, [(bone, group, bbmin+bbmax)])] out of the scene, in bone space.
 
     `file_sets` is the file's own list, read from as `read_attachments` reads its
-    `file_records`.
+    `file_records`. `written`, a list, collects (the set's ordinal in the scene, the empty of
+    each of its boxes) per set.
     """
     bmap = bone_map(m, arm_obj)
     _attach, boxes, names = accessory_objects(arm_obj, kept_stray_empties)
@@ -6561,17 +6566,19 @@ def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
     # A set with no boxes is still a set: 358 of the 4445 shipped models carry exactly one
     # and it is empty, so keying off `boxes` alone drops it and numhitboxsets goes to 0.
     for k in sorted(set(boxes) | set(names)):
-        recs = []
+        recs, empties = [], []
         file_boxes = file_sets[k][1] if file_sets is not None and k < len(file_sets) else None
         for obj in boxes.get(k, ()):
             rec = _file_record(obj, "vtmb_hitbox_index", file_boxes)
             if obj in kept_stray_empties:
                 if rec is not None:
                     recs.append(rec)
+                    empties.append(obj)
                 continue
             bi = _accessory_bone(obj, m, arm_obj, bmap, "hitbox", rec is not None, True)
             if bi == "keep":
                 recs.append(rec)
+                empties.append(obj)
             if bi in ("keep", "leave"):
                 continue
             lo, hi = hitbox_extent(obj, scale, m)
@@ -6583,7 +6590,10 @@ def read_hitboxsets(m, arm_obj, scale, file_sets=None, kept_stray_empties=()):
                     for k, (a, b) in enumerate(zip(box[2], rec[2])))):
                 box = rec
             recs.append(box)
+            empties.append(obj)
         out.append((names.get(k, "default"), recs))
+        if written is not None:
+            written.append((k, empties))
     return out
 
 
@@ -8679,17 +8689,20 @@ def _apply_eyeball(d, rec, obj, scale, out, bone=None, settle=None):
     return 1
 
 
-def apply_accessories(d, m, arm_obj, scale, kept_stray_empties=()):
+def apply_accessories(d, m, arm_obj, scale, kept_stray_empties=(), written=None):
     """Both record arrays back into the description, written only where they differ.
 
     Comparison is against the packed float32 and not the Python float, the way
     `apply_springbones` does it, so a record the user never touched cannot rewrite the
-    bytes it came from.
+    bytes it came from. `written` collects "attachments" and "hitboxsets", the `written` of
+    each reader.
     """
     changed = 0
+    written = {} if written is None else written
     file_records = [(r.name,) + struct.unpack_from("<ii", r.raw, 4)
                     + (struct.unpack_from("<12f", r.raw, 12),) for r in d.attachments]
-    want = read_attachments(m, arm_obj, scale, file_records, kept_stray_empties)
+    want = read_attachments(m, arm_obj, scale, file_records, kept_stray_empties,
+                            written.setdefault("attachments", []))
     if len(want) != len(d.attachments):
         d.attachments = d.attachments[:0]
         for name, kind, bone, local in want:
@@ -8711,7 +8724,8 @@ def apply_accessories(d, m, arm_obj, scale, kept_stray_empties=()):
     file_sets = [(r.name, [struct.unpack_from("<ii", x.raw, 0)
                            + (struct.unpack_from("<6f", x.raw, 8),) for x in r.kids])
                  for r in d.hitboxsets]
-    want = read_hitboxsets(m, arm_obj, scale, file_sets, kept_stray_empties)
+    want = read_hitboxsets(m, arm_obj, scale, file_sets, kept_stray_empties,
+                           written.setdefault("hitboxsets", []))
     have = [(n, [(b, g) + v for b, g, v in recs]) for n, recs in file_sets]
     same = len(want) == len(have) and all(
         wn == hn and len(wb) == len(hb)
@@ -8727,6 +8741,46 @@ def apply_accessories(d, m, arm_obj, scale, kept_stray_empties=()):
     if changed:
         build_mod.mark_bones_used(d)
     return changed
+
+
+def restamp_accessories(arm_obj, written, volumes):
+    """The ordinal stamps of the attachment, hitbox and cloth volume empties set to the places
+    their records have in the file written over the armature's own. An empty that was left out
+    names no record any more. `written` is `apply_accessories`' and `volumes`
+    `apply_cloth_volumes`'."""
+    sets = written.get("hitboxsets", ())
+    set_at = {k: i for i, (k, _empties) in enumerate(sets)}
+    at = {o: i for i, o in enumerate(written.get("attachments", ()))}
+    at.update((o, i) for _k, empties in sets for i, o in enumerate(empties))
+    for obj in {*arm_obj.children_recursive, *at} if written else ():
+        if obj.get("vtmb_hitbox_group") is not None or obj.get("vtmb_hitboxset") is not None:
+            k = int(obj.get("vtmb_hitboxset_index") or 0)
+            obj["vtmb_hitboxset_index"] = set_at.get(k, k)
+        for key, stamp in (("vtmb_attachment", "vtmb_attachment_index"),
+                           ("vtmb_hitbox_group", "vtmb_hitbox_index")):
+            if obj.get(key) is None:
+                continue
+            if obj in at:
+                obj[stamp] = at[obj]
+            else:
+                obj.pop(stamp, None)
+            break
+    rows = {(gi, stamp): ordinals for gi, stamp, ordinals in volumes}
+    left = {}
+    for obj in sorted(arm_obj.children_recursive, key=lambda o: o.name):
+        stamp = next((s for s in ("vtmb_cloth_capsule", "vtmb_cloth_sphere")
+                      if obj.get(s) is not None), None)
+        row = (obj.get("vtmb_cloth_volume_model"), stamp)
+        if row not in rows or VOLUME_MESH_KEY in obj:
+            continue
+        k = int(obj[stamp])
+        if k in rows[row]:
+            obj[stamp] = rows[row].index(k)
+            obj.pop("vtmb_cloth_added", None)
+        else:
+            # Both ends of a capsule keep one number, past every record of the file.
+            past = left.setdefault(row, {})
+            obj[stamp] = len(rows[row]) + past.setdefault(k, len(past))
 
 
 # On a volume added to a mesh object no file holds yet: that object. The export numbers it.
@@ -8934,7 +8988,8 @@ def _volume_blob(recs, was, fmt, nint):
 def apply_cloth_volumes(d, m, arm_obj, scale):
     """Every model's cloth collision capsules and spheres, rebuilt from the scene's empties.
 
-    Answers `{changed, unread, two_bone}`. An armature without `vtmb_cloth_volumes` was
+    Answers `{changed, unread, two_bone, written}`, the last (model, ordinal stamp, [its value
+    on the empties of each record written]). An armature without `vtmb_cloth_volumes` was
     imported before volumes were drawn or lacks a volume's bone, so its file keeps its own
     and any volume empty on it is `unread`. `two_bone` is every capsule written with its
     ends on two bones, `(model, capsule, bone name, bone name)`: 0x2c014a00 moves each end
@@ -8951,11 +9006,11 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
     ask_to_leave_out_volumes(caps, sphs, lambda gi: 0 <= gi < len(flat),
                              ", and the file has %d" % len(flat))
     bmap = bone_map(m, arm_obj)
-    changed, two = 0, []
+    changed, two, written = 0, [], []
     for gi, mr in enumerate(flat):
         old = mr.extra.get("clothcollide") or b""
         was = [struct.unpack_from("<2i7f", old, i * 36) for i in range(len(old) // 36)]
-        recs = []
+        recs, ordinals = [], []
         for key in sorted(k for k in caps if k[0] == gi):
             # An end Add Cloth Capsule made can hold the ordinal of a deleted file capsule.
             added = any(o.get("vtmb_cloth_added") for o in caps[key].values())
@@ -8964,6 +9019,7 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                 if _capsule_end_gone(caps[key], gi, key[1], True,
                                      file_rec is not None) == "keep":
                     recs.append(file_rec)
+                    ordinals.append(key[1])
                 continue
             ends = (caps[key][0], caps[key][1])
             radius = _capsule_radius(ends, gi, key[1], scale, True,
@@ -8985,19 +9041,22 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                     break
             if b[-1] == "keep":
                 recs.append(file_rec)
+                ordinals.append(key[1])
             if b[-1] in ("keep", "leave"):
                 continue
             if b[0] != b[1]:
                 two.append((gi, key[1], ends[0].parent_bone, ends[1].parent_bone))
             p = [cloth_volume_centre(o, scale, m) for o in ends]
             recs.append((b[0], b[1], radius) + p[0] + p[1])
+            ordinals.append(key[1])
+        written.append((gi, "vtmb_cloth_capsule", ordinals))
         blob, n = _volume_blob(recs, was, "<2i7f", 2)
         if blob != old:
             mr.extra["clothcollide"] = blob
             changed += n
         old = mr.extra.get("clothsphere") or b""
         was = [struct.unpack_from("<if3f", old, i * 20) for i in range(len(old) // 20)]
-        recs = []
+        recs, ordinals = [], []
         for key in sorted(k for k in sphs if k[0] == gi):
             obj = sphs[key]
             file_rec = (was[key[1]] if 0 <= key[1] < len(was)
@@ -9010,14 +9069,17 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
                                  True)
             if bi == "keep":
                 recs.append(file_rec)
+                ordinals.append(key[1])
             if bi in ("keep", "leave"):
                 continue
             recs.append((bi, radius) + cloth_volume_centre(obj, scale, m))
+            ordinals.append(key[1])
+        written.append((gi, "vtmb_cloth_sphere", ordinals))
         blob, n = _volume_blob(recs, was, "<if3f", 1)
         if blob != old:
             mr.extra["clothsphere"] = blob
             changed += n
-    return {"changed": changed, "unread": 0, "two_bone": two}
+    return {"changed": changed, "unread": 0, "two_bone": two, "written": written}
 
 
 def _apply_params(rec, params, names, where):
@@ -11703,7 +11765,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if stale and rewrite:
         stale_emptied = ignored_stale_models(m, source)
     stray = stray_accessories(arm_obj)
-    kept_stray_empties = []
+    kept_stray_empties, accessories_written, volumes_written = [], {}, ()
     keepable = {k for k, _n in stray} <= {"attachment", "hitbox", "hitbox set"}
     if stray and ask("stray_accessories", None, stray_text(stray),
                      ([("keep", "Keep the file's records",
@@ -11949,7 +12011,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for key in ("ends", "switched", "unclaimed", "added", "removed", "stamps",
                     "gone", "over_mask", "end_renamed"):
             scene["spring_" + key] = sp[key]
-        scene["accessories"] = apply_accessories(d, m, arm_obj, scale, kept_stray_empties)
+        scene["accessories"] = apply_accessories(d, m, arm_obj, scale, kept_stray_empties,
+                                                 accessories_written)
         # Deleting every box empty writes numhitboxsets 0, which nothing else would say.
         scene["hitboxsets"] = len(d.hitboxsets)
         if arm_obj.get("vtmb_eyeballs"):
@@ -12278,6 +12341,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         vol = apply_cloth_volumes(d, m, arm_obj, scale)
         scene["cloth_volumes"], scene["cloth_volumes_unread"] = vol["changed"], vol["unread"]
         scene["cloth_two_bone"] = vol.get("two_bone") or []
+        volumes_written = vol.get("written") or ()
     eyes = apply_appended_eyes(d, m, arm_obj, scale, appended, eye_models)
     if eyes["used"]:
         scene["eyes_added"] = scene["eyes_added"] + eyes["eyes_added"]
@@ -12533,6 +12597,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # are not what the armature's stashes describe.
         if same_file(arm_obj.get("vtmb_source"), dest):
             restamp_bones(d, m, arm_obj, scene, anim_only)
+            restamp_accessories(arm_obj, accessories_written, volumes_written)
             adopt_objects(arm_obj)
             if WRITTEN_ANEW_KEY in arm_obj:
                 arm_obj[WRITTEN_ANEW_KEY] = mdl_digest(data)
