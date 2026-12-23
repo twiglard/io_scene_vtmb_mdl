@@ -795,9 +795,10 @@ def _restamp_springbones(obj, written, src, scene):
     return moved
 
 
-def _restamp_renamed_anims(obj, written, src, renames):
+def _restamp_renamed_anims(obj, written, src, renames, anim_names):
     """Bring `vtmb_anim_name` and the sequence stash's blend cells onto the names just
-    written, and answer how many moved.
+    written, and answer how many moved. `renames` is {index: name now} over `anim_names`, the
+    names the file had. Where it had a name twice, the index says which one was renamed.
 
     Both name an animation of the armature's own model, so leaving them behind costs the
     next export twice over: `renamed_anims` compares the stamp against the file and stops
@@ -811,25 +812,31 @@ def _restamp_renamed_anims(obj, written, src, renames):
     """
     if not renames or not blender_export.same_file(written, src):
         return 0
-    fwd = dict(renames)
+
+    def name_now(was, index):
+        found = [i for i in renames if anim_names[i] == was]
+        if anim_names.count(was) > 1:
+            found = [i for i in found if index is not None and int(index) == i]
+        return renames[found[0]] if found else None
+
     n = 0
     for act in bpy.data.actions:
-        was = act.get("vtmb_anim_name")
-        if was is None or str(was) not in fwd:
+        now = name_now(str(act.get("vtmb_anim_name") or ""), act.get("vtmb_anim_index"))
+        if now is None or not blender_export.same_file(act.get("vtmb_source"), src):
             continue
-        if not blender_export.same_file(act.get("vtmb_source"), src):
-            continue
-        act["vtmb_anim_name"] = fwd[str(was)]
+        act["vtmb_anim_name"] = now
         n += 1
     stash = [dict(x) for x in obj.get("vtmb_sequences") or ()]
     cells = 0
     for seq in stash:
         blends = [list(col) for col in seq.get("blends") or ()]
+        hint = [list(col) for col in seq.get("blend_index") or ()]
         moved = False
-        for col in blends:
+        for x, col in enumerate(blends):
             for y, name in enumerate(col):
-                if name in fwd:
-                    col[y], moved, cells = fwd[name], True, cells + 1
+                now = name_now(name, hint[x][y] if x < len(hint) and y < len(hint[x]) else None)
+                if now is not None:
+                    col[y], moved, cells = now, True, cells + 1
         if moved:
             seq["blends"] = blends
     if cells:
@@ -2975,6 +2982,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         events = {str(s.get("label") or ""): ([dict(e) for e in s.get("events") or ()],
                                               list(s.get("event_range") or ()))
                   for s in obj.get("vtmb_sequences") or ()}
+        # First, since a stash read off the written file has the new names already.
+        _restamp_renamed_anims(obj, self.filepath, src, r["scene"]["names_by_renamed_index"],
+                               [a.name for a in m.anims])
         stamped = _restamp_sequences(obj, self.filepath, src, r["added"],
                                      gone["seqs"], sl)
         _restamp_event_ranges(obj, self.filepath, src, sl.get("event_ranges") or {}, events)
@@ -3043,7 +3053,6 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             what = blender_export.listed("%s -> %s" % (a, b) for a, b in ren)
             self.report({"INFO"}, "renamed %d animation%s: %s"
                         % (len(ren), "" if len(ren) == 1 else "s", what))
-            _restamp_renamed_anims(obj, self.filepath, src, ren)
         # The stamp is what makes the next export replace this animation rather than
         # append it a second time. `vtmb_source` stays as it is where the action has one or
         # the export wrote to another path than it read: the next export reads the same

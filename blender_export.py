@@ -12073,7 +12073,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
              "renamed_materials": [], "added_materials": [], "eye_record_materials": [],
              "skin_families": 0,
              "slots_moved": 0, "slots_gone": [],
-             "renamed_anims": [],
+             "renamed_anims": [], "names_by_renamed_index": {},
              "seqlist": {},
              "dup_models": dup_models, "copies_of_picked": copies_of_picked,
              "dup_bones": dup_bones,
@@ -12176,7 +12176,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # to write. The records are held by object rather than by index because a drop below
     # renumbers the list.
     renames = renamed_anims(anim_names, source, arm_obj)
-    pending_renames = [(d.anims[i], anim_names[i], n) for i, n in sorted(renames.items())]
+    pending_renames = [(d.anims[i], i, n) for i, n in sorted(renames.items())]
     played_by = sequence_actions(anim_names, source, arm_obj, actions)
 
     added, new_actions, renumbered = [], {}, {}
@@ -12222,11 +12222,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # has already been written as an index. A renamed animation the same export dropped is
     # simply gone.
     live = {id(r) for r in d.anims}
-    for rec, was, now in pending_renames:
+    for rec, i, now in pending_renames:
         if id(rec) not in live:
             continue
         build_mod.rename_animation(d, d.anims.index(rec), now)
-        scene["renamed_anims"].append((was, now))
+        scene["renamed_anims"].append((anim_names[i], now))
+        scene["names_by_renamed_index"][i] = now
 
     # Before the geometry, so a rebuilt model regenerates no cloth the scene removed.
     cloth_removed = remove_cloth(d, m, source) if write_cloth else []
