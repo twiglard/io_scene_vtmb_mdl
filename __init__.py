@@ -547,6 +547,19 @@ def _report_other_characters(op, acts, donor=False):
                      "Assign one to this armature or add it as an NLA strip to write it"))
 
 
+def _report_copy_over_original(op, m, actions):
+    """Name the active action where it is a copy and the action it was copied from is in the
+    scene, since the export writes the copy over that one's animation."""
+    for i, act in actions.items():
+        name = m.anims[i].name
+        original = bpy.data.actions.get(name)
+        if original is not None and blender_export.is_copy_of(act, original):
+            op.report({"WARNING"},
+                      "%s is a copy of %s, and is written over the file's animation %s. To "
+                      "write it as a new animation and keep the original, tick Add the rest "
+                      "as new" % (act.name, original.name, name))
+
+
 def _report_unclear_owner(op, arm_obj):
     """Name the actions made in Blender that another armature could own as well."""
     acts = blender_export.actions_made_here(arm_obj)[1]
@@ -794,8 +807,8 @@ def _base_path(op, context):
 
 
 def _appends_active(op, act, adds):
-    """Whether the active action goes in as a new animation: it matches none of the file's
-    and the dialog's add-new box is on."""
+    """Whether the active action goes in as a new animation: the dialog's add-new box is on,
+    and it matches none of the file's or is a copy of an action that does."""
     return op.target == ACTIVE and op.add_new and act in adds
 
 
@@ -1069,12 +1082,12 @@ def _auto_name(op, context):
 
 def _matches(op, context):
     """(animation, action) pairs the every-matching-action mode would write, and the
-    (animation, action, kept) triples it would leave out."""
+    (animation, action, kept) triples it would leave out, with the actions it could add."""
     path = _base_path(op, context)
     anims = _base_anims(path)
-    hits, unwritten, _add = blender_export.match_indices([n for n, _ in anims], path,
-                                                         _export_armature(context))
-    return [(anims[i][0], a.name) for i, a in sorted(hits.items())], unwritten
+    hits, unwritten, addable = blender_export.match_indices([n for n, _ in anims], path,
+                                                            _export_armature(context))
+    return [(anims[i][0], a.name) for i, a in sorted(hits.items())], unwritten, addable
 
 
 def _drop_items(self, context):
@@ -1671,7 +1684,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     "the file changes only where Mesh below says so")
     add_new: bpy.props.BoolProperty(
         name="Add the rest as new", default=False,
-        description="Append every action that matches no animation of the file, "
+        description="Append every action that matches no animation of the file, and every "
+                    "copy of an imported action that is still in the scene, "
                     "instead of listing it under Not written and dropping it. Each "
                     "gets a sequence of the same name, because the engine reaches an "
                     "animation only through one. Nothing is renumbered -- the "
@@ -2077,7 +2091,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 if self.use_range:
                     box.label(text="    Scene range is ignored here: it applies to one "
                                    "animation at a time", icon="INFO")
-                hits, unwritten = _matches(self, context)
+                hits, unwritten, addable = _matches(self, context)
                 _pair(box, "matched", "%d of %d" % (len(hits), len(_base_anims(base))),
                       icon="NONE" if hits else "ERROR")
                 for name, act_name in hits[:4]:
@@ -2085,7 +2099,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                              else "%s ← %s" % (name, act_name)))
                 if len(hits) > 4:
                     box.label(text="    and %d more" % (len(hits) - 4))
-                adds, rest = blender_export.split_unwritten(unwritten, self.add_new)
+                adds, rest = blender_export.split_unwritten(
+                    unwritten, self.add_new, addable)
                 if adds:
                     _pair(box, "added", "%d animation%s" % (
                         len(adds), "" if len(adds) == 1 else "s"), icon="ADD")
@@ -2122,7 +2137,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                               icon="ERROR")
                     box.label(text="    VTMB animations > Copy into this model makes one "
                                    "that is")
-                elif self.target == ACTIVE and not auto and self.add_new:
+                elif _active_lands(self, context, act) == "append":
                     names = blender_export.appended_names(
                         [n for n, _f in _base_anims(base)], [act])
                     _pair(box, "into", "a new animation and sequence, %s" % names[act],
@@ -2283,7 +2298,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     else:
                         adds, appending = list(addable), True
                 if target == ALL:
-                    _taken, rest = blender_export.split_unwritten(unwritten, appending)
+                    _taken, rest = blender_export.split_unwritten(
+                        unwritten, appending, addable)
                     if rest:
                         self.report({"WARNING"},
                                     blender_export.describe_unwritten(rest))
@@ -2423,6 +2439,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_unwritable(self, r.get("unwritable"))
         if target == ALL or self.add_new and target == NONE:
             _report_unclear_owner(self, obj)
+        if target == ACTIVE:
+            _report_copy_over_original(self, m, actions)
         if target != NONE:
             written = set(actions.values()) | set(adds)
             if chained_actions == "write":

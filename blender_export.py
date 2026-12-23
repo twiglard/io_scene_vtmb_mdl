@@ -5848,6 +5848,15 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
     return out, files
 
 
+def is_copy_of(act, original):
+    """Whether both actions have the same animation from the same import, so that one was
+    duplicated from the other. An earlier import of the file made no copies of this one's."""
+    from . import blender_import
+    keys = ("vtmb_source", "vtmb_anim_index", blender_import.IMPORT)
+    return (act != original and bool(act.get("vtmb_source"))
+            and all(act.get(k) == original.get(k) for k in keys))
+
+
 def match_indices(anim_names, source, arm_obj=None):
     """Which action replaces which animation, as ({index: action}, unwritten, addable).
 
@@ -5859,11 +5868,9 @@ def match_indices(anim_names, source, arm_obj=None):
     is reported. `unwritten` is (animation, action, kept) for every candidate left out,
     `kept` being the action that took the slot or None when the animation is left alone.
 
-    `addable` is the same actions the `anim is None` rows name, as objects rather than
-    names: an action of this file's that matches no animation of it, and one made here
-    (`actions_made_here`) that claims nothing at all. Those are exactly the ones an append
-    can take, and they are collected here so the rule lives in one place rather than in the
-    dialog.
+    `addable` holds the actions an append can take: those that the `anim is None` rows name,
+    an action of this file's that matches no animation of it or one made here
+    (`actions_made_here`), and the copies of an action that took its slot.
 
     Takes names rather than an Mdl so the dialog can call it every redraw off its cached
     list.
@@ -5885,17 +5892,18 @@ def match_indices(anim_names, source, arm_obj=None):
         else:
             stamped.setdefault(j, []).append(act)
 
-    found, unwritten = dict(named), []
+    found, unwritten, copies = dict(named), [], []
     for j, acts in sorted(stamped.items()):
         if j in found:
             unwritten += [(anim_names[j], a.name, found[j].name) for a in acts]
+            copies += [a for a in acts if is_copy_of(a, found[j])]
         elif len(acts) == 1:
             found[j] = acts[0]
         else:
             unwritten += [(anim_names[j], a.name, None) for a in acts]
     # Came from this file and now points at no animation of it -- a rename, or a stamp
     # that outlived the animation it named.
-    addable = list(loose)
+    addable = loose + copies
     unwritten += [(None, a.name, None) for a in loose]
     # Keying into a fresh action leaves neither a name nor a stamp, so it never became a
     # candidate above and would otherwise be dropped without appearing anywhere at all.
@@ -5975,16 +5983,13 @@ def first_of_copies(actions, anim_name, name_of=lambda act: act.name):
     return min(actions, key=lambda x: (name_of(x) != anim_name, len(name_of(x)), name_of(x)))
 
 
-def split_unwritten(unwritten, adding):
-    """(rows an append would take, rows nothing takes).
-
-    A row with no animation named it is an action matching nothing, which is the append
-    candidate; every other row is a contested slot, which adding cannot help.
-    """
-    if not adding:
-        return [], list(unwritten)
-    return ([u for u in unwritten if u[0] is None],
-            [u for u in unwritten if u[0] is not None])
+def split_unwritten(unwritten, adding, addable=()):
+    """(rows an append would take, rows nothing takes). Of the rows that name an animation, an
+    append takes those whose action is one of `addable`."""
+    names = {a.name for a in addable}
+    takes = [adding and (u[0] is None or u[1] in names) for u in unwritten]
+    return ([u for u, is_taken in zip(unwritten, takes) if is_taken],
+            [u for u, is_taken in zip(unwritten, takes) if not is_taken])
 
 
 def unwritten_line(anim, act, kept):
