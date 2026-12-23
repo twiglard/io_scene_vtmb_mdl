@@ -58,6 +58,8 @@ NORMAL_NOISE = 9.2e-3
 TURNED_DEGREES = 5.0
 NORMAL_ATTR = "vtmb_normal"
 ANGLES_ATTR = "vtmb_corner_angles"
+# On a mesh whose faces the import shaded smooth. Earlier imports left them flat.
+SMOOTH_KEY = "vtmb_smooth"
 # 1 on a vertex an edit added before an export in place, whose normal and UV are the scene's.
 ADDED_ATTR = "vtmb_added"
 # Against the import stash an untouched bone compares exactly -- until an edit happens.
@@ -2066,15 +2068,33 @@ def _smooth_normal(faces, vi, at):
     return out.normalized()
 
 
+def _vertices_of_changed_faces(me, home, stash):
+    """The vertices whose corners, at the positions in `home`, {vertex: position}, show another
+    normal than the stashed one: with unchanged angles, a face there was added or deleted."""
+    scratch = me.copy()
+    try:
+        for vi, at in home.items():
+            scratch.vertices[vi].co = at
+        scratch.update()
+        shown, dead = _corner_normals(scratch), _dead_loops(scratch)
+        return {loop.vertex_index for loop in scratch.loops if loop.index not in dead
+                and any(abs(a - b) > NORMAL_NOISE for a, b in zip(
+                    shown[loop.index * 3:loop.index * 3 + 3],
+                    mdl_mod.unit_normal(stash[loop.vertex_index])))}
+    finally:
+        bpy.data.meshes.remove(scratch)
+
+
 def _normals_not_set(obj, fields):
     """{vertex: the normal to write} for each vertex that shows another normal than the stashed
     one though none was set on it since `stash_corner_angles`.
 
     Where no vertex of its faces moved, that is the stashed normal, else that one turned as
     the smooth normal of its faces turned: a flat face turns its own corners alone, and the
-    mean of a vertex's can then point into the mesh. A vertex whose corners agree, or whose
-    shading was edited, keeps what Blender shows. So does a moved one while positions aren't
-    written or another object shares the mesh, since `_restamp` then stamps half of this."""
+    mean of a vertex's can then point into the mesh. A moved vertex whose corners agree keeps
+    what Blender shows unless a face added or deleted there turned it, and so does a vertex
+    whose shading was edited. A moved one does too while positions aren't written or another
+    object shares the mesh, since `_restamp` then stamps half of this."""
     from . import blender_scratch as scratch_mod
     me = obj.data
     angles, stamped = _corner_angles(me), _corner_angles(me, ANGLES_ATTR)
@@ -2082,13 +2102,13 @@ def _normals_not_set(obj, fields):
     home, moved = _vertices_off_home(obj)
     if angles is None or stamped is None or not stash or not home:
         return {}
-    left_out = scratch_mod._marked_added(me)
+    left_out, is_smooth = scratch_mod._marked_added(me), bool(me.get(SMOOTH_KEY))
     left_out.update(vi for e in me.edges if e.use_edge_sharp for vi in e.vertices)
     faces_of, corners_of = {}, {}
     normals, dead = _corner_normals(me), _dead_loops(me)
     for p in me.polygons:
         face = tuple(p.vertices)
-        if p.use_smooth:
+        if p.use_smooth != is_smooth:
             left_out.update(face)
         for i, vi in zip(p.loop_indices, face):
             faces_of.setdefault(vi, []).append(face)
@@ -2097,21 +2117,24 @@ def _normals_not_set(obj, fields):
             if angles[i * 2:i * 2 + 2] != stamped[i * 2:i * 2 + 2]:
                 left_out.add(vi)
 
-    def is_shown(vi, normal, eps):
-        return all(abs(a - b) <= eps for n in corners_of[vi] for a, b in zip(n, normal))
+    def is_shown(vi, normal):
+        return all(abs(a - b) <= NORMAL_NOISE for n in corners_of[vi] for a, b in zip(n, normal))
 
     can_turn = {"positions", "normals"} <= set(fields) and not _mesh_sharers(obj)
     co, out = [v.co for v in me.vertices], {}
+    # On flat faces a corner's stored angles don't depend on the other faces of its vertex.
+    changed = (_vertices_of_changed_faces(me, home, stash)
+               if is_smooth and can_turn and moved else ())
     for vi in corners_of:
         if vi in left_out or vi not in home or not any(stash[vi]):
             continue
         unit, around = mdl_mod.unit_normal(stash[vi]), {u for f in faces_of[vi] for u in f}
         if moved.isdisjoint(around):
-            if not is_shown(vi, unit, NORMAL_NOISE):
+            if not is_shown(vi, unit):
                 out[vi] = stash[vi]
         elif (can_turn and around <= home.keys()
-              and not is_shown(vi, mdl_mod.unit_normal(scratch_mod._settled_normal(
-                  stash[vi], corners_of[vi])[0]), NORMAL_NOISE)):
+              and (vi in changed or not is_shown(vi, mdl_mod.unit_normal(
+                  scratch_mod._settled_normal(stash[vi], corners_of[vi])[0])))):
             was, now = (_smooth_normal(faces_of[vi], vi, at) for at in (home, co))
             if was.length and now.length:
                 out[vi] = tuple(was.rotation_difference(now) @ mathutils.Vector(unit))
@@ -3566,14 +3589,21 @@ def _leave_out_normals(me, vertices):
 
 def _num_turned(me, normals):
     """How many vertices of `normals`, {vertex: the normal written}, show a face one more than
-    `TURNED_DEGREES` from it."""
-    shown, dead = _corner_normals(me), _dead_loops(me)
-    least = math.cos(math.radians(TURNED_DEGREES))
-    units = {vi: mdl_mod.unit_normal(n) for vi, n in normals.items()}
-    return len({loop.vertex_index for loop in me.loops
-                if loop.index not in dead and loop.vertex_index in units
-                and sum(a * b for a, b in zip(shown[loop.index * 3:loop.index * 3 + 3],
-                                              units[loop.vertex_index])) < least})
+    `TURNED_DEGREES` from it: first those showing several normals, then those showing one."""
+    shown, dead, corners_of = _corner_normals(me), _dead_loops(me), {}
+    least, several, one = math.cos(math.radians(TURNED_DEGREES)), 0, 0
+    for loop in me.loops:
+        if loop.index not in dead and loop.vertex_index in normals:
+            corners_of.setdefault(loop.vertex_index, []).append(
+                shown[loop.index * 3:loop.index * 3 + 3])
+    for vi, corners in corners_of.items():
+        unit = mdl_mod.unit_normal(normals[vi])
+        if min(sum(a * b for a, b in zip(n, unit)) for n in corners) < least:
+            if any(abs(a - b) > 2 * NORMAL_NOISE for n in corners for a, b in zip(n, corners[0])):
+                several += 1
+            else:
+                one += 1
+    return several, one
 
 
 def _hard_edges(me, not_set=None):
@@ -3651,7 +3681,7 @@ def _hard_edges(me, not_set=None):
                 return True, 0
     # `_one_normal` counts a value several corners share once.
     return False, _num_turned(me, {vi: scratch_mod._mean_normal(
-        {tuple(normals[i]) for i in corners_of[vi]}) for vi in off})
+        {tuple(normals[i]) for i in corners_of[vi]}) for vi in off})[0]
 
 
 def _must_rebuild(obj, model, fields, donor_faces=None, box=None, donor_meshes=None):
@@ -5147,7 +5177,8 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
         if odd:
             stray.append((obj.name, odd))
         not_set = _normals_by_object.get(obj.as_pointer(), {})
-        num_turned = _num_turned(_scene_mesh(obj), not_set) if "normals" in ok else 0
+        num_turned, num_beside = (_num_turned(_scene_mesh(obj), not_set)
+                                  if "normals" in ok else (0, 0))
         # StudioRender 0x2c01aba2 draws no cloth on a model of filetype 1 or 2.
         if (rebuild_all
                 or (write_cloth and mo.filetype in mdl_mod.QUANT_MAX and needs_cloth(mo, obj))
@@ -5157,8 +5188,8 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
             # The split writes 44-byte records, so a quantised model gains the weights and
             # normals its own record has no field for; nothing is unsupported there.
             rebuild[(bi, mi)] = obj
-            if num_turned:
-                turned.append((obj.name, num_turned))
+            if num_turned or num_beside:
+                turned.append((obj.name, num_turned, num_beside))
             continue
         unsupported |= set(no)
         if ok:
@@ -5168,8 +5199,8 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
             renormals += n
             blind_normals += nb
             num_turned += _hard_edges(_scene_mesh(obj), not_set)[1] if "normals" in ok else 0
-            if num_turned:
-                turned.append((obj.name, num_turned))
+            if num_turned or num_beside:
+                turned.append((obj.name, num_turned, num_beside))
             unskinned += nu if skin_counted(mo) else 0
     return (edits, rebuild, missing, sorted(unsupported), renormals, crowded,
             blind_normals, uv_spare, donor_faces, unskinned, stray, turned)

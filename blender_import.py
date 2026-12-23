@@ -1186,6 +1186,10 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
         att.data.foreach_set("vector",
                              [c for v_ in verts for c in (v_.uv[0], 1.0 - v_.uv[1])])
 
+        # Python-made faces are flat, where Mark Sharp shows nothing and moving a vertex turns
+        # the normals of each face around it on its own.
+        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+        me[export_mod.SMOOTH_KEY] = True
         # Every filetype carries a normal: 0 stores the vector, 1 and 2 an index into one
         # of StudioRender's two tables, which `normal_table` resolves.
         me.normals_split_custom_set_from_vertices([v_.normal for v_ in verts])
