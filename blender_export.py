@@ -4173,11 +4173,11 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
     return nkeys, nrec, skipped, None, two
 
 
-
 def _shape_keys_off_file(d, bi, mi, obj, local, scale):
     """({vertices}, [key names]) that the shape keys of `obj` move otherwise than the flex
     records of the model at (bi, mi) of `d`, keys the scene no longer has included. `local` is
-    {vertex: (the file's mesh, index in it)}."""
+    {vertex: (the file's mesh, index in it)}, a copy's being its original's. Where the model has
+    records, `mdl_build.copy_flexes` counts the moved vertices that are in no file mesh."""
     me = obj.data
     blocks = list(me.shape_keys.key_blocks)
     base = [tuple(v.co) for v in blocks[0].data]
@@ -4191,7 +4191,7 @@ def _shape_keys_off_file(d, bi, mi, obj, local, scale):
         group = fd, build_mod.flex_target_key(build_mod.FLEX_TARGET if t is None else t)
         claimed.add(group)
         recs, total = held.get(group, ((), {}))
-        off = {vi for vi in range(len(base))
+        off = {vi for vi in (local if held else range(len(base)))
                if _is_off(co, base, vi, total.get(local.get(vi), NO_DELTA), scale)}
         if off and recs and all(vi in local for vi in off):
             if normals is None:
@@ -4211,13 +4211,15 @@ def _shape_keys_off_file(d, bi, mi, obj, local, scale):
     return verts, edited
 
 
-def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale, is_rebuilt):
+def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale, is_rebuilt,
+                   empty=()):
     """[(option, number of vertices, [shape key names])] for each mesh option not ticked that
     would write an edit of `obj`, compared with the model at (bi, mi) of the donor.
 
     `fields` and `write_flexes` are the options ticked, and `held` is
     `_mesh_at_file_placement`'s, so a move in Object mode is no edit. A rebuilt model is
-    written at the scene's positions and weights whatever is ticked.
+    written at the scene's positions and weights whatever is ticked, and `empty` names its
+    meshes that are not written from the scene.
     """
     from . import blender_scratch as scratch_mod
     mo = m.bodyparts[bi].models[mi]
@@ -4228,10 +4230,11 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
     if not left and not has_keys:
         return []
     spans = []
-    runs = (scratch_mod.original_runs(obj, obj.data, carry=spans)
+    runs = (scratch_mod.original_runs(obj, obj.data, carry=spans, empty=empty)
             if is_rebuilt or has_keys else None)
     if is_rebuilt and runs is None:
         return []
+    copied = scratch_mod.copied_vertices(obj, obj.data) if has_keys and runs else {}
     file_vertex = {j: j for j in range(num)}
     if is_rebuilt:
         file_vertex = {vi: j for j, vi in scratch_mod.identity_map(obj, obj.data).items()
@@ -4266,6 +4269,7 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
         if has_keys and runs is not None:
             local = {vi: (k, j) for k, ((_slot, members), (_n, kept_at))
                      in enumerate(zip(runs, spans)) for vi, j in zip(members, kept_at)}
+            local.update({vi: local[o] for vi, o in copied.items() if o in local})
             verts, names = _shape_keys_off_file(d, bi, mi, obj, local, scale)
             out.append(("Shape keys as flexes", len(verts), names))
     return [row for row in out if row[1] or row[2]]
@@ -11741,7 +11745,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             # `placed` has moved the scene's own mesh here, so the move is taken off it.
             held = [x for row in mathutils.Matrix(place).inverted_safe() for x in row]
         left = edits_left_out(d, m, bi, mi, obj, mesh_fields, write_flexes, held, arm_obj,
-                              scale, (bi, mi) in rebuild)
+                              scale, (bi, mi) in rebuild,
+                              {*eye_drops.get((bi, mi), ()), *eyes_from_file.get((bi, mi), ())})
         if left:
             mesh["edits_left_out"].append((obj.name, left))
     for bi, mi, name in blank or ():
