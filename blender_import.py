@@ -915,7 +915,8 @@ def stamp_solid(obj, k, kv, joint):
 
 def build_hulls(context, m, arm_obj, name, scale, content):
     """Each solid of the model's `.phy` as a wire mesh object, one loose part per ledge, in
-    its bone's space, the way `build_accessories` places an empty: [objects].
+    its bone's space, the way `build_accessories` places an empty: ([objects], why a `.phy`
+    that is there made none, or None).
 
     A solid named for no bone is in model space (`todo-vtmb-phy.md`, measurement 1), so it
     parents to the armature object. Its `solid` values and, on a joint's child, the nine
@@ -927,15 +928,17 @@ def build_hulls(context, m, arm_obj, name, scale, content):
     arm_obj.pop("vtmb_phy_solids", None)
     arm_obj.pop("vtmb_phy_collisiontext", None)
     try:
-        _where, data = export_mod.donor_phy(m.path, content)
+        where, data = export_mod.donor_phy(m.path, content)
         if data is None:
-            return []
-        f = phy_mod.Phy(data)
-        solids, joints, edit = phy_mod.text_values(data)
-    except (OSError, phy_mod.PhyError):
-        return []
+            return [], None
+        with mdl_mod.raising_unreadable_file(where, "collision file"):
+            f = phy_mod.Phy(data)
+            solids, joints, edit = phy_mod.text_values(data)
+    except mdl_mod.UnreadableFile as exc:
+        return [], "%s, so no collision hulls were made" % exc
     if len(solids) != len(f.solids):
-        return []
+        return [], ("%s has %d solid%s and names %d in its text, so no collision hulls were made"
+                    % (where, len(f.solids), "" if len(f.solids) == 1 else "s", len(solids)))
     try:
         arm_obj["vtmb_phy_totalmass"] = float(edit["totalmass"])
     except (KeyError, ValueError):
@@ -982,7 +985,7 @@ def build_hulls(context, m, arm_obj, name, scale, content):
         made.append(obj)
     if every:
         arm_obj["vtmb_phy_solids"] = 1
-    return made
+    return made, None
 
 
 def _cloth_volume_empty(m, dbs, label, bi, p, radius, scale):
@@ -1681,7 +1684,10 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
     objs, warning = ([], None) if not with_mesh else \
         build_meshes(context, m, arm_obj, name, scale, content, with_flexes)
     empties = build_accessories(context, m, arm_obj, name, scale)
-    hulls = build_hulls(context, m, arm_obj, name, scale, content) if with_phy else []
+    hulls, note = (build_hulls(context, m, arm_obj, name, scale, content) if with_phy
+                   else ([], None))
+    if note:
+        warning = "%s; %s" % (warning, note) if warning else note
     for obj in objs + empties + hulls:
         obj[IMPORT] = arm_obj[IMPORT]
     # Only where every model with a vertex got its object does a missing one mean the user
