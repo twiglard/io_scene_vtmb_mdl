@@ -1678,7 +1678,7 @@ def _normals_to_set_again(me):
     stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
     corner_verts, live = [loop.vertex_index for loop in me.loops], {}
     for i, vi in enumerate(corner_verts):
-        want = stash[vi] if stash else ()
+        want = mdl_mod.unit_normal(stash[vi]) if stash else ()
         if i not in dead:
             if any(want) and all(abs(a - b) <= NORMAL_NOISE
                                  for a, b in zip(nor[i * 3:i * 3 + 3], want)):
@@ -1864,7 +1864,7 @@ def _restore_applied_normals(obj, move, stash):
     # Undoing the bend can enlarge the rounding of an unedited normal that was set again, and
     # the bend can shrink a small edit, so an edited one is off both ways.
     for i, (vi, k) in enumerate(zip(corner_verts, order)):
-        want = stash[vi * 3:vi * 3 + 3]
+        want = mdl_mod.unit_normal(stash[vi * 3:vi * 3 + 3])
         if (i not in dead and k not in unread and any(want)
                 and not is_near(imported[k * 3:k * 3 + 3], want)
                 and not is_near(now[i * 3:i * 3 + 3], bent[i * 3:i * 3 + 3], NORMAL_NOISE)):
@@ -1875,7 +1875,7 @@ def _restore_applied_normals(obj, move, stash):
     tilted = {vi for p in me.polygons if not moved.isdisjoint(p.vertices) for vi in p.vertices}
     out = []
     for i, (vi, k) in enumerate(zip(corner_verts, order)):
-        n, at_import = now[i * 3:i * 3 + 3], turned[vi * 3:vi * 3 + 3]
+        n, at_import = now[i * 3:i * 3 + 3], mdl_mod.unit_normal(turned[vi * 3:vi * 3 + 3])
         if vi not in kept and any(at_import) and vi not in tilted:
             n = at_import
         elif vi not in kept and i not in dead:
@@ -2711,7 +2711,8 @@ def _one_normal(me, count, stash):
 
     Averaging the corners is only ever a fallback: the round trip through custom split
     normals is lossy, so a vertex still within NORMAL_EPS of the normal the importer
-    stashed is written back exactly instead of being degraded by re-export.
+    stashed is written back exactly instead of being degraded by re-export.  The file's own
+    length stays with it, Blender's corner normals all being of length 1.
 
     An exactly-zero stash is kept wherever the import stamped the vertex.  3021 vertices
     over 71 corpus files carry one, Blender hands back (0, 0, 1) for them, and no average can
@@ -2746,7 +2747,8 @@ def _one_normal(me, count, stash):
         avg = [sum(v[c] for v in vs) / len(vs) for c in range(3)]
         n = math.sqrt(sum(x * x for x in avg)) or 1.0
         avg = tuple(x / n for x in avg)
-        dev = max(abs(a - b) for a, b in zip(avg, stash[i])) if stash and stash[i] else None
+        dev = (max(abs(a - b) for a, b in zip(avg, mdl_mod.unit_normal(stash[i])))
+               if stash and stash[i] else None)
         if dev is not None and (stash[i] == (0.0, 0.0, 0.0) or dev <= NORMAL_EPS):
             out.append(stash[i])
             if stash[i] != (0.0, 0.0, 0.0) and dev > NORMAL_NOISE:

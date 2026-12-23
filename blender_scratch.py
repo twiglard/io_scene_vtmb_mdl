@@ -329,12 +329,13 @@ def _settled_normal(stashed, vectors):
     one and no average can be near it, which is BUGS 35 on this path. So is one a corner
     still has, or an unedited hard edge would move at each export.
     """
+    unit = mdl_mod.unit_normal(stashed)
     if not vectors or stashed == (0.0, 0.0, 0.0) or any(
-            max(abs(v[c] - stashed[c]) for c in range(3)) <= export_mod.NORMAL_NOISE
+            max(abs(v[c] - unit[c]) for c in range(3)) <= export_mod.NORMAL_NOISE
             for v in vectors):
         return stashed, 0.0
     avg = _mean_normal(vectors)
-    dev = max(abs(a - b) for a, b in zip(avg, stashed))
+    dev = max(abs(a - b) for a, b in zip(avg, unit))
     return (stashed if dev <= export_mod.NORMAL_EPS else avg), dev
 
 
@@ -461,8 +462,8 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
         n = settled[vi]
         if vi not in added and (not take_normal or n == (0.0, 0.0, 0.0)):
             return n
-        if li in dead or max(abs(a - b) for a, b in zip(normals[li].vector, n)) \
-                <= export_mod.NORMAL_EPS:
+        if li in dead or max(abs(a - b) for a, b in zip(
+                normals[li].vector, mdl_mod.unit_normal(n))) <= export_mod.NORMAL_EPS:
             return n
         return normals[li].vector
 
@@ -562,7 +563,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
              else tuple(normals[li].vector))
         u, w = uv_layer.data[li].uv if take_uv or vi in added else uvs[vi]
         if (base == (0.0, 0.0, 0.0) and vi not in added) or max(
-                abs(a - b) for a, b in zip(n, base)) <= export_mod.NORMAL_EPS:
+                abs(a - b) for a, b in zip(n, mdl_mod.unit_normal(base))) <= export_mod.NORMAL_EPS:
             n = base
         return n, u, w
 
@@ -581,7 +582,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         for li in corners_of.get(vi, ()):
             n, u, w = corner(vi, li)
             duv = max(abs(u - su), abs(w - sw))
-            dn = max(abs(a - b) for a, b in zip(n, decided[vi] if vi in added else stash[vi]))
+            was = decided[vi] if vi in added else stash[vi]
+            dn = max(abs(a - b) for a, b in zip(mdl_mod.unit_normal(n),
+                                                mdl_mod.unit_normal(was)))
             if best is None or (duv, dn) < best[:2]:
                 best = (duv, dn, n, u, w)
         if best is None:

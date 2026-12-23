@@ -280,6 +280,15 @@ def is_same_normal(a, b):
     return all(abs(x - y) <= 1e-6 for x, y in zip(a, b))
 
 
+def unit_normal(n):
+    """The file's normal `n` at length 1, as Blender gives it back, a zero one as it is. 11
+    shipped models converted from filetype 1 hold lengths from 0.47 to 1.71."""
+    length = sum(c * c for c in n) ** 0.5
+    if not length or abs(length - 1.0) <= 1e-3:
+        return tuple(n)
+    return tuple(c / length for c in n)
+
+
 def decode_vertices(filetype, d, base, n, quant_offset=None, quant_scale=None):
     """`n` vertices decoded out of a raw block, wherever it is held.
 
