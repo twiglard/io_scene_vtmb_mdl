@@ -2311,6 +2311,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "10.5 on a quantised one, whose normal is an index "
                                      "into a table the renderer holds"
                         % mesh["normals"])
+        for name, n in mesh.get("turned_normals") or ():
+            self.report({"WARNING"}, "%s: %d %s written with one normal, more than %d degrees "
+                                     "from what Blender shows on some of the faces around: "
+                                     "to have it split there, mark an edge between those "
+                                     "faces sharp or split them off with V in Edit Mode"
+                        % (name, n, "vertex is" if n == 1 else "vertices are",
+                           blender_export.TURNED_DEGREES))
         if mesh["unsupported"]:
             self.report({"WARNING"}, "%s cannot be stored by every model of this file and "
                                      "was skipped there" % ", ".join(mesh["unsupported"]))

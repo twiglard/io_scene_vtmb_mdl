@@ -1188,6 +1188,7 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
         # Every filetype carries a normal: 0 stores the vector, 1 and 2 an index into one
         # of StudioRender's two tables, which `normal_table` resolves.
         me.normals_split_custom_set_from_vertices([v_.normal for v_ in verts])
+        export_mod.stash_corner_angles(me)
         # Custom split normals are stored as two 16-bit angles and come back off by
         # up to 9.2e-03, so the exporter needs the exact ones to write back.
         att = me.attributes.new("vtmb_normal", "FLOAT_VECTOR", "POINT")

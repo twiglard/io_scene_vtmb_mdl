@@ -54,7 +54,10 @@ NORMAL_EPS = 1.5e-2
 # edited and cannot be told from storage noise. `_one_normal` counts those and the export
 # reports them rather than deciding in silence.
 NORMAL_NOISE = 9.2e-3
+# How far one normal per vertex may be from what Blender shows before the export says so.
+TURNED_DEGREES = 5.0
 NORMAL_ATTR = "vtmb_normal"
+ANGLES_ATTR = "vtmb_corner_angles"
 # 1 on a vertex an edit added before an export in place, whose normal and UV are the scene's.
 ADDED_ATTR = "vtmb_added"
 # Against the import stash an untouched bone compares exactly -- until an edit happens.
@@ -2604,6 +2607,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
                                    [c for n in normals for c in n])
             normals = [tuple(flat[i:i + 3]) for i in range(0, len(flat), 3)]
         _set_points(me, NORMAL_ATTR, "vector", 3, own, normals)
+        stash_corner_angles(me)
     if mo.filetype == 0:
         _set_points(me, SKIN_ATTR, "color", 4, own, [[float(b) for b in v.bones] for v in verts])
         _set_points(me, WEIGHT_ATTR, "color", 4, own, [v.weights for v in verts])
@@ -3347,37 +3351,103 @@ def _scene_faces(me):
     return _canon_faces(tuple(tri.vertices)[::-1] for tri in me.loop_triangles)
 
 
-def _has_new_hard_edge(me):
-    """Whether a corner of a vertex holds a normal further than `NORMAL_EPS` from the one the
-    vertex settles on, which `_split_preserved` writes as a second vertex. One that the
-    import's own normals give on this mesh too, as a face of almost no area may, is no edit.
-    A mesh with no stash cannot be split and keeps its numbering."""
+def _corner_angles(me, name="custom_normal"):
+    """The two angles from its face that Blender stores for each corner's custom normal, or the
+    copy of them in the attribute `name`. None where the mesh has none."""
+    att = me.attributes.get(name)
+    if att is None or att.data_type != "INT16_2D" or len(att.data) != len(me.loops):
+        return None
+    angles = array.array("h", [0]) * (2 * len(me.loops))
+    att.data.foreach_get("value", angles)
+    return angles
+
+
+def stash_corner_angles(me):
+    """Keep a copy of `_corner_angles`, which setting a normal changes and a move doesn't."""
+    angles = _corner_angles(me)
+    if angles is None:
+        return
+    att = me.attributes.get(ANGLES_ATTR) or me.attributes.new(ANGLES_ATTR, "INT16_2D", "CORNER")
+    att.data.foreach_set("value", angles)
+
+
+def _hard_edges(me):
+    """(whether an edge was made hard, how many of the other vertices show a face a normal more
+    than `TURNED_DEGREES` from the mean, which is the one written).
+
+    A hard edge is one whose faces hold normals further than `NORMAL_EPS` apart at a vertex, which
+    `_split_preserved` writes twice, where the import's own normals set on this mesh agree, and
+    that is marked sharp or had a normal set since `stash_corner_angles`. The import leaves faces
+    flat, so moving a vertex turns the normals of each face around it on its own: such a vertex
+    keeps one normal. Faces shaded smooth since then turn together, so any difference across
+    their edge counts, unless they wind it alike or a third face shares it, where Blender
+    turns them apart too. A mesh with no stash cannot be split and keeps its numbering."""
     from . import blender_scratch as scratch_mod
     stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
     if not stash:
-        return False
-    normals, dead, corners_of = _corner_normals(me), _dead_loops(me), {}
+        return False, 0
+    flat, dead, corners_of = _corner_normals(me), _dead_loops(me), {}
+    normals = [flat[i:i + 3] for i in range(0, len(flat), 3)]
     for loop in me.loops:
         if loop.index not in dead:
             corners_of.setdefault(loop.vertex_index, []).append(loop.index)
-    added, off = scratch_mod.unstamped_vertices(me) | scratch_mod._marked_added(me), []
+
+    def is_apart(a, b, eps=NORMAL_EPS):
+        return max(abs(x - y) for x, y in zip(a, b)) > eps
+
+    added, off = scratch_mod.unstamped_vertices(me) | scratch_mod._marked_added(me), {}
     for vi, loops in corners_of.items():
-        live = [normals[i * 3:i * 3 + 3] for i in loops]
+        live = [normals[i] for i in loops]
         base = mdl_mod.unit_normal(scratch_mod._mean_normal(live) if vi in added
                                    else scratch_mod._settled_normal(stash[vi], live)[0])
-        if any(base):
-            off += [i for i, n in zip(loops, live)
-                    if max(abs(a - b) for a, b in zip(n, base)) > NORMAL_EPS]
+        far = [i for i in loops if is_apart(normals[i], base)] if any(base) else ()
+        if far:
+            off[vi] = far
     if not off:
-        return False
+        return False, 0
+    angles, unset = _corner_angles(me, ANGLES_ATTR), None
     copied = me.copy()
     try:
         copied.normals_split_custom_set([stash[loop.vertex_index] for loop in me.loops])
-        imported = _corner_normals(copied)
+        flat = _corner_normals(copied)
+        # As the corners would be on this mesh if no normal had been set.
+        if angles is not None:
+            copied.attributes["custom_normal"].data.foreach_set("value", angles)
+            copied.update()
+            unset = _corner_normals(copied)
     finally:
         bpy.data.meshes.remove(copied)
-    return any(max(abs(normals[c] - imported[c]) for c in range(i * 3, i * 3 + 3))
-               > NORMAL_NOISE for i in off)
+    imported = [flat[i:i + 3] for i in range(0, len(flat), 3)]
+    off = {vi for vi, far in off.items()
+           if any(is_apart(normals[i], imported[i], NORMAL_NOISE) for i in far)}
+    set_since = set() if unset is None else {
+        i for vi in off for i in corners_of[vi]
+        if is_apart(normals[i], unset[i * 3:i * 3 + 3])}
+    sides = {}
+    for p in me.polygons if off else ():
+        corners = list(p.loop_indices)
+        for i, j in zip(corners, corners[1:] + corners[:1]):
+            ends = me.loops[i].vertex_index, me.loops[j].vertex_index
+            if not off.isdisjoint(ends):
+                sides.setdefault(me.loops[i].edge_index, []).append((ends, (i, j), p.use_smooth))
+    for edge, faces in sides.items():
+        is_smooth = (len(faces) == 2 and faces[0][0] == faces[1][0][::-1]
+                     and any(shade for _ends, _corners, shade in faces))
+        is_hard = is_smooth or me.edges[edge].use_edge_sharp
+        for vi in off.intersection(faces[0][0]):
+            at = [i for ends, corners, _shade in faces for v, i in zip(ends, corners)
+                  if v == vi and i not in dead]
+            if ((is_hard or not set_since.isdisjoint(at))
+                    and any(is_apart(normals[i], normals[at[0]])
+                            and not is_apart(imported[i], imported[at[0]]) for i in at[1:])):
+                return True, 0
+    least, num_turned = math.cos(math.radians(TURNED_DEGREES)), 0
+    for vi in off:
+        # `_one_normal` counts a value several corners share once.
+        mean = scratch_mod._mean_normal({tuple(normals[i]) for i in corners_of[vi]})
+        num_turned += any(sum(a * b for a, b in zip(normals[i], mean)) < least
+                          for i in corners_of[vi])
+    return False, num_turned
 
 
 def _must_rebuild(obj, model, fields, donor_faces=None, box=None, donor_meshes=None):
@@ -3413,7 +3483,7 @@ def _must_rebuild(obj, model, fields, donor_faces=None, box=None, donor_meshes=N
     if "positions" in fields and outside_box(me, model, box):
         return True
     # On the scene's own mesh, since a moved copy had its normals set a second time.
-    if "normals" in fields and _has_new_hard_edge(_scene_mesh(obj)):
+    if "normals" in fields and _hard_edges(_scene_mesh(obj))[0]:
         return True
     if "uvs" not in fields:
         return False
@@ -4797,8 +4867,9 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
     fifth bone group no record can hold, the vertices whose normal moved by more than the
     round trip's own error and less than `NORMAL_EPS`, which are written from the stash and
     so lose the edit, the UV layers no model wrote, the donor's own triangles, the
-    vertices no bone drives any more, which go to bone 0 at full weight, and the vertex
-    groups that skin something and name no bone.
+    vertices no bone drives any more, which go to bone 0 at full weight, the vertex
+    groups that skin something and name no bone, and per object how many vertices `_hard_edges`
+    counts.
 
     `blank`, a list where the scene's import made an object for every model with a
     vertex, collects (bodypart, model, name) for each such model whose object is gone
@@ -4815,6 +4886,7 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
     donor_faces = _donor_faces(source, m, donor_meshes)
     edits, rebuild, missing, unsupported, renormals = {}, {}, [], set(), 0
     blind_normals = unskinned = 0
+    turned = []
     crowded, uv_spare, stray = [], [], []
     for bi, mi, _bp, mo in mesh_mod.models_of(m):
         ok, no = mesh_mod.supported(mo.filetype, fields)
@@ -4859,9 +4931,12 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
                 edits[(bi, mi)], n, nb, nu = read_mesh(obj, mo, bone_index, ok)
             renormals += n
             blind_normals += nb
+            num_turned = _hard_edges(_scene_mesh(obj))[1] if "normals" in ok else 0
+            if num_turned:
+                turned.append((obj.name, num_turned))
             unskinned += nu if skin_counted(mo) else 0
     return (edits, rebuild, missing, sorted(unsupported), renormals, crowded,
-            blind_normals, uv_spare, donor_faces, unskinned, stray)
+            blind_normals, uv_spare, donor_faces, unskinned, stray, turned)
 
 
 def drawn_model(mo, donor_faces=None, bi=None, mi=None):
@@ -12189,7 +12264,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "stray_groups": [], "stray_text": [], "bound_to_neighbours": 0,
             "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
-            "left_out_meshes": [], "edits_left_out": []}
+            "left_out_meshes": [], "edits_left_out": [], "turned_normals": []}
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
     scene_objs = mesh_objects(m, source)
@@ -12213,7 +12288,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     blank = [] if blanks or rewrite else None
     cells, rebuild, mesh["missing"], mesh["unsupported"], mesh["normals"], \
         mesh["crowded"], mesh["blind_normals"], mesh["uv_spare"], donor_faces, \
-        mesh["unskinned"], mesh["stray_groups"] = read_meshes(
+        mesh["unskinned"], mesh["stray_groups"], mesh["turned_normals"] = read_meshes(
             m, source, mesh_fields, boxes, blank, rebuild_all=rewrite,
             write_cloth=write_cloth, held_of=held_of, arm_obj=arm_obj)
     if anim_only:
