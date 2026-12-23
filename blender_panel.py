@@ -3645,6 +3645,18 @@ def sync_armature_events(arm_obj):
             _sync_events(arm_obj, act)
 
 
+def include_event_markers(arm_obj):
+    """[(action, its event markers)] for the actions of an include that have markers the user
+    put there. Their sequences are the include's, so no export of this model writes them."""
+    own, played = arm_obj.get(blender_import.IMPORT), blender_export.armature_actions(arm_obj)
+    return [(a, _markers(a)) for a in bpy.data.actions
+            if a.get("vtmb_source") and _markers(a) and not a.get(EVENT_MARKERS)
+            and (a in played or a.get(blender_import.IMPORT) == own)
+            and blender_export.is_imported_for(a, arm_obj)
+            and blender_export.from_another_file(a, arm_obj.get("vtmb_source"))
+            and not _action_seqs(arm_obj, a)]
+
+
 @bpy.app.handlers.persistent
 def sync_edited_events(_scene, depsgraph):
     """Move the event markers of an action whose keys were edited, or that an object now

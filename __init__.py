@@ -428,6 +428,28 @@ def _report_skipped(op, acts, src):
                  + ("" if len(acts) <= 3 else " and %d more" % (len(acts) - 3))))
 
 
+def _report_include_markers(op, arm_obj, donor=False):
+    """Name the event markers `blender_panel.include_event_markers` finds."""
+    got = blender_panel.include_event_markers(arm_obj)
+    if not got:
+        return
+    rows = ["%s on %s (from %s)"
+            % (", ".join("%s at frame %d" % (mk.name, mk.frame) for mk in marks[:4])
+               + ("" if len(marks) <= 4 else " and %d more" % (len(marks) - 4)),
+               a.name, os.path.basename(a["vtmb_source"].split("!")[-1])) for a, marks in got]
+    op.report({"WARNING"},
+              "not written, markers on actions of included models: %s%s. An event belongs to a "
+              "sequence, and the sequences of these actions are in the included file. To write "
+              "one, %s, press Add animation event in the Dope Sheet's sidebar, VTMB tab, at the "
+              "marker's frame, and export %s"
+              % ("; ".join(rows[:3]),
+                 "" if len(rows) <= 3 else "; and markers on %d more" % (len(rows) - 3),
+                 "import that file by itself, taken out of its .vpk if it is in one" if donor
+                 else "select the action in Object Data > VTMB animations, press Copy into this "
+                      "model there",
+                 "that file" if donor else "again"))
+
+
 def _report_other_characters(op, acts, donor=False):
     if acts:
         op.report({"WARNING"}, "not written, actions of another character: %s%s. %s"
@@ -2206,6 +2228,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             else:
                 _report_skipped(self, [a for a in blender_export.skipped_actions(obj, src)
                                        if a not in written], src)
+        _report_include_markers(self, obj, donor=True)
         mesh = r["mesh"]
         _report_restored_normals(self, objs)
         _report_placed(self, moved, mesh)
@@ -3776,6 +3799,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_other_characters(self, blender_export.other_characters_actions(obj))
+        _report_include_markers(self, obj)
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
         _report_unwritable(self, r.get("unwritable"))
