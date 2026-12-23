@@ -4242,7 +4242,7 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
     `fields` and `write_flexes` are the options ticked, and `held` is
     `_mesh_at_file_placement`'s, so a move in Object mode is no edit. A rebuilt model is
     written at the scene's positions and weights whatever is ticked, and `empty` names its
-    meshes that are not written from the scene.
+    meshes that are not written from the scene, besides those that lost every vertex.
     """
     from . import blender_scratch as scratch_mod
     mo = m.bodyparts[bi].models[mi]
@@ -4253,7 +4253,12 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
     if not left and not has_keys:
         return []
     spans = []
-    runs = (scratch_mod.original_runs(obj, obj.data, carry=spans, empty=empty)
+    claimed, at, lost = set(scratch_mod.stamped_tags(obj.data) or ()), 0, set(empty)
+    for k, (_slot, n) in enumerate(obj.get("vtmb_meshes") or ()):
+        if claimed.isdisjoint(range(at, at + int(n))):
+            lost.add(k)
+        at += int(n)
+    runs = (scratch_mod.original_runs(obj, obj.data, carry=spans, empty=lost)
             if is_rebuilt or has_keys else None)
     if is_rebuilt and runs is None:
         return []
