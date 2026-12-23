@@ -42,6 +42,7 @@ from . import phy as phy_mod
 from . import vtx as vtx_mod
 from . import vtx_rebuild as vtxr_mod
 from . import vtx_write as vtxw_mod
+from .mdl_build import listed, listed_by_reason
 
 
 UV_TOL = 1e-6
@@ -2257,8 +2258,7 @@ def _skin_ref_text(d, ref):
     if len(drawn) == 1:
         return "draws %r in every skin family" % drawn[0]
     return ("draws in each skin family what the mesh that already had this material draws: %s"
-            % listed([repr(x) for x in drawn[:4]] + ["%d more" % (len(drawn) - 4)]
-                     * (len(drawn) > 4)))
+            % listed(map(repr, drawn)))
 
 
 def append_models(d, objs, bone_index, family, added, scale=1.0, shown=None):
@@ -3247,7 +3247,7 @@ def _donor_faces(source, m, meshes=None):
     path = donor_vtx(source)
     if not source or not os.path.exists(path):
         return {}
-    if vtxw_mod.vtx_fault(m, source, path, path):
+    if vtxw_mod.vtx_fault(m, source, path):
         return {}
     reader = vtx_mod.Vtx(path)
     if reader.checksum & 0xffffffff != _header_u32(source, 8):
@@ -3541,12 +3541,6 @@ def _eyes_with_lid_morphs_only_on_model(d, bi, mi):
                 if any(ids) and any(i in here for i in ids[6:]):
                     out.append(e)
     return out
-
-
-def listed(texts):
-    """`texts` as "a", "a and b" or "a, b and c"."""
-    texts = list(texts)
-    return " and ".join([", ".join(texts[:-1])] * (len(texts) > 1) + texts[-1:])
 
 
 def _offer_rebuild_within_vertex_limit(asked, choices, rebuild, meshes):
@@ -4053,19 +4047,21 @@ def _runs_by_file_mesh(obj, runs, origins, empty, count):
         slot = slot_of(stash, moves, j)
         got = None if j in empty else left.pop(slot, None)
         if got is None and int(n) and j not in empty:
-            problems.append("no face is on the material slot of file mesh %d%s"
-                            % (j, " (%s)" % names[was] if was < len(names) else ""))
+            problems.append("%d%s" % (j, " (%s)" % names[was] if was < len(names) else ""))
         paired.append(got or ((slot, [], []), []))
     for slot, (run, orig) in sorted(left.items()):
         name = mats[slot].name if slot < len(mats) and mats[slot] else "no material"
         n = len(run[2])
-        new_faces.append("%d triangle%s on material slot %d (%s)"
-                         % (n, "" if n == 1 else "s", slot, name))
+        new_faces.append("%s on material slot %d (%s)"
+                         % ("%d triangle%s" % (n, "" if n == 1 else "s") if not new_faces else n,
+                            slot, name))
         paired.append((run, orig))
     if problems:
         return (runs, origins,
-                problems + [x + ", which names no mesh of the file" for x in new_faces], "")
-    return [x[0] for x in paired], [x[1] for x in paired], [], " and ".join(new_faces)
+                ["no face is on the material slot of file mesh " + listed(problems)]
+                + ([listed(new_faces) + ", which names no mesh of the file"] if new_faces else []),
+                "")
+    return [x[0] for x in paired], [x[1] for x in paired], [], listed(new_faces)
 
 
 NEW_MESH_WITHOUT_CLOTH = "on the new mesh of %r, which gets no cloth binding"
@@ -4668,9 +4664,9 @@ def old_imports(m, source, arm_obj):
     names = [a.name for a in m.anims]
     for i, act in sorted(match_indices(names, source, arm_obj)[0].items()):
         if act.name != names[i] and act.get("vtmb_anim_name") is None:
-            out.append((act.name, "is written as animation %r and does not say the name it was "
-                                  "imported under, so a rename cannot be told from the number "
-                                  "Blender adds to a copy" % names[i]))
+            out.append(("%s (animation %r)" % (act.name, names[i]),
+                        "does not say the name it was imported under, so a rename cannot be "
+                        "told from the number Blender adds to a copy"))
     if arm_obj is not None:
         bare = [x for x in arm_obj.get("vtmb_sequences") or ()
                 if not x.get("new") and x.get("src") is None]
@@ -4683,12 +4679,9 @@ def old_imports(m, source, arm_obj):
 
 
 def _old_import_text(old):
-    said = "; ".join("%s %s" % x for x in old[:6])
-    if len(old) > 6:
-        said += "; and %d more" % (len(old) - 6)
     return ("an import older than what this export reads made part of this scene: %s. "
             "Nothing tells an edit there from what that import left. Re-import the model"
-            % said)
+            % listed_by_reason(old))
 
 
 def stale_stamps(m, source):
@@ -4702,7 +4695,7 @@ def stale_stamps(m, source):
             if digest is None:
                 digest = mdl_digest(m.d)
             if got != digest:
-                out.append((obj.name, "was stamped from another version of the file"))
+                out.append((obj.name, "was made from another version of it"))
                 continue
         spec = obj.get("vtmb_meshes")
         if spec is None or obj.data.attributes.get("vtmb_orig") is None:
@@ -4710,8 +4703,7 @@ def stale_stamps(m, source):
         have = [int(n) for _s, n in spec]
         want = [x.numvertices for x in models[key].meshes]
         if have != want:
-            out.append((obj.name, "numbers %s vertices over its meshes where the file holds %s"
-                        % (have, want)))
+            out.append((obj.name, "was made from meshes with other vertex counts"))
     return out
 
 
@@ -4720,9 +4712,7 @@ WRITTEN_ANEW_KEY = "vtmb_written_without_donor"
 
 
 def _stale_stamps_text(stale, source, arm_obj):
-    said = "; ".join("%s %s" % x for x in stale[:6])
-    if len(stale) > 6:
-        said += "; and %d more" % (len(stale) - 6)
+    said = listed_by_reason(stale)
     if arm_obj.get(WRITTEN_ANEW_KEY):
         return ("%s on disk was written by an export without a donor, which numbers the vertices, "
                 "animations and every other record anew, and this scene has the numbers of the "
@@ -6302,14 +6292,16 @@ LEAVE_STRAY_OBJECTS_CHOICE = ("leave", "Leave them out",
 
 
 def stray_text(stray):
+    kinds = collections.defaultdict(list)
+    for kind, name in stray:
+        kinds[kind].append(repr(name))
+    said = listed("%s %s" % (kind if len(names) == 1 else kind + ("es" if kind[-1] == "x" else "s"),
+                             listed(names)) for kind, names in kinds.items())
     one = len(stray) == 1
-    names = ", ".join("%s %r" % x for x in stray[:6])
-    if len(stray) > 6:
-        names += " and %d more" % (len(stray) - 6)
     it = "it" if one else "them"
     return ("%s %s under no armature, so the export would write %s as deleted. Parent %s "
             "back under the armature (Ctrl+P), or delete %s"
-            % (names, "is" if one else "are", it, it, it))
+            % (said, "is" if one else "are", it, it, it))
 
 
 def bone_space(obj):
@@ -6662,7 +6654,7 @@ def face_flexes_refused(d):
 
     mouth_bad = [i for i in (struct.unpack_from("<i", r.raw, 16)[0] for r in d.mouths)
                  if i not in rules]
-    bad, eyes, named = [], [], []
+    bad, eyes, named = collections.defaultdict(list), [], []
     for bp in d.bodyparts:
         for mr in bp.kids:
             model = bytes(mr.raw[:128]).split(b"\0")[0].decode("latin1")
@@ -6673,15 +6665,14 @@ def face_flexes_refused(d):
                     continue
                 inputs = [i for i in ids[:6] if i not in rules]
                 morphs = [i for i in ids[6:] if i not in keys]
+                where = "eyeball %d of %r" % (k, model)
                 if inputs:
-                    bad.append("eyeball %d of %r: lid flexes %s, which no flex rule writes"
-                               % (k, model, names(inputs)))
+                    bad["lid flexes %s, which no flex rule writes" % names(inputs)].append(where)
                 if morphs:
-                    bad.append("eyeball %d of %r: lid flexes %s, which no shape key carries"
-                               % (k, model, names(morphs)))
+                    bad["lid flexes %s, which no shape key carries" % names(morphs)].append(where)
                 if inputs or morphs:
                     eyes.append((e, inputs + morphs))
-                    named.append("eyeball %d of %r" % (k, model))
+                    named.append(where)
     if mouth_bad:
         ask("mouth_flex_without_rule", None,
             "the game would weight the mouth's %s, which no flex rule writes, for nothing. "
@@ -6693,11 +6684,12 @@ def face_flexes_refused(d):
             "nothing makes these face flexes, so the game would weight them for nothing: "
             "%s. Write a flex rule of that name (Add flex line, in the armature's VTMB flex "
             "controllers panel) or a shape key of that name, or set the eyeball empty's Lid "
-            "flexes to None (VTMB eyeball)" % "; ".join(bad),
+            "flexes to None (VTMB eyeball)"
+            % listed(("%s, on %s" % (flexes, listed(on)) for flexes, on in bad.items()), "; "),
             [("none", "Write each named eyeball with no lid flexes",
               "%s %s written with its eight lid flexes and both lid targets at 0, as with "
               "its Lid flexes set to None, and the rest as the scene has it"
-              % (", ".join(named), "is" if len(named) == 1 else "are each"))])
+              % (listed(named), "is" if len(named) == 1 else "are each"))])
     if not mouth_bad and not bad:
         return
     if mouth_bad:
@@ -9815,7 +9807,7 @@ def flexed_cloth_vertices(d, dest, data):
     path = vtx_path(dest)
     if (not os.path.exists(path)
             or not any(mr.extra.get("cloth") for bp in d.bodyparts for mr in bp.kids)
-            or vtxw_mod.vtx_fault(mdl_mod.Mdl("<written>", data=data), dest, path, path)):
+            or vtxw_mod.vtx_fault(mdl_mod.Mdl("<written>", data=data), dest, path)):
         return []
     reader = vtx_mod.Vtx(path)
     if reader.checksum & 0xffffffff != struct.unpack_from("<I", data, 8)[0]:
@@ -9881,8 +9873,7 @@ def vtx_faults(m, source, mismatched):
     for flavour in (*VTX_FLAVOURS, "dx90", "sw"):
         path = donor_vtx(source, flavour)
         if flavour not in named and os.path.exists(path):
-            why = vtxw_mod.vtx_fault(m, os.path.basename(source),
-                                     os.path.basename(vtx_path(source, flavour)), path)
+            why = vtxw_mod.vtx_fault(m, os.path.basename(source), path)
             if why:
                 out[flavour] = why
     return out
@@ -9893,9 +9884,10 @@ def checksum_text(checksum):
 
 
 def _checksums_text(rows):
-    return "; ".join("%s's checksum is %s and the .mdl's %s"
-                     % (os.path.basename(p), checksum_text(got), checksum_text(want))
-                     for _f, p, got, want in rows)
+    return ("the .mdl's checksum is %s, and %s"
+            % (checksum_text(rows[0][3]),
+               listed("%s has %s" % (os.path.basename(p), checksum_text(got))
+                      for _f, p, got, _want in rows)))
 
 
 def mismatched_vtx_text(rows, source):
@@ -9963,7 +9955,8 @@ def ask_about_vtx_faults(m, source, faults, missing):
     for the flavours the game never opens. None with no fault."""
     if not faults:
         return None
-    text = ". ".join(faults.values()) + ". "
+    text = listed_by_reason((os.path.basename(vtx_path(source, f)), why)
+                            for f, why in faults.items()) + ". "
     keep = "It is neither rewritten nor copied to another folder"
     if "dx80" in faults:
         return ask(
@@ -10345,18 +10338,22 @@ def hull_ledges(obj, scale, with_dents_filled=False, phy_choice=None, move=None)
         ledges.append([tuple(pts[i] for i in t)
                        for t in phy_mod.without_needles(pts, tris)])
     if no_piece:
-        nums = ", ".join(str(n) for n, _e in no_piece)
-        choices = []
+        def parts_text(nums):
+            return "loose part%s %s" % ("" if len(nums) == 1 else "s", listed(map(str, nums)))
+
+        choices, parts = [], collections.defaultdict(list)
+        for n, e in no_piece:
+            parts[str(e)].append(n)
         if ledges:
             choices.append(("leave", "Leave the part%s out" % ("" if len(no_piece) == 1
                                                                 else "s"),
-                            "%s is written without loose part%s %s, and the rest as the "
-                            "scene has it" % (obj.name, "" if len(no_piece) == 1 else "s",
-                                              nums)))
+                            "%s is written without %s, and the rest as the scene has it"
+                            % (obj.name, parts_text([n for n, _e in no_piece]))))
         if ask("hull_part_makes_no_convex_piece" + _no_file_phy_site_end(phy_choice), obj.name,
                "%s: %s"
-               % (obj.name, "; ".join("loose part %d makes no convex piece (%s)" % (n, e)
-                                      for n, e in no_piece)),
+               % (obj.name, listed(("%s make%s no convex piece (%s)"
+                                    % (parts_text(nums), "s" if len(nums) == 1 else "", e)
+                                    for e, nums in parts.items()), "; ")),
                choices + [phy_choice]) != "leave":
             raise _HullsNotWritten(obj.name)
     return ledges, dents
@@ -10830,17 +10827,11 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                                      phy_choice=_keep_phy_choice())
         except _HullsNotWritten:
             return {}
-        dents += [(o.name, fb, n, c) for n, c in bad]
+        dents += [("%s (solid %r)" % (o.name, fb), n, c) for n, c in bad]
         if surf is not None:
             out["add"].append((fb, surf, o))
-    if dents and ask("hull_part_concave", None,
-            "every loose part of a collision hull is written as its convex hull, and %s. "
-            "Move those vertices back out, or cut the part into convex pieces, each a loose "
-            "part of the same object"
-            % "; ".join("%s (solid %r) loose part %d is concave at %d %s"
-                        % (o, label, n, c, "vertex" if c == 1 else "vertices")
-                        for o, label, n, c in dents),
-            [_convex_hull_choice(), _keep_phy_choice()]) == "keep":
+    if dents and ask("hull_part_concave", None, _dents_text(dents),
+                     [_convex_hull_choice(), _keep_phy_choice()]) == "keep":
         return {}
     return out
 
@@ -10972,13 +10963,12 @@ def _text_prop(o, key, default):
 
 
 def _dents_text(dents):
-    """The error for [(object name, loose part, vertices in a dent)]."""
-    return ("every loose part of a collision hull is written as its convex hull, and %s. "
-            "Move those vertices back out, or cut the part into convex pieces, each a loose "
-            "part of the same object"
-            % "; ".join("%s loose part %d is concave at %d %s"
-                        % (o, n, c, "vertex" if c == 1 else "vertices")
-                        for o, n, c in dents))
+    """The question over [(hull, loose part, vertices in a dent)]."""
+    return ("every loose part of a collision hull is written as its convex hull, which fills "
+            "in the dent where a part is concave at a vertex: %s. Move those vertices back "
+            "out, or cut the part into convex pieces, each a loose part of the same object"
+            % listed("%s loose part %d (%d %s)"
+                     % (hull, n, c, "vertex" if c == 1 else "vertices") for hull, n, c in dents))
 
 
 def collision_crc(s):

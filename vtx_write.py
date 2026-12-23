@@ -491,16 +491,17 @@ class VtxFile:
         return len(data)
 
 
-def vtx_fault(mdl, mdl_name, vtx_name, path=None, data=None):
-    """Why the `.vtx` at `path`, or `data`, cannot belong to `mdl`: it does not parse, or a
-    model in it holds another number of meshes. None where neither is so.
+def vtx_fault(mdl, mdl_name, path=None, data=None):
+    """Why the `.vtx` at `path`, or `data`, cannot belong to `mdl`, as what follows its name in
+    a sentence: it does not parse, or a model in it holds another number of meshes. None where
+    neither is so.
 
     Every export keeps the .mdl's checksum, so a `.vtx` from before a mesh was added or left
     out still carries the right one. The counts agree in all 8875 shipped pairs."""
     try:
         v = VtxFile(path, data)
     except (ValueError, IndexError, struct.error) as exc:
-        return "%s cannot be read (%s)" % (vtx_name, exc)
+        return "cannot be read (%s)" % exc
     for i in range(max(len(v.bodyparts), len(mdl.bodyparts))):
         drawn = v.bodyparts[i].models if i < len(v.bodyparts) else ()
         models = mdl.bodyparts[i].models if i < len(mdl.bodyparts) else ()
@@ -508,9 +509,9 @@ def vtx_fault(mdl, mdl_name, vtx_name, path=None, data=None):
             have = max((len(x.meshes) for x in drawn[j].lods), default=0) if j < len(drawn) else 0
             want = len(models[j].meshes) if j < len(models) else 0
             if have != want:
-                return ("%s has %d mesh%s for model %d of bodypart %d and %s has %d, so the "
-                        "two were not written together"
-                        % (vtx_name, have, "" if have == 1 else "es", j, i, mdl_name, want))
+                return ("has %d mesh%s for model %d of bodypart %d where %s has %d, so it was "
+                        "not written together with that .mdl"
+                        % (have, "" if have == 1 else "es", j, i, mdl_name, want))
     return None
 
 

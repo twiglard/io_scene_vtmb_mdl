@@ -2012,7 +2012,7 @@ def plan_sequences(arm_obj, written):
                            "16" % (k, label, gx, gy), [_leave_sequence_out_choice(label)])
             skipped.append(label)
             continue
-        grid, why, missing = [], [], False
+        grid, why, missing = [], collections.defaultdict(list), False
         for x, col in enumerate(blends):
             row = []
             for y, name in enumerate(col):
@@ -2021,13 +2021,18 @@ def plan_sequences(arm_obj, written):
                 if s.get("action") in played and name == blends[0][0]:
                     a, bad = played[s["action"]], None
                 if bad is not None:
-                    why.append("blend %d, %d names %s" % (x, y, bad))
+                    why[bad].append("%d, %d" % (x, y))
                 missing |= a is None and bool(name)
                 row.append(a)
             grid.append(row)
         if why:
             export_mod.ask("blend_cell_ambiguous", label,
-                           "sequence %r: %s" % (label, "; ".join(why)),
+                           "sequence %r: %s"
+                           % (label, export_mod.listed(
+                               ("blend cell%s %s" % (" %s names" % at[0] if len(at) == 1 else
+                                                     "s %s name" % export_mod.listed(at, "; "),
+                                                     bad)
+                                for bad, at in why.items()), "; ")),
                            [_leave_sequence_out_choice(label)])
             skipped.append(label)
             continue

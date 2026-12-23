@@ -125,6 +125,29 @@ class Refused(Exception):
     """The description holds something this cannot emit.  Never degrade to a copy."""
 
 
+# How many entries a message names before it counts the rest.
+MAX_LISTED = 6
+
+
+def listed(texts, sep=", "):
+    """`texts` as "a", "a and b" or "a, b and c", the ones past `MAX_LISTED` as a count."""
+    texts = list(texts)
+    if len(texts) > MAX_LISTED:
+        texts[MAX_LISTED:] = ["%d more" % (len(texts) - MAX_LISTED)]
+    last = " and " if sep == ", " else sep + "and "
+    return last.join([sep.join(texts[:-1])] * (len(texts) > 1) + texts[-1:])
+
+
+def listed_by_reason(rows):
+    """[(name, reason)] as text giving each reason once, after the names it holds for. The
+    reason is a singular verb phrase, such as "is not parented to a bone"."""
+    names = {}
+    for name, why in rows:
+        names.setdefault(why, {})[name] = None
+    return listed(("%s%s %s" % ("" if len(got) == 1 else "each of ", listed(got), why)
+                   for why, got in names.items()), "; ")
+
+
 class _ClothStop(Refused):
     """A `Refused` of `_rebuild_cloth`, carrying the keyword the export asks under."""
 

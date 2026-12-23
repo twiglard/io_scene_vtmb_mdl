@@ -2306,9 +2306,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "own beside the exported .mdl"
                         % ("Only the bones and animations were exported: "
                            if r["only_animations"] and not foreign else "",
-                           ". ".join(why for _name, why in alone),
-                           "%s was" % alone[0][0] if len(alone) == 1 else
-                           "%s were" % " and ".join(name for name, _why in alone)))
+                           blender_export.listed_by_reason(alone),
+                           "It was" if len(alone) == 1 else "They were"))
         if mesh["missing"] and mesh["fields"]:
             self.report({"WARNING"}, "%d model%s of %s had no mesh in the scene and kept "
                                      "the file's own: %s"
