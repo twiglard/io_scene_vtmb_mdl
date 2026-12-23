@@ -381,6 +381,20 @@ def _marked_added(me):
     return {vi for vi, on in enumerate(_point_ints(me, export_mod.ADDED_ATTR) or ()) if on}
 
 
+def settled_normals(me, stash, take_normal=True):
+    """The normal each vertex of `me` settles on where the file's vertex order is lost:
+    `_settled_normal`'s of the `stash`, and the mean of the scene's for one an edit added."""
+    added = unstamped_vertices(me) | _marked_added(me)
+    normals, dead = me.corner_normals, export_mod._dead_loops(me)
+    live, every = {}, {}
+    for loop in me.loops:
+        for at in (every,) if loop.index in dead else (every, live):
+            at.setdefault(loop.vertex_index, []).append(normals[loop.index].vector)
+    return [_mean_normal(live.get(vi) or every.get(vi) or ()) if vi in added
+            else _settled_normal(n, live.get(vi))[0] if take_normal else n
+            for vi, n in enumerate(stash)]
+
+
 def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None,
                empty=(), place_by_slot=False, missing_uv=None):
     """([(material slot, verts, faces), ...], unskinned, kept, why, edits, origins).
@@ -484,13 +498,7 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
     settled = stash
     if stash and (take_normal or added):
         dead = export_mod._dead_loops(me)
-        live, every = {}, {}
-        for loop in me.loops:
-            for at in (every,) if loop.index in dead else (every, live):
-                at.setdefault(loop.vertex_index, []).append(normals[loop.index].vector)
-        settled = [_mean_normal(live.get(vi) or every.get(vi) or ()) if vi in added
-                   else _settled_normal(n, live.get(vi))[0] if take_normal else n
-                   for vi, n in enumerate(stash)]
+        settled = settled_normals(me, stash, take_normal)
 
     def normal_at(vi, li):
         """What `_split_preserved` writes at a corner: its own normal where it is a hard edge."""
