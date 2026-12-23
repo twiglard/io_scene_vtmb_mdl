@@ -7205,16 +7205,24 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     # A file face stays the cloth's when pins added in the scene hold all its corners: a bend
     # spring across it can still have a free end.
     in_file = set(p for vi, p in zip(vertex, of) if stamps and side and side[vi])
+    has_next, all_pinned = scratch_mod.stamped_particles(obj, nth + 1) is not None, False
     if stamps:
         # On all 58 shipped models with a .dx80.vtx, a face is the cloth's when each corner is
         # a particle that is free or shares a face with a free one.
         rigid = set(p for k, p in at.items() if isinstance(k, tuple) and k[0] == "rigid")
         corners = [t for t in corners if not any(of[j] in rigid for j in t)]
         moved = set(of[j] for t in corners if any(of[j] not in pinned for j in t) for j in t)
+        # A cloth the user deleted can leave faces between pins that never moved anything.
+        all_pinned = not moved and any(
+            side is None or in_file.issuperset(of[j] for j in t) for t in corners)
         in_file = in_file if moved else set()
         moved |= in_file
         corners = [t for t in corners if all(of[j] in moved for j in t)]
-    has_next = scratch_mod.stamped_particles(obj, nth + 1) is not None
+    if all_pinned:
+        scratch_mod.ask_about_pinned_cloth(obj, group, len(at) - len(rigid),
+                                           bool(nth or has_next))
+        if not (nth or has_next):
+            return None
     if not corners and (nth or has_next):
         return (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
                 if has_next else None)

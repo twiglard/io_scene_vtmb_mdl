@@ -737,6 +737,24 @@ def cloth_params(obj, nth=0):
     return preset, sigma, slack, scale, str(group or cloth_mod.nth_cloth_name(PIN_GROUP, nth))
 
 
+def ask_about_pinned_cloth(obj, group, npart, has_other=False):
+    """Asks about a cloth whose pin group holds all `npart` particles. `has_other` says that the
+    mesh carries another cloth, which the answer keeps."""
+    if not has_other:
+        export_mod.ask("cloth_pins_every_particle", obj.name,
+                       "%s pins every one of its %d particles, so nothing would move"
+                       % (obj.name, npart), [_ordinary_mesh_choice(obj)])
+        return
+    export_mod.ask("one_cloth_pins_every_particle", "%s/%s" % (obj.name, group),
+                   "%s carries several cloths, and vertex group %r pins every one of the %d "
+                   "particles of one of them, so nothing of that one would move"
+                   % (obj.name, group, npart),
+                   [("ordinary", "Write that part as ordinary mesh",
+                     "the vertices of that cloth follow their bones as the rest of %s does, "
+                     "its other cloth is written as cloth, and the rest as the scene has it"
+                     % obj.name)])
+
+
 def pin_first(obj, verts, faces, group, scale=1.0):
     """(verts, faces, npin, order) reordered so the pinned particles come first, or None
     where the pins cannot be read and the user answered to write an ordinary mesh.
@@ -775,9 +793,7 @@ def pin_first(obj, verts, faces, group, scale=1.0):
                        % (obj.name, group), [_ordinary_mesh_choice(obj)])
         return None
     if npin == len(verts):
-        export_mod.ask("cloth_pins_every_particle", obj.name,
-                       "%s pins every one of its %d particles, so nothing would move"
-                       % (obj.name, npin), [_ordinary_mesh_choice(obj)])
+        ask_about_pinned_cloth(obj, group, npin)
         return None
     at = {o: i for i, o in enumerate(order)}
     return ([verts[o] for o in order],
