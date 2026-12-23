@@ -4244,10 +4244,13 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
                 1 for v, x in zip(me.vertices, donor)
                 if (v.co - mathutils.Vector(x.pos)).length > build_mod.PLACED_POSITION_TOL), []))
         if "normals" in left and (is_rebuilt or mesh_mod.supported(mo.filetype, left)[0]):
-            # `_one_normal` keeps a zero normal, so an added vertex counts as no edit.
+            # An added vertex is no edit. `_one_normal` keeps the zero normal given for one, but
+            # counts each vertex the import did not stamp.
             stash = [donor[file_vertex[vi]].normal if vi in file_vertex else (0.0, 0.0, 0.0)
                      for vi in range(num)]
-            out.append(("Normals", _one_normal(me, num, stash)[1], []))
+            normals, edited, _blind = _one_normal(me, num, stash)
+            edited -= sum(normals[vi] is not None for vi in scratch_mod.unstamped_vertices(me))
+            out.append(("Normals", edited, []))
         layer = uv_layer_of(obj)[0]
         if "uvs" in left and layer is not None:
             moved = set()
