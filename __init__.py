@@ -2453,6 +2453,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "and were dropped. Every survivor keeps the file's own order and "
                         "the flex payloads follow the new numbering"
                         % mesh["rebuilt_deleted"])
+        for name, other, n in mesh.get("written_twice") or ():
+            self.report({"WARNING"},
+                        "%s: its model was written as the file has it, with %d face%s that "
+                        "%s now has, so the file holds %s twice. Join the two objects again, "
+                        "or delete %s from %s"
+                        % (name, n, "" if n == 1 else "s", other,
+                           *(("it", "it") if n == 1 else ("them", "them")), other))
         for name, lost, why in mesh.get("left_out_on_rebuild") or ():
             self.report({"WARNING"},
                         "%s: rebuilt from the scene as answered, without %s. The file "

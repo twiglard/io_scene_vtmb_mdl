@@ -7324,6 +7324,45 @@ def add_scene_cloth(d, m, source, numbering, revised, donor_faces, drops, append
     return out, left
 
 
+def _triangle_places(obj, scale, points):
+    """How many triangles of `obj` have their corners on each set of the `points`, a KDTree in
+    the file's units, None standing for a corner on none. A lining lies on the faces it lines."""
+    at = []
+    for v in obj.data.vertices:
+        point, _i, distance = points.find(v.co / scale)
+        at.append(tuple(point) if distance <= build_mod.PLACED_POSITION_TOL else None)
+    obj.data.calc_loop_triangles()
+    return collections.Counter(frozenset(at[vi] for vi in t.vertices)
+                               for t in obj.data.loop_triangles)
+
+
+def faces_written_twice(m, source, kept_models, donor_faces, appended, scale):
+    """[(object, other object, count)] for each model of `kept_models`, written as the file has
+    it, that has faces `object` lacks and `other object`, of another bodypart, has in the same
+    place. The engine draws one model of each bodypart."""
+    found, out = mesh_objects(m, source), []
+    others = [(key[0], obj, 1.0) for key, obj in sorted(found.items()) if key not in kept_models]
+    others += [(None, x["object"], scale) for x in appended]
+    for bi, mi in sorted(kept_models):
+        obj, tris = found.get((bi, mi)), donor_faces.get((bi, mi))
+        if obj is None or not tris:
+            continue
+        verts = m.vertices(m.bodyparts[bi].models[mi])
+        points = mathutils.kdtree.KDTree(len(verts))
+        for i, v in enumerate(verts):
+            points.insert(v.pos, i)
+        points.balance()
+        at = [tuple(points.find(v.pos)[0]) for v in verts]
+        gone = collections.Counter(frozenset(at[i] for i in t) for t in tris.elements())
+        gone -= _triangle_places(obj, 1.0, points)
+        for bodypart, other, unit in others if gone else ():
+            n = 0 if bodypart == bi else sum(
+                (gone & _triangle_places(other, unit, points)).values())
+            if n:
+                out.append((obj.name, other.name, n))
+    return out
+
+
 def needs_new_particles(obj, pv):
     """True when a face edge runs from a pinned vertex to a free one and either end stands
     where no particle does, `pv` being each particle's Blender vertex."""
@@ -12561,6 +12600,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     for key in ("eye_records", "eye_records_answered"):
         scene[key] = [x for x in scene.get(key) or () if x[0] not in emptied_names]
     appended = [x for x in appended if (x["bodypart"], 0) not in emptied]
+    mesh["written_twice"] = faces_written_twice(m, source, kept_models - emptied, donor_faces,
+                                                appended, scale)
     if write_flexes:
         from . import blender_scratch as scratch_mod
         # After the geometry, because add_flex bounds every key against the mesh's
