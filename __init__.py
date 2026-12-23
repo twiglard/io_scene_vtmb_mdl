@@ -102,8 +102,9 @@ def _mode_tally(actions):
 def _write_vmts(context, dirs, dest, names, enabled, texts=None):
     """The `.vmt` for each material the export just added, and what to say about it.
 
-    `texts` is {name: text} for a material whose file is not the `VertexLitGeneric` one
-    this composes -- an eye mesh's, from `_eye_vmts`. A text of None writes no `.vmt`.
+    `texts` is {name: text} for a material whose file is a copy of the one it was imported
+    with, from `_copied_vmts` or an eye mesh's from `_eye_vmts`. A text of None writes no
+    `.vmt`. For any other name, a new material's, this composes a `VertexLitGeneric` one.
 
     The directory is the first of `dirs`, because a name resolves against the whole list
     as a cross product and the first is the only one a writer can pick without guessing.
@@ -204,22 +205,47 @@ def _vmt_to_copy(context, content, arm_obj, mat, name, old=None):
                  if b is not None), None)
 
 
+def _has_new_image(mat, img):
+    """Whether `img`, the base image of the imported material `mat`, is another one than the
+    import put there, or was painted on and not saved."""
+    if img is None or not mat.get("vtmb_search_paths"):
+        return False
+
+    def key(path):
+        return os.path.normcase(os.path.normpath(bpy.path.abspath(path)))
+
+    now = img.get("vtmb_source") or img.filepath or img.name
+    return img.is_dirty or key(now) != key(mat.get("vtmb_texture") or "")
+
+
 def _copied_vmt_text(op, dirs, mat, name, blob):
-    """The text of the `.vmt` `blob`, `$basetexture` pointed at the image Write .tth writes."""
-    img = _base_image(mat) if op.write_tth and mat is not None else None
-    is_image_written = img is not None and _image_rgba(img) is not None
-    return paths.vmt_with_basetexture(
-        blob, vmt_write.texture_path(dirs[0], name) if is_image_written else None)
+    """The text of the `.vmt` `blob`, `$basetexture` pointed at the image Write .tth writes, or
+    at where a new image has to go."""
+    img = _base_image(mat) if mat is not None else None
+    is_image_written = (op.write_tth and img is not None and _image_rgba(img) is not None)
+    base = vmt_write.texture_path(dirs[0], name)
+    if is_image_written:
+        return paths.vmt_with_basetexture(blob, base)
+    if mat is None or not _has_new_image(mat, img):
+        return paths.vmt_with_basetexture(blob, None)
+    op.report({"WARNING"}, "material %r shows another image than the one it was imported with. "
+                           "Its .vmt names %s, which this export does not write: tick Write "
+                           ".tth/.ttz, or put the image there" % (name, base))
+    return paths.vmt_with_basetexture(blob, base)
 
 
 def _copied_vmts(op, context, arm_obj, dirs, names):
-    """{name: text} for each imported material in `names` whose `.vmt` a content root has."""
+    """{name: text} for each imported material in `names` whose `.vmt` a content root has and
+    that has none where this export writes it."""
     if not (op.write_vmt and dirs):
         return {}
     content, out = blender_import.Content(_roots(context, arm_obj, op.filepath)), {}
+    where = os.path.join(paths.content_root(op.filepath) or os.path.dirname(op.filepath),
+                         paths.MATERIALS_DIR, dirs[0])
     for name in names:
         mat = bpy.data.materials.get(name)
-        if mat is not None and mat.get("vtmb_search_paths"):
+        if (mat is not None and mat.get("vtmb_search_paths")
+                and not os.path.exists(os.path.join(where, name + ".vmt"))):
             blob = _vmt_to_copy(context, content, arm_obj, mat, name)
             if blob is not None:
                 out[name] = _copied_vmt_text(op, dirs, mat, name, blob)
@@ -3621,9 +3647,10 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                     "added -- there is no donor to have carried a texture record -- so "
                     "without this the model resolves nothing and draws as the purple "
                     "checkerboard. The .mdl carries only a name and the directory list "
-                    "above, so nothing else says which image a material means. An eye "
-                    "mesh's is the .vmt it was imported with, $basetexture pointed at "
-                    "its image, and the export stops when there is none to copy. An "
+                    "above, so nothing else says which image a material means. An "
+                    "imported material's is a copy of the .vmt it was imported with, "
+                    "$basetexture pointed at its image where that is written or was "
+                    "changed, and the export stops when an eye mesh has none to copy. An "
                     "existing .vmt is never overwritten")
     write_tth: bpy.props.BoolProperty(
         name="Write .tth/.ttz for every material", default=False,
@@ -4094,7 +4121,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         mats = [n for n in r.get("material_names") or [] if n not in unread]
         if mats:
             said = _write_vmts(context, dirs, self.filepath, mats, self.write_vmt,
-                               eye_vmts)
+                               dict(_copied_vmts(self, context, obj, dirs, mats), **eye_vmts))
             said += _write_tths(context, dirs, self.filepath, mats, self.write_tth,
                                 self.tth_format)
             if said:
