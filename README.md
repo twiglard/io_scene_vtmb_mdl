@@ -30,7 +30,7 @@ the Unofficial Patch works with no extraction step.
   a `.dx7_2bone.vtx`, `.dx90.vtx` or `.sw.vtx` beside the model goes stale and is named in
   a warning — the engine asks for `.dx80.vtx` first and tests only the flavour it loaded.
   An export that changes how many meshes a model has remakes the `.dx7_2bone.vtx` beside
-  the `.mdl` it writes as well.
+  the `.mdl` it writes as well, and so does an export of a changed model to another file.
   **The addon writes one LOD and nothing else.** Every export cuts every `.vtx` flavour
   beside the model to LOD 0, so the model draws its full mesh at every distance and never
   swaps to a coarse one; the lower LODs and any shadow LOD leave the file.

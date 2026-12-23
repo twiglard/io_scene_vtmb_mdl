@@ -1630,8 +1630,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     "what the report warns about. It caps bones at two per triangle "
                     "where the .dx80.vtx allows nine, so it is revised from its own copy "
                     "and not derived from the other one. An export that changes how many "
-                    "meshes a model has writes the one beside the exported .mdl anew from "
-                    "the .dx80.vtx with this off too. Nothing happens when no "
+                    "meshes a model has, or writes a changed model to another file, writes "
+                    "the one beside the exported .mdl anew from the .dx80.vtx with this off "
+                    "too. Nothing happens when no "
                     ".dx7_2bone.vtx sits beside the source")
     write_cloth: bpy.props.BoolProperty(
         name="Cloth from the scene", default=True,
@@ -2596,6 +2597,12 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             % (os.path.basename(x["path"]), x["boned"],
                                "" if x["boned"] == 1 else "s",
                                "its" if x["boned"] == 1 else "their"))
+        if r.get("dx7_not_written"):
+            self.report({"WARNING"},
+                        "%s.dx7_2bone.vtx, which the game opens only under -dxlevel 70, could "
+                        "not be written: %s"
+                        % (os.path.splitext(os.path.basename(self.filepath))[0],
+                           r["dx7_not_written"]))
         for name in r["stale"]:
             self.report({"WARNING"}, "%s beside the model still describes the old geometry"
                         % name)

@@ -12745,25 +12745,29 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                    if (revised or removed or added_bones or cloth_removed or drops
                        or meshes_to_redeal or unflexed_records(source, data, own, drops))
                    else [])
-    remade = []
+    remade, dx7_not_written = [], None
     is_over_source = same_file(source, dest)
-    dx7_at = (donor_vtx(source, "dx7_2bone") if is_over_source
-              else vtx_path(dest, "dx7_2bone"))
+    source_dx7 = donor_vtx(source, "dx7_2bone")
+    dx7_at = source_dx7 if is_over_source else vtx_path(dest, "dx7_2bone")
     if (dx7 and mismatched_dx7 == "remake") or fault_answer == "remake":
         at = next((x["path"] for x in touched if x["flavour"] == "dx80"), donor_vtx(source))
         remade = remake_vtx(dest, data, at, ["dx7_2bone"], replaced)
-    elif ([x["flavour"] for x in touched] == ["dx80"] and "dx7_2bone" not in replaced
-          and os.path.exists(dx7_at) and vtxw_mod.vtx_fault(
-              mdl_mod.Mdl("<written>", data=data), dest, dx7_at) is not None):
-        # Left as it is, it would be another model's to the next import and export.
-        replaced["dx7_2bone"] = (
-            os.path.basename(dx7_at),
-            "beside the source, since a model now has another number of meshes and the old file "
-            "no longer goes with this .mdl" if is_over_source else
-            "that was there, which no longer goes with this .mdl")
-        # Its two-bone strips can pass a limit the .dx80.vtx keeps; `stale` then names it.
-        with contextlib.suppress(ValueError):
-            remade = remake_vtx(dest, data, touched[0]["path"], ["dx7_2bone"], replaced)
+    elif [x["flavour"] for x in touched] == ["dx80"] and "dx7_2bone" not in replaced:
+        if os.path.exists(dx7_at) and vtxw_mod.vtx_fault(
+                mdl_mod.Mdl("<written>", data=data), dest, dx7_at) is not None:
+            # Left as it is, it would be another model's to the next import and export.
+            replaced["dx7_2bone"] = (
+                os.path.basename(dx7_at),
+                "beside the source, since a model now has another number of meshes and the old "
+                "file no longer goes with this .mdl" if is_over_source else
+                "that was there, which no longer goes with this .mdl")
+        if "dx7_2bone" in replaced or not is_over_source and (
+                os.path.exists(source_dx7) or os.path.exists(dx7_at)):
+            # Its two-bone strips can pass a limit the .dx80.vtx keeps.
+            try:
+                remade = remake_vtx(dest, data, touched[0]["path"], ["dx7_2bone"], replaced)
+            except ValueError as exc:
+                dx7_not_written = str(exc)
     _vtx_left_alone.update(set(faults) - {x["flavour"] for x in touched + remade})
     vtx = next((x for x in touched if x["flavour"] == "dx80"), None)
     # After the geometry pass, which writes whole .vtx files: the cut re-lays what that pass
@@ -12837,6 +12841,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "anims": len(m.anims), "sequences": len(d.seqs),
             "vtx": vtx, "removed": removed, "added_bones": added_bones,
             "vtx_more": [x for x in touched + remade if x["flavour"] != "dx80"],
+            "dx7_not_written": dx7_not_written,
             "vtx_foreign": (mismatched_vtx, [(os.path.basename(p), got, want)
                                              for _f, p, got, want in foreign])
             if foreign else None,
