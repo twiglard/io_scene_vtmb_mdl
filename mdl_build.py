@@ -129,11 +129,11 @@ class Refused(Exception):
 MAX_LISTED = 6
 
 
-def listed(texts, sep=", "):
-    """`texts` as "a", "a and b" or "a, b and c", the ones past `MAX_LISTED` as a count."""
+def listed(texts, sep=", ", limit=MAX_LISTED):
+    """`texts` as "a", "a and b" or "a, b and c", the ones past `limit` as a count."""
     texts = list(texts)
-    if len(texts) > MAX_LISTED:
-        texts[MAX_LISTED:] = ["%d more" % (len(texts) - MAX_LISTED)]
+    if len(texts) > limit:
+        texts[limit:] = ["%d more" % (len(texts) - limit)]
     last = " and " if sep == ", " else sep + "and "
     return last.join([sep.join(texts[:-1])] * (len(texts) > 1) + texts[-1:])
 
@@ -1095,7 +1095,7 @@ def cloth_volumes_past_limit(d):
                     "submodels of one bodypart that are never drawn together"
                     % (n, what, limit,
                        ", and the game adds one capsule of its own" if k == 1 else "",
-                       "" if len(split) < 2 else " (%s)" % ", ".join(
+                       "" if len(split) < 2 else " (%s)" % listed(
                            "%s %d" % (c[0], c[k]) for c in split),
                        "one" if n - limit == 1 else "%d of them" % (n - limit))))
     return out
@@ -1163,7 +1163,7 @@ def emit(d, checksum=None, drop=False):
                       "renderer draws nothing%s"
                       % (over[0][1], over[0][2], MAXSTUDIOVERTS,
                          "" if len(counts) == 1 else
-                         " (%s)" % ", ".join("%s %d" % (n, c) for _, n, c in counts)))
+                         " (%s)" % listed("%s %d" % (n, c) for _, n, c in counts)))
     _check_cloth_volumes(d)
     d.refit_count = stamp_sequence_boxes(d, force=bool(d.refit_boxes))
     _stamp_cloth_flag(d)
@@ -2139,7 +2139,7 @@ def bone_removal_stop(d, i):
         return ("deleted_bone_anchors_spring_chain",
                 "spring bone chain%s anchored to bone %r"
                 % (" %s is" % anchored[0] if len(anchored) == 1
-                   else "s %s and %s are" % (", ".join(anchored[:-1]), anchored[-1]), name))
+                   else "s %s are" % listed(anchored), name))
     if struct.unpack_from("<i", d.bones[i].raw, 0x04)[0] >= 0:
         return None
     # Every record kind the patch in `remove_bone` passes to the parent, less those checked above.
@@ -2171,7 +2171,7 @@ def bone_removal_stop(d, i):
     if bound:
         return ("deleted_root_bone_has_records",
                 "bone %r is a root, so there is no parent to pass %d record(s) to: %s"
-                % (name, len(bound), ", ".join(bound[:4])))
+                % (name, len(bound), listed(bound)))
     return None
 
 
@@ -3943,7 +3943,7 @@ def encode_params(params, names, where=""):
         if name not in names:
             raise Refused("%spose parameter %r on axis %d is not one the file carries -- "
                           "it has %s"
-                          % (where, name, k, ", ".join(n for n in names if n) or "none"))
+                          % (where, name, k, listed(n for n in names if n) or "none"))
         idx[k] = names.index(name)
         start[k] = float(p.get("start") or 0.0)
         end[k] = float(p.get("end") or 0.0)

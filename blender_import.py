@@ -1086,7 +1086,7 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
         if not near:
             return [], "%s. No .vtx beside it or in a sibling directory has its checksum " \
                 "%#x" % (why, ck)
-        names = ", ".join(near[:4]) + (" and %d more" % (len(near) - 4) if len(near) > 4 else "")
+        names = export_mod.listed(near)
         return [], "%s. %s %s its checksum %#x, and neither the import nor the game reads " \
             "%s" % (why, names, "has" if len(near) == 1 else "have", ck,
                     "it" if len(near) == 1 else "them")
@@ -1706,7 +1706,7 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
     arm_obj["vtmb_movement_anims"] = sum(1 for _, a in wanted if a.movements)
     if missing:
         note = "%d chained model(s) not found on any content root: %s" \
-            % (len(missing), ", ".join(missing[:3]))
+            % (len(missing), export_mod.listed(missing))
         warning = "%s; %s" % (warning, note) if warning else note
 
     # Flattened because a Blender ID property takes no nested list. Slots built from row N
@@ -1730,7 +1730,7 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
         # Two names differing only in case are one file on disk, so which of them the
         # engine serves is not what this reader picked. Silence here would show up as a
         # texture that resolves to the wrong image and nothing to read it off.
-        seen = ", ".join("%s %s" % (c[0], c[1]) for c in clash[:3])
+        seen = export_mod.listed("%s %s" % (c[0], c[1]) for c in clash)
         note = ("%d name(s) in one archive differ only in case, so one hides the "
                 "other: %s" % (len(clash), seen))
         warning = "%s; %s" % (warning, note) if warning else note
@@ -1754,7 +1754,7 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
         # reader could not resolve leaves nothing behind to notice.
         dark = sorted(mm.name for mm in mats if not mm.get("vtmb_texture"))
         note = ("%d of %d material(s) untextured: %s"
-                % (len(dark), len(mats), ", ".join(dark[:3])))
+                % (len(dark), len(mats), export_mod.listed(dark)))
         warning = "%s; %s" % (warning, note) if warning else note
 
     return {

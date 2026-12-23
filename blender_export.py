@@ -291,9 +291,8 @@ def leave_out_cloth_volumes_past_limit(d):
                          for i in range(keep[bi], n)]
         ask("cloth_volumes_past_limit", what, text,
             [("leave", "Leave out the %ss past %d" % (what, limit),
-              "Left out, the last in file order first: %s%s. The rest is written as the "
-              "scene has it" % (", ".join(gone[:6]),
-                                "" if len(gone) <= 6 else " and %d more" % (len(gone) - 6)))])
+              "Left out, the last in file order first: %s. The rest is written as the "
+              "scene has it" % listed(gone))])
         for bi, bp in enumerate(d.bodyparts):
             for mr in bp.kids:
                 if len(mr.extra.get(key) or b"") > keep[bi] * stride:
@@ -422,16 +421,16 @@ def bone_map(m, arm_obj):
             continue
         got = _one_claimant(b.name, names)
         if got is None:
-            listed = ", ".join(repr(n) for n in sorted(names))
+            copies = listed(map(repr, sorted(names)))
             ask("bones_claim_one_file_bone", b.name,
                 "%d bones are copies of the file's bone %r -- %s -- and none of them is still "
                 "called that, so nothing in the scene says which one is the file's. Rename "
                 "that one back to %r, and the others are written as new bones"
-                % (len(names), b.name, listed, b.name),
+                % (len(names), b.name, copies, b.name),
                 [("append", "Append them all as new bones",
                   "%s are written as new bones and file bone %r is removed, its weights and "
                   "records passing to its parent, and the rest as the scene has it"
-                  % (listed, b.name))])
+                  % (copies, b.name))])
             continue
         stash[b.name] = got
     out, taken = {}, set()
@@ -579,8 +578,7 @@ def renamed_and_deleted_text(m):
     if not left:
         return ""
     return (" It may be a bone renamed and then deleted, since the armature also lacks the "
-            "file's %s%s." % (", ".join(repr(n) for n in left[:4]),
-                              "" if len(left) <= 4 else " and %d more" % (len(left) - 4)))
+            "file's %s." % listed(map(repr, left)))
 
 
 def _weights_on_deleted(obj, deleted, standing):
@@ -864,26 +862,22 @@ def is_scaling_object(curves):
 
 
 def object_scale_text(names):
-    return ("the armature object's own scale in %s%s. An animation holds no scale: resize the "
-            "mesh and the bones instead"
-            % (", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3)))
+    return ("the armature object's own scale in %s. An animation holds no scale: resize the "
+            "mesh and the bones instead" % listed(names))
 
 
 def scaled_motion_text(names):
-    return ("the armature object is scaled in %s%s, and the movement written there is divided by "
+    return ("the armature object is scaled in %s, and the movement written there is divided by "
             "that scale, in proportion to the body, which the file holds at its own size"
-            % (", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3)))
+            % listed(names))
 
 
 def object_motion_text(names):
-    return "the armature object's own movement in %s%s" % (
-        ", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3))
+    return "the armature object's own movement in %s" % listed(names)
 
 
 def unwritable_text(names):
-    return "%s%s, which key%s no bone" % (
-        ", ".join(names[:3]), "" if len(names) <= 3 else " and %d more" % (len(names) - 3),
-        "s" if len(names) == 1 else "")
+    return "%s, which key%s no bone" % (listed(names), "s" if len(names) == 1 else "")
 
 
 def _channel(obj, path):
@@ -924,9 +918,7 @@ def _posed_channels(arm_obj):
 
 
 def unkeyed_pose_text(action_name, bones):
-    return "the pose of %s%s, which %r does not key" % (
-        ", ".join(bones[:4]), "" if len(bones) <= 4 else " and %d more" % (len(bones) - 4),
-        action_name)
+    return "the pose of %s, which %r does not key" % (listed(bones), action_name)
 
 
 class ActionSampler:
@@ -1099,8 +1091,7 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
     kept = getattr(m, "deleted_bones_kept", ())
     refused = [n for n in missing if n not in kept]
     if refused and not (keep_missing and anim is not None):
-        raise SceneRefused("armature has no bone %s (and %d more)"
-                           % (refused[0], len(refused) - 1))
+        raise SceneRefused("armature has no bone %s" % listed(refused))
     pbs = [arm_obj.pose.bones[bmap[b.name]] if b.name in bmap else None for b in m.bones]
     scene = context.scene
     ad = arm_obj.animation_data
@@ -1291,8 +1282,7 @@ def read_bones(m, arm_obj, scale, blind=None):
     added = getattr(m, "added", ())
     missing = [b.name for b in m.bones if b.name not in bmap and b.name not in kept]
     if missing:
-        raise SceneRefused("armature has no bone %s (and %d more)"
-                           % (missing[0], len(missing) - 1))
+        raise SceneRefused("armature has no bone %s" % listed(missing))
     file_of = {bmap[b.name]: k for k, b in enumerate(m.bones) if b.name in bmap}
     rest_of_kept = {}
     # {file bone index: its model-space rest, file units}, and the bones where the two agree.
@@ -1541,7 +1531,7 @@ def add_surplus_bones(d, m, arm_obj, scale):
             # Blender cannot hold a parent cycle, so this is a reader that stopped
             # agreeing with `data.bones` rather than a scene the user can build.
             raise SceneRefused("cannot place %s: no bone of it has a parent that resolves"
-                               % ", ".join(sorted(b.name for b in left)[:4]))
+                               % listed(sorted(b.name for b in left)))
         todo = left
     return out
 
@@ -1619,12 +1609,12 @@ def _shared_model_text(label, names):
                 "mesh per model. The export tells the original by the name of its mesh, %r, "
                 "which none of them has now. Give the one to write that name (the field at the "
                 "top of its Data properties), or delete the others"
-                % (", ".join(repr(n) for n in names), label, own))
+                % (listed(map(repr, names)), label, own))
     return ("%s share one mesh, as an Alt+D copy does with its original, so each would be "
             "written as model %r of the file, which holds one mesh per model. Delete the copy, "
             "or select it and use Object > Relations > Make Single User > Object & Data%s, "
             "which makes it a model of its own"
-            % (", ".join(repr(o.name) for o in linked), label,
+            % (listed(repr(o.name) for o in linked), label,
                "" if _scene_mesh(linked[0]).name == own else
                " and give the mesh of the other the name %r (the field at the top of its Data "
                "properties)" % own))
@@ -1638,7 +1628,7 @@ def pick_model_claimants(m, source):
         got = ask("objects_claim_one_model", label, _shared_model_text(label, names),
                   [(n, "Write %s" % n,
                     "%s is written as model %r, %s left out of the file, and the rest as "
-                    "the scene has it" % (n, label, " and ".join(x for x in names if x != n)
+                    "the scene has it" % (n, label, listed(x for x in names if x != n)
                                           + (" is" if len(names) == 2 else " are")))
                    for n in names[:3]])
         picked_model_objects.add(bpy.data.objects[got].as_pointer())
@@ -2033,12 +2023,12 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             if ask("moved_mesh_shared", obj.name,
                    "%s is moved in Object mode and shares its mesh with %s, so writing it "
                    "where it stands would move the other as well"
-                   % (obj.name, ", ".join(users)),
+                   % (obj.name, listed(users)),
                    [_mesh_local_choice(obj),
                     ("copy", "Write it where it stands, from a copy of the mesh",
                      "%s is written where the viewport draws it, the move leaves %s as it is, "
                      "and the rest is written as the scene has it. The objects still share the "
-                     "mesh in the scene" % (obj.name, ", ".join(users)))]) == "local":
+                     "mesh in the scene" % (obj.name, listed(users)))]) == "local":
                 continue
             moved_as_copy.add(obj.as_pointer())
         stretched = _has_nonuniform_scale(rel)
@@ -2695,8 +2685,8 @@ def renamed_bodyparts(m, source):
                 "bodypart %r is renamed %s; a bodypart has one name, and the Bodypart "
                 "field sets it on every object of the bodypart at once"
                 % (m.bodyparts[bi].name,
-                   " and ".join("%r by %s" % (n, ", ".join(sorted(objs)))
-                                for n, objs in sorted(names.items()))),
+                   listed(("%r by %s" % (n, listed(sorted(objs)))
+                           for n, objs in sorted(names.items())), "; ")),
                 [("keep", "Keep the file's name", "Neither rename is written")])
             continue
         out[bi] = next(iter(names))
@@ -3146,16 +3136,15 @@ def stray_groups_text(name, odd, obj, bone_index):
     if parent is not None and bound:
         goes.append("all go to %r, the bone the object is parented to" % called[parent])
     elif near:
-        goes.append("%d go to the bone of the vertices next to them, %s%s"
+        goes.append("%d go to the bone of the vertices next to them, %s"
                     % (len(bound) - num_on_bone0,
-                       ", ".join("%r (%d)" % (called[k], n) for k, n in near[:4]),
-                       "" if len(near) <= 4 else " and %d more bones" % (len(near) - 4)))
+                       listed("%r (%d)" % (called[k], n) for k, n in near)))
     if num_on_bone0:
         goes.append("%d, next to no vertex on a bone, go to bone 0, %r"
                     % (num_on_bone0, called.get(0)))
     return ("%s: %s name%s no bone, so %d vert%s the weight held there%s. A bone name spelt "
             "wrong lands here"
-            % (name, ", ".join(repr(g) for g in odd), "s" if len(odd) == 1 else "",
+            % (name, listed(map(repr, odd)), "s" if len(odd) == 1 else "",
                num_weighted, "ex loses" if num_weighted == 1 else "ices lose",
                ". Of the %d with no other weight, %s" % (len(bound), "; ".join(goes))
                if bound else ""))
@@ -4740,8 +4729,7 @@ def ask_about_models_written_anew(m, arm_obj, objs, ignored=()):
         ask("model_written_without_donor", None,
             "%s: the export without a donor put %s in the file, and this one would add %s a second "
             "time. Re-import the model, or go on exporting it without a donor"
-            % (os.path.basename(m.path), ", ".join(repr(o.name) for o in there[:6])
-               + (" and %d more" % (len(there) - 6) if len(there) > 6 else ""),
+            % (os.path.basename(m.path), listed(repr(o.name) for o in there),
                "it" if len(there) == 1 else "them"),
             [("keep", "Keep the file's mesh",
               "The model of each object named is written as the file has it, and the rest as the "
@@ -5078,7 +5066,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 continue
             bad = verify_writer(bytes(m.d))
             if bad:
-                out.append((inc, [], "the writer does not reproduce it: %s" % "; ".join(bad)))
+                out.append((inc, [], "the writer does not reproduce it: %s" % listed(bad, "; ")))
                 continue
             names = [a.name for a in m.anims]
             slots = {}
@@ -5279,11 +5267,10 @@ def unwritten_line(anim, act, kept):
     return "%s ← nothing (%s and others claim it)" % (anim, act)
 
 
-def describe_unwritten(unwritten, limit=3):
-    head = "; ".join(unwritten_line(*u) for u in unwritten[:limit])
-    more = "" if len(unwritten) <= limit else " and %d more" % (len(unwritten) - limit)
-    return "%d action%s not written: %s%s" % (
-        len(unwritten), "" if len(unwritten) == 1 else "s", head, more)
+def describe_unwritten(unwritten, limit=build_mod.MAX_LISTED):
+    return "%d action%s not written: %s" % (
+        len(unwritten), "" if len(unwritten) == 1 else "s",
+        listed((unwritten_line(*u) for u in unwritten), "; ", limit))
 
 
 def skin_table(arm_obj):
@@ -6221,7 +6208,7 @@ def resolve_eyeball_models(m, arm_obj, objs):
                        "%r, eyeball %d of %r: %s each came from the eyeball's model and still "
                        "draw it, so nothing says which one the eyeball goes with. Choose one, "
                        "or delete the eye's faces from the others"
-                       % (obj.name, int(i), name, ", ".join(repr(n) for n in names)),
+                       % (obj.name, int(i), name, listed(map(repr, names))),
                        [(n, "Attach it to %s" % n,
                          "Eyeball %r is written on %s's model, and the rest as the scene has it"
                          % (obj.name, n)) for n in names[:3]])
@@ -8011,7 +7998,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
         ask("eyeball_empty_unparented", None,
             "eyeball empty %s is not parented to a bone, so nothing says which bone it moves "
             "with. Parent it to one of the model's bones (Ctrl+P > Bone, or Object properties "
-            "> Relations), or %s" % (", ".join(repr(n) for n in stray), _DELETE["eyeball"]),
+            "> Relations), or %s" % (listed(map(repr, stray)), _DELETE["eyeball"]),
             [("keep", "Keep the file's eyeball records",
               "Each eyeball whose empty has no bone is written as the file has it, and the "
               "empty's edits are not")])
@@ -8050,7 +8037,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
                                         "the scene has it" % (i, spare.name)))
                     if ask("eyeball_empty_gone_mesh_left", "%s/%d" % (model.name, i),
                            "eyeball %d of model %r has no empty, and %s still draws it. %s%s"
-                           % (i, model.name, " and ".join(have[i]),
+                           % (i, model.name, listed(have[i]),
                               "Restore the empty" if (bi, mi) in kept else
                               "Delete the eye's faces as well to remove the eyeball, which "
                               "drops its mesh, or restore the empty",
@@ -8474,7 +8461,7 @@ def _lid_targets_refused(bad):
             "radius, since the game takes asin(aim / radius) and past the radius that has no "
             "value and Blender disables the lid driver: %s. Lower the number or enlarge the "
             "sphere"
-            % "; ".join("%s %s is %g, radius %g" % x[:4] for x in bad))
+            % listed(("%s %s is %g, radius %g" % x[:4] for x in bad), "; "))
     if any(write_mod.f32(x[3]) <= 0.0 for x in bad):
         raise build_mod.Refused(text)
     ask("lid_target_past_radius", None, text,
@@ -8871,11 +8858,11 @@ def ask_to_leave_out_volumes(caps, sphs, is_written, absent_text):
         one = len(names) == 1
         ask("cloth_volume_model_not_in_file", instance,
             "cloth volume %s %s %s %s"
-            % ("empty" if one else "empties", ", ".join(repr(n) for n in names),
+            % ("empty" if one else "empties", listed(map(repr, names)),
                "names" if one else "name", what),
             [("leave", "Leave it out" if one else "Leave them out",
               "%s %s not written, and the rest as the scene has it"
-              % (" and ".join(names), "is" if one else "are"))])
+              % (listed(names), "is" if one else "are"))])
 
 
 def _pick_volume_empty(site, instance, objs, what, add):
@@ -8886,11 +8873,11 @@ def _pick_volume_empty(site, instance, objs, what, add):
                 % (names[0], names[1], what, add))
     else:
         text = ("%s all say they are %s; delete all but one, or add others with %s"
-                % (", ".join(repr(n) for n in names), what, add))
+                % (listed(map(repr, names)), what, add))
     got = ask(site, instance, text,
               [(n, "Use %s" % n,
                 "%s is written as %s, %s left out, and the rest as the scene has it"
-                % (n, what, " and ".join(x for x in names if x != n)
+                % (n, what, listed(x for x in names if x != n)
                    + (" is" if len(names) == 2 else " are")))
                for n in names[:3]])
     return objs[names.index(got)]
@@ -9118,7 +9105,7 @@ def _apply_params(rec, params, names, where):
         if name and name not in names:
             ask("pose_parameter_not_in_file", "%s/%d" % (where, k),
                 "sequence %r: pose parameter %r on axis %d is not one the file carries -- "
-                "it has %s" % (where, name, k, ", ".join(n for n in names if n) or "none"),
+                "it has %s" % (where, name, k, listed(n for n in names if n) or "none"),
                 [("none", "Write the axis with no pose parameter",
                   "Axis %d of sequence %r is written naming no pose parameter, as both axes "
                   "of most shipped sequences are, and the rest as the scene has it"
@@ -9291,10 +9278,10 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
         why = []
         if unresolved:
             why.append("%s name%s no sequence the file still has"
-                       % (", ".join(unresolved), "" if len(unresolved) > 1 else "s"))
+                       % (listed(unresolved), "" if len(unresolved) > 1 else "s"))
         if repeated:
             why.append("%s name%s a sequence an earlier entry names"
-                       % (", ".join(repeated), "" if len(repeated) > 1 else "s"))
+                       % (listed(repeated), "" if len(repeated) > 1 else "s"))
         ask("sequence_order_unresolved", None,
             "the armature's sequence order cannot be matched to the file: %s"
             % " and ".join(why),
@@ -9510,12 +9497,12 @@ def _seq_action_value(rec, acts, key, have, conv):
         ids = {"%s=%s" % (key, v): v for v in list(got)[:3]}
         pick = ask("actions_set_sequence_field_apart", "%s/%s" % (rec.name, key),
                    "sequence %r is the first to cite %s, which set %s to %s; a sequence "
-                   "holds one" % (rec.name, ", ".join(sorted(n for names in got.values()
-                                                             for n in names)),
-                                  field, " and ".join(text % v for v in got)),
+                   "holds one" % (rec.name, listed(sorted(n for names in got.values()
+                                                          for n in names)),
+                                  field, listed(text % v for v in got)),
                    [(i, "Write %s" % (text % v),
                      "Sequence %r is written with %s %s, as %s set it, and the rest as the "
-                     "scene has it" % (rec.name, field, text % v, ", ".join(got[v])))
+                     "scene has it" % (rec.name, field, text % v, listed(got[v])))
                     for i, v in ids.items()])
         return ids[pick]
     return next(iter(got), have)
@@ -10407,11 +10394,11 @@ def _pick_hull_on_bone(hulls):
     else:
         text = ("%s are all collision hulls on bone %r, and the engine finds a bone's solid "
                 "by name, first match winning: delete all but one"
-                % (", ".join(names), bone))
+                % (listed(names), bone))
     got = ask("hulls_on_one_bone", bone, text,
               [(n, "Use %s" % n,
                 "%s is written as bone %r's solid, %s left out of the .phy, and the rest as "
-                "the scene has it" % (n, bone, " and ".join(x for x in names if x != n)
+                "the scene has it" % (n, bone, listed(x for x in names if x != n)
                                       + (" is" if len(names) == 2 else " are")))
                for n in names[:3]])
     _leave_out(h for h in hulls if h.name != got)
@@ -10648,7 +10635,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                         on_own[0], "the other" if len(objs) == 2 else "the others"),
                     "%s, on the solid's bone, is written as solid %d. %s added as the solid of "
                     "the bone it is on, and the rest is written as the scene has it"
-                    % (on_own[0], k, " and ".join(n for n in names_k if n != on_own[0])
+                    % (on_own[0], k, listed(n for n in names_k if n != on_own[0])
                        + (" is" if len(objs) == 2 else " are each"))))
 
             def pick_text(name, fb):
@@ -10666,12 +10653,12 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                             "dropped" % (name, fb, k, label))
                 left = [x for x in names_k if x != name]
                 return ("%s. %s left out of the .phy, and the rest is written as the scene has "
-                        "it" % (said, " and ".join(left) + (" is" if len(left) == 1 else " are")))
+                        "it" % (said, listed(left) + (" is" if len(left) == 1 else " are")))
 
             got = ask("hulls_claim_one_solid", str(k),
                       "%s are copies of one imported hull, solid %d of the file's .phy, which "
                       "is that of %r. Delete the copies, or %s"
-                      % (", ".join(repr(n) for n in names_k), k, solids[k].get("name", ""),
+                      % (listed(map(repr, names_k)), k, solids[k].get("name", ""),
                          "join them into one object (Ctrl+J), each loose part a piece of the "
                          "prop's body" if prop else
                          "parent each to a bone with no hull (Ctrl+P > Bone) and delete "
@@ -11014,7 +11001,7 @@ def scene_collision_text(arm_obj, source=None, content=None):
             got = ask("collision_text_with_errors", t.name,
                       "the collision text %r, the break blocks written after editparams: %s. "
                       "Fix it in the Text Editor, or delete the Text to write none"
-                      % (t.name, "; ".join(errs)), choices)
+                      % (t.name, listed(errs, "; ")), choices)
             return None if got == "keep" else b""
     return s.encode("latin-1")
 
@@ -11109,11 +11096,11 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
         got = ask("several_hulls_on_armature", arm_obj.name,
                   "%s are collision hulls on the armature itself, and a single-body prop's "
                   ".phy has one solid: parent them to bones (Ctrl+P > Bone), or delete all "
-                  "but one" % ", ".join(names),
+                  "but one" % listed(names),
                   [(n, "Write %s as the prop's one solid" % n,
                     "%s is written as the .phy's one solid, %s left out of the .phy but kept "
                     "in the scene, and the rest as the scene has it"
-                    % (n, " and ".join(x for x in names if x != n)
+                    % (n, listed(x for x in names if x != n)
                        + (" is" if len(names) == 2 else " are")))
                    for n in names[:3]] + [_no_phy_choice()])
         if got == "no_phy":
@@ -11230,7 +11217,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
         if ask("ragdoll_in_pieces", None,
                "the collision hulls on %s each have no hull on any ancestor bone, so the "
                "ragdoll would be in %d pieces: give a bone above them all a hull"
-               % (", ".join(repr(d.bones[k].name) for k in roots), len(roots)),
+               % (listed(repr(d.bones[k].name) for k in roots), len(roots)),
                [("join", "Join the pieces to %r" % joined[0],
                  "The .phy is written with the hull on %r, the heaviest of them, as the "
                  "ragdoll's root, and %s jointed to it with the limits each hull carries, 0 "
@@ -11344,8 +11331,7 @@ def bone_rests(d, m):
 
 
 def _quoted(names):
-    names = [repr(n) for n in names]
-    return names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
+    return listed(map(repr, names))
 
 
 def drop_solids_or_ask(data, removed, h, moves, m, pairs):
@@ -11751,7 +11737,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         bad = verify_writer(bytes(m.d))
         if bad:
             raise SceneRefused("the writer does not reproduce %s, so nothing was written: %s"
-                               % (os.path.basename(source), "; ".join(bad)))
+                               % (os.path.basename(source), listed(bad, "; ")))
     old = old_imports(m, source, arm_obj)
     if old:
         raise build_mod.Refused(_old_import_text(old))

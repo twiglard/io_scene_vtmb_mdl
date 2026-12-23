@@ -168,7 +168,7 @@ def _record_only_text(names):
     return ("no .vmt or .tth written for %d name%s only an eyeball record carries: %s. "
             "StudioRender reads neither the iris nor the glint index, and 552 of the 594 "
             "shipped glint records name a texture with no .vmt either"
-            % (len(names), "" if len(names) == 1 else "s", ", ".join(names[:4])))
+            % (len(names), "" if len(names) == 1 else "s", blender_export.listed(names)))
 
 
 def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
@@ -225,12 +225,12 @@ def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
             "no_eye_vmt_to_copy", None,
             "no .vmt to copy for the eye material%s %s, so nothing says what $iris %s: "
             "write %s by hand (Eyes, with $basetexture and $iris), or untick Write .vmt"
-            % ("" if one else "s", ", ".join(repr(n) for n, _p in bad),
-               "is" if one else "they take", ", ".join(p for _n, p in bad)),
+            % ("" if one else "s", blender_export.listed(repr(n) for n, _p in bad),
+               "is" if one else "they take", blender_export.listed(p for _n, p in bad)),
             [("leave", "Write no .vmt for %s" % ("it" if one else "them"),
               "The rest is written, and no .vmt for %s, as unticking Write .vmt would for "
               "%s alone. The game has no .vmt for %s until one is written by hand"
-              % (", ".join(n for n, _p in bad), "it" if one else "them",
+              % (blender_export.listed(n for n, _p in bad), "it" if one else "them",
                  "that eye" if one else "those eyes"))])
         out.update((n, None) for n, _p in bad)
     return out
@@ -279,7 +279,7 @@ def _write_renamed_vmts(op, context, arm_obj, dirs, renamed, eyes):
     if not texts:
         return ""
     names = sorted(texts)
-    return ("; renamed %s" % ", ".join(names)
+    return ("; renamed %s" % blender_export.listed(names)
             + _write_vmts(context, dirs, op.filepath, names, True, texts)
             + _write_tths(context, dirs, op.filepath, names, op.write_tth, op.tth_format))
 
@@ -379,7 +379,7 @@ def _write_tths(context, dirs, dest, names, enabled, fmt="auto"):
             "was" if len(kept) == 1 else "were")
     if blank:
         out += ("; %d material%s named no image this export could read pixels from: %s"
-                % (len(blank), "" if len(blank) == 1 else "s", ", ".join(blank[:3])))
+                % (len(blank), "" if len(blank) == 1 else "s", blender_export.listed(blank)))
     return out
 
 
@@ -399,8 +399,7 @@ def _report_unkeepable(op, names):
               "engine carries it\" fits one from the keys instead"
               % (len(names), "" if len(names) == 1 else "s",
                  "a" if len(names) == 1 else "", "" if len(names) == 1 else "s",
-                 ", ".join(names[:3])
-                 + ("" if len(names) <= 3 else " and %d more" % (len(names) - 3))))
+                 blender_export.listed(names)))
 
 
 def _report_includes(op, rows):
@@ -409,8 +408,7 @@ def _report_includes(op, rows):
         if wrote:
             op.report({"INFO"}, "%s: %d animation%s written into it: %s"
                       % (name, len(wrote), "" if len(wrote) == 1 else "s",
-                         ", ".join("%s from %s" % (anim, act) for anim, act in wrote[:4])
-                         + ("" if len(wrote) <= 4 else " and %d more" % (len(wrote) - 4))))
+                         blender_export.listed("%s from %s" % (anim, act) for anim, act in wrote)))
         if why:
             op.report({"WARNING"}, "%s: not written: %s" % (name, why))
 
@@ -423,9 +421,8 @@ def _report_skipped(op, acts, src):
               "%d action%s not written into %s, because %s from %s: %s. Copy into this "
               "model, in Object Data > VTMB animations, makes a copy that is"
               % (len(acts), "" if len(acts) == 1 else "s", os.path.basename(src),
-                 "it came" if len(acts) == 1 else "they came", " and ".join(files),
-                 ", ".join(a.name for a in acts[:3])
-                 + ("" if len(acts) <= 3 else " and %d more" % (len(acts) - 3))))
+                 "it came" if len(acts) == 1 else "they came", blender_export.listed(files),
+                 blender_export.listed(a.name for a in acts)))
 
 
 def _report_include_markers(op, arm_obj, donor=False):
@@ -434,16 +431,14 @@ def _report_include_markers(op, arm_obj, donor=False):
     if not got:
         return
     rows = ["%s on %s (from %s)"
-            % (", ".join("%s at frame %d" % (mk.name, mk.frame) for mk in marks[:4])
-               + ("" if len(marks) <= 4 else " and %d more" % (len(marks) - 4)),
+            % (blender_export.listed("%s at frame %d" % (mk.name, mk.frame) for mk in marks),
                a.name, os.path.basename(a["vtmb_source"].split("!")[-1])) for a, marks in got]
     op.report({"WARNING"},
-              "not written, markers on actions of included models: %s%s. An event belongs to a "
+              "not written, markers on actions of included models: %s. An event belongs to a "
               "sequence, and the sequences of these actions are in the included file. To write "
               "one, %s, press Add animation event in the Dope Sheet's sidebar, VTMB tab, at the "
               "marker's frame, and export %s"
-              % ("; ".join(rows[:3]),
-                 "" if len(rows) <= 3 else "; and markers on %d more" % (len(rows) - 3),
+              % (blender_export.listed(rows, "; "),
                  "import that file by itself, taken out of its .vpk if it is in one" if donor
                  else "select the action in Object Data > VTMB animations, press Copy into this "
                       "model there",
@@ -452,9 +447,8 @@ def _report_include_markers(op, arm_obj, donor=False):
 
 def _report_other_characters(op, acts, donor=False):
     if acts:
-        op.report({"WARNING"}, "not written, actions of another character: %s%s. %s"
-                  % (", ".join(a.name for a in acts[:3]),
-                     "" if len(acts) <= 3 else " and %d more" % (len(acts) - 3),
+        op.report({"WARNING"}, "not written, actions of another character: %s. %s"
+                  % (blender_export.listed(a.name for a in acts),
                      "Every matching action writes one this armature plays, assigned or as an "
                      "NLA strip. The active action writes one after Copy into this model, in "
                      "Object Data > VTMB animations" if donor else
@@ -492,7 +486,7 @@ def _report_modifiers(op, objs):
             one = len(names) == 1
             op.report({"WARNING"}, "%s is written without its modifier%s %s: apply %s first "
                                    "to export what %s"
-                      % (obj.name, "" if one else "s", ", ".join(names),
+                      % (obj.name, "" if one else "s", blender_export.listed(names),
                          "it" if one else "them", "it does" if one else "they do"))
 
 
@@ -549,8 +543,7 @@ def _report_unfitted(op, names):
               "movement block was written: %s. The import had Root motion off, which leaves "
               "the travel out of the scene"
               % ("1 action asks" if len(names) == 1 else "%d actions ask" % len(names),
-                 ", ".join(names[:3])
-                 + ("" if len(names) <= 3 else " and %d more" % (len(names) - 3))))
+                 blender_export.listed(names)))
 
 
 def _report_unkeyed_pose(op, got):
@@ -641,7 +634,7 @@ def _export_owner(context):
     if not arms:
         return None, "The scene has no armature to export"
     return None, ("No object is active, and there are several armatures (%s). Click the one to "
-                  "export" % ", ".join(sorted(o.name for o in arms)[:4]))
+                  "export" % blender_export.listed(sorted(o.name for o in arms)))
 
 
 def _export_armature(context):
@@ -759,9 +752,8 @@ def _restamp_event_ranges(obj, written, src, ranges, before):
 
 def _report_events_outside(op, names):
     if names:
-        op.report({"WARNING"}, "not written, outside the scene range: %s%s"
-                  % (", ".join(names[:3]),
-                     "" if len(names) <= 3 else " and %d more" % (len(names) - 3)))
+        op.report({"WARNING"}, "not written, outside the scene range: %s"
+                  % blender_export.listed(names))
 
 
 def _restamp_springbones(obj, written, src, scene):
@@ -1361,10 +1353,9 @@ def _chained_actions_text(chained, base):
     files = sorted({os.path.basename(a["vtmb_source"].split("!")[-1]) for a in chained})
     return ("%d action%s came from %s, which %s includes: %s.\n"
             "Written into %s, they would replace %s animations of the same index."
-            % (len(chained), "" if len(chained) == 1 else "s", " and ".join(files),
+            % (len(chained), "" if len(chained) == 1 else "s", blender_export.listed(files),
                os.path.basename(base),
-               ", ".join(a.name for a in chained[:3])
-               + ("" if len(chained) <= 3 else " and %d more" % (len(chained) - 3)),
+               blender_export.listed(a.name for a in chained),
                "them" if len(files) > 1 else "it",
                "their" if len(files) > 1 else "its"))
 
@@ -1803,7 +1794,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                      "The game draws no geometry with it."]
             if meshed and lacking:
                 lines.append("A new .vtx draws nothing for %s, which the scene has no mesh "
-                             "of." % ", ".join(lacking[:4]))
+                             "of." % blender_export.listed(lacking))
             if not meshed:
                 lines.append("The scene has no mesh of this model, so no new .vtx can be "
                              "written.")
@@ -1895,9 +1886,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 if extra:
                     _pair(box, "bones not in the file",
                           "%d, appended on export" % len(extra), icon="BONE_DATA")
-                    box.label(text="    " + ", ".join(extra[:3])
-                              + ("" if len(extra) <= 3 else " and %d more"
-                                 % (len(extra) - 3)))
+                    box.label(text="    " + blender_export.listed(extra))
 
         box = _section(lay, "vtmb_anims", "Animations", icon="ACTION")
         if box is not None:
@@ -1918,9 +1907,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 elif takes:
                     box.label(text="    and the %d sequence%s that play%s only it: %s"
                               % (len(takes), "" if len(takes) == 1 else "s",
-                                 "s" if len(takes) == 1 else "", ", ".join(takes[:3]))
-                              + ("" if len(takes) <= 3 else " and %d more"
-                                 % (len(takes) - 3)), icon="TRASH")
+                                 "s" if len(takes) == 1 else "", blender_export.listed(takes)),
+                              icon="TRASH")
                 else:
                     box.label(text="    no sequence plays it, so none goes with it",
                               icon="TRASH")
@@ -2278,28 +2266,27 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "writes each is not ticked: %s"
                         % (name, "; ".join(
                             "%s, %d vert%s%s" % (option, n, "ex" if n == 1 else "ices",
-                                                 " (%s%s)" % (", ".join(keys[:4]), ""
-                                                              if len(keys) <= 4 else " and %d more"
-                                                              % (len(keys) - 4)) if keys else "")
+                                                 " (%s)" % blender_export.listed(keys)
+                                                 if keys else "")
                             for option, n, keys in left)))
         if mesh.get("blanked"):
             self.report({"INFO"}, "%d model%s of %s written with no vertex, the object "
                                   "deleted from the scene: %s"
                         % (len(mesh["blanked"]), "" if len(mesh["blanked"]) == 1 else "s",
-                           os.path.basename(src), ", ".join(mesh["blanked"][:4])))
+                           os.path.basename(src), blender_export.listed(mesh["blanked"])))
         if mesh.get("unmeshed"):
             self.report({"WARNING"}, "%d model%s of %s written with no mesh, the scene having "
                                      "none of %s, so the game draws nothing for %s: %s"
                         % (len(mesh["unmeshed"]), "" if len(mesh["unmeshed"]) == 1 else "s",
                            os.path.basename(src),
                            *(("it", "it") if len(mesh["unmeshed"]) == 1 else ("them", "them")),
-                           ", ".join(mesh["unmeshed"][:4])))
+                           blender_export.listed(mesh["unmeshed"])))
         foreign = r.get("vtx_foreign")
         if foreign and foreign[0] == "animations_only":
             self.report({"WARNING"}, "Only the bones and animations were exported: %s is "
                                      "another model's and was not rewritten, so the game "
                                      "draws no geometry for this model"
-                        % ", ".join(name for name, _got, _want in foreign[1]))
+                        % blender_export.listed(name for name, _got, _want in foreign[1]))
         alone = r.get("vtx_left_alone")
         if alone:
             self.report({"WARNING"}, "%s%s. %s neither rewritten nor copied. Put this model's "
@@ -2312,7 +2299,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"WARNING"}, "%d model%s of %s had no mesh in the scene and kept "
                                      "the file's own: %s"
                         % (len(mesh["missing"]), "" if len(mesh["missing"]) == 1 else "s",
-                           os.path.basename(src), ", ".join(mesh["missing"][:4])))
+                           os.path.basename(src), blender_export.listed(mesh["missing"])))
         if mesh["normals"]:
             self.report({"WARNING"}, "%d normals came from Blender rather than the file: "
                                      "up to 0.9 degrees on a filetype-0 model, and 2.0 or "
@@ -2414,10 +2401,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "scaled up to share what the rest held"
                         % (total, "" if total == 1 else "es",
                            "ies" if total == 1 else "y",
-                           ", ".join("%s x%d" % (n, k) for n, k in mesh["crowded"][:3])
-                           + ("" if len(mesh["crowded"]) <= 3
-                              else " and %d more mesh%s" % (len(mesh["crowded"]) - 3,
-                                   "" if len(mesh["crowded"]) == 4 else "es"))))
+                           blender_export.listed("%s x%d" % x for x in mesh["crowded"])))
         if mesh["renumbered"]:
             self.report({"WARNING"}, "%d rebuilt mesh%s could not keep the file's "
                                      "own vertex numbering, so nothing it keyed by "
@@ -2526,12 +2510,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     for obj, key, fd, k, n in gone]
             self.report({"WARNING"},
                         "%d of the file's flex steps not written, because no shape key "
-                        "is named for %s any more -- deleted or renamed: %s%s. A renamed "
+                        "is named for %s any more -- deleted or renamed: %s. A renamed "
                         "key is written as a new flex under its new name; rename it back "
                         "to keep the file's"
                         % (len(gone), "it" if len(gone) == 1 else "them",
-                           ", ".join(said[:8]),
-                           " and %d more" % (len(said) - 8) if len(said) > 8 else ""))
+                           blender_export.listed(said)))
         for obj, n in mesh.get("flex_unkeyed") or ():
             self.report({"INFO"},
                         "%s has no shape key, so its %d flex record%s written as the file "
@@ -2544,7 +2527,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "game never draws %s: %s. Add a rule for each in VTMB flex "
                         "controllers"
                         % (len(undriven), "" if len(undriven) == 1 else "es",
-                           "it" if len(undriven) == 1 else "them", ", ".join(undriven)))
+                           "it" if len(undriven) == 1 else "them", blender_export.listed(undriven)))
         vtx = r.get("vtx")
         for x in ([vtx] if vtx is not None else []) + list(r.get("vtx_more") or ()):
             if x.get("replaced"):
@@ -2586,7 +2569,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                        "since the file's %d solid%s (%s) lost the hull or the bone, with "
                        "studiomdl's settings where a hull has none"
                        % (len(gone), "" if len(gone) == 1 else "s",
-                          ", ".join(repr(g) for g in gone)))
+                          blender_export.listed(repr(g) for g in gone)))
                 self.report({"INFO"},
                             "%s written from the collision hull objects, %s: %d solid%s and "
                             "%d joint%s, %d convex piece%s, total mass %g, %d break piece%s"
@@ -2605,14 +2588,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "%s: the solid%s of %s dropped with the bone or the collision "
                             "hull deleted, so %s"
                             % (phy["file"], "" if len(phy["dropped"]) == 1 else "s",
-                               ", ".join(repr(n) for n in phy["dropped"]),
+                               blender_export.listed(repr(n) for n in phy["dropped"]),
                                blender_export.NO_SOLID_TEXT))
             names = r["hulls_dropped"]
             if names:
                 self.report({"INFO"},
                             "%s lost %s with a deleted bone and %s now marked as left out of "
                             "the .phy, so the next export does not ask about %s"
-                            % ((", ".join(names),) + (("its solid", "is", "it")
+                            % ((blender_export.listed(names),) + (("its solid", "is", "it")
                                if len(names) == 1 else ("their solids", "are", "them"))))
             if phy["joined"]:
                 _report_joined(self, phy["file"], phy["joined"])
@@ -2626,7 +2609,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 self.report({"INFO"}, "%s: a solid added on %r, %s"
                             % (phy["file"], b,
                                "now the ragdoll's root, with %s jointed to it"
-                               % ", ".join(repr(n) for n in names) if how == "root"
+                               % blender_export.listed(repr(n) for n in names) if how == "root"
                                else "jointed to that of %r, the ragdoll's root" % names
                                if how == "joined"
                                else "jointed to its nearest ancestor's solid"))
@@ -2645,7 +2628,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 self.report({"INFO"},
                             "%s rewritten for the renamed bones: %s"
                             % (phy["file"],
-                               ", ".join("%r -> %r" % p for p in phy["rewritten"])))
+                               blender_export.listed("%r -> %r" % p for p in phy["rewritten"])))
             if phy["error"]:
                 self.report({"ERROR"},
                             "%s was not written beside the model: %s"
@@ -2686,7 +2669,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             % (len(gone["rebound"]),
                                "" if len(gone["rebound"]) == 1 else "s",
                                "s" if len(gone["rebound"]) == 1 else "",
-                               ", ".join(gone["rebound"][:3])))))
+                               blender_export.listed(gone["rebound"])))))
             if gone.get("grown"):
                 self.report({"WARNING"},
                             "A hitbox has no rotation, so %s, on %r before, %s now the smallest "
@@ -2694,7 +2677,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             % ("1 box" if len(gone["grown"]) == 1
                                else "%d boxes" % len(gone["grown"]), gone["name"],
                                "is" if len(gone["grown"]) == 1 else "are each",
-                               ", ".join("%s, %.2f times the volume" % x
+                               blender_export.listed("%s, %.2f times the volume" % x
                                          for x in gone["grown"])))
         for got in r.get("added_bones") or []:
             self.report({"INFO"},
@@ -2723,8 +2706,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "to get the exact comparison"
                         % (len(gaps), "" if len(gaps) == 1 else "s",
                            "ies" if len(gaps) == 1 else "y",
-                           ", ".join(gaps[:3])
-                           + ("" if len(gaps) <= 3 else " and %d more" % (len(gaps) - 3))))
+                           blender_export.listed(gaps)))
         for row in r.get("lods") or []:
             if row["why"] is not None:
                 self.report({"WARNING"}, "%s could not be cut to one LOD: %s"
@@ -2796,7 +2778,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "%s: %d vertex(es) of the pin group anchor no cloth particle "
                             "and are ignored -- %s"
                             % (e["object"] or e["model"], len(e["pins"][1]),
-                               ", ".join(str(v) for v in e["pins"][1][:8])))
+                               blender_export.listed(str(v) for v in e["pins"][1])))
             for lost in [x[3] for x in e["later"] if x[3]]:
                 self.report({"WARNING"},
                             "%s: the scene changed %s of a cloth object of this model after "
@@ -2899,27 +2881,25 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         if r.get("includes"):
             self.report({"INFO"},
                         "this model chains its animations to %s"
-                        % ", ".join(r["includes"]))
+                        % blender_export.listed(r["includes"]))
         renamed = r.get("renamed") or []
         if renamed:
             self.report({"INFO"},
                         "%d bone%s renamed: %s"
                         % (len(renamed), "" if len(renamed) == 1 else "s",
-                           ", ".join("%r is now %r" % (a, b) for a, b in renamed[:4])))
+                           blender_export.listed("%r is now %r" % (a, b) for a, b in renamed)))
             # The chain join is by name and nothing else -- an included file's bone that
             # stops matching is left at its -1 sentinel and simply stops being driven.
             if r.get("includes"):
                 self.report({"WARNING"},
                             "an animation chain is joined by bone name, so a bone renamed "
                             "here stops matching in %s unless the same rename is made "
-                            "there" % ", ".join(r["includes"][:3]))
+                            "there" % blender_export.listed(r["includes"]))
         moved_up = r["scene"].get("reparented") or []
         if moved_up:
             self.report({"INFO"}, "%s reparented onto %s"
-                        % (", ".join(a for a, _b in moved_up[:4])
-                           + ("" if len(moved_up) <= 4
-                              else " and %d more" % (len(moved_up) - 4)),
-                           ", ".join(b for _a, b in moved_up[:4])))
+                        % (blender_export.listed(a for a, _b in moved_up),
+                           blender_export.listed(b for _a, b in moved_up)))
         n = r["scene"].get("rebased") or 0
         if n:
             self.report({"INFO"}, "%d bone%s turned, so %d animation%s you did not export "
@@ -2932,8 +2912,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             # narrows, so widening it for the new bind requantises the bone everywhere.
             self.report({"WARNING"}, "%s needed a wider rotation scale, which requantises "
                                      "%s in every animation in the file"
-                        % (", ".join(wide[:4])
-                           + ("" if len(wide) <= 4 else " and %d more" % (len(wide) - 4)),
+                        % (blender_export.listed(wide),
                            "it" if len(wide) == 1 else "them"))
         # The same consequence off a different cause: `requantised` above is the bind
         # having moved, this is a pose the export authored falling outside the scales the
@@ -2943,8 +2922,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             qb = r.get("requant_bones") or []
             self.report({"WARNING"}, "a pose you exported needed a wider scale on %s, "
                                      "which re-encoded %d animation%s already in the file"
-                        % (", ".join(qb[:4])
-                           + ("" if len(qb) <= 4 else " and %d more" % (len(qb) - 4)),
+                        % (blender_export.listed(qb),
                            carried, "" if carried == 1 else "s"))
         root = r["scene"].get("root_turned") or []
         if root:
@@ -2952,7 +2930,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             # nothing here can derive a rotation for it.
             self.report({"WARNING"}, "%s has no parent and its bind turned, so the skeleton "
                                      "now faces across the travel direction the movement "
-                                     "blocks still state" % ", ".join(root))
+                                     "blocks still state" % blender_export.listed(root))
         gone = r["dropped"]
         sl = r["scene"].get("seqlist") or {}
         changes = ["%d %s" % (n, what) for n, what in (
@@ -2970,12 +2948,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             renamed = sl.get("scene_label") or {}
             self.report({"INFO"}, "removed %d sequence%s: %s"
                         % (len(sl["removed"]), "" if len(sl["removed"]) == 1 else "s",
-                           ", ".join(n + (" (%s in the scene)" % renamed[n] if n in renamed
-                                          else "") for n in sl["removed"])))
+                           blender_export.listed(
+                               n + (" (%s in the scene)" % renamed[n] if n in renamed else "")
+                               for n in sl["removed"])))
         if sl.get("added"):
             self.report({"INFO"}, "appended %d sequence%s: %s"
                         % (len(sl["added"]), "" if len(sl["added"]) == 1 else "s",
-                           ", ".join(sl["added"])))
+                           blender_export.listed(sl["added"])))
         for label, name in (sl.get("waiting") or ())[:3]:
             self.report({"WARNING"}, "not written: sequence %s, which plays %r, an action this "
                                      "export does not write" % (label, name))
@@ -2986,28 +2965,28 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         if sl.get("missing"):
             self.report({"WARNING"}, "%s has no sequence called %s, so the removal this "
                                      "scene is holding had nothing to answer"
-                        % (os.path.basename(src), ", ".join(sl["missing"])))
+                        % (os.path.basename(src), blender_export.listed(sl["missing"])))
         if sl.get("orphans"):
             self.report({"WARNING"}, "%d animation%s no sequence plays now: %s. The engine "
                                      "reaches an animation only through a sequence; 19 "
                                      "of the 4445 shipped models carry one"
                         % (len(sl["orphans"]),
                            "" if len(sl["orphans"]) == 1 else "s",
-                           ", ".join(sl["orphans"][:4])))
+                           blender_export.listed(sl["orphans"])))
         if sl.get("autolayers_lost"):
             self.report({"WARNING"}, "auto-layer entries dropped with it: %s"
-                        % ", ".join("%s lost %d" % (n, c)
-                                    for n, c in sl["autolayers_lost"][:4]))
+                        % blender_export.listed("%s lost %d" % (n, c)
+                                    for n, c in sl["autolayers_lost"]))
         if sl.get("dangling"):
             self.report({"WARNING"}, "%s still names the removed sequence, and the engine "
                                      "resolves that at load time to nothing"
-                        % ", ".join("%s at %s" % (n, f) for n, f in sl["dangling"][:4]))
+                        % blender_export.listed("%s at %s" % (n, f) for n, f in sl["dangling"]))
         if sl.get("twice"):
             self.report({"WARNING"}, "%d animation%s now played by more than one sequence: "
                                      "%s. 39 of the 4445 shipped models carry one, and the "
                                      "panels reach the earlier sequence of each"
                         % (len(sl["twice"]), "" if len(sl["twice"]) == 1 else "s",
-                           ", ".join(sl["twice"][:4])))
+                           blender_export.listed(sl["twice"])))
         if changes and not stamped:
             # The stash describes the armature's own model, which this export left alone,
             # so what it changed is reachable only by importing what it wrote.
@@ -3026,9 +3005,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                               "" if len(gone["seqs"]) == 1 else "s")))
         ren = r["scene"].get("renamed_anims") or []
         if ren:
-            what = ", ".join("%s -> %s" % (a, b) for a, b in ren[:4])
-            if len(ren) > 4:
-                what += " and %d more" % (len(ren) - 4)
+            what = blender_export.listed("%s -> %s" % (a, b) for a, b in ren)
             self.report({"INFO"}, "renamed %d animation%s: %s"
                         % (len(ren), "" if len(ren) == 1 else "s", what))
             _restamp_renamed_anims(obj, self.filepath, src, ren)
@@ -3052,10 +3029,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 act["vtmb_source"] = self.filepath
                 if obj.get(blender_import.IMPORT):
                     act[blender_import.IMPORT] = obj[blender_import.IMPORT]
-        what = ", ".join("%s from %r (%d frames)" % (n, a, f)
+        what = blender_export.listed("%s from %r (%d frames)" % (n, a, f)
                          for _, n, a, f, _ in r["wrote"]) or "nothing"
         if r["added"]:
-            what += "; added %s" % ", ".join("%s (%d frames)" % (n, f)
+            what += "; added %s" % blender_export.listed("%s (%d frames)" % (n, f)
                                              for _i, n, f, _mv in r["added"])
         extra = ("; %s of %d vertices over %d meshes"
                  % ("+".join(mesh["fields"]), mesh["verts"], mesh["models"])
@@ -3092,7 +3069,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "retune %s. Either the bone was deleted and kept in the file, or "
                         "an earlier version of this addon, which read one chain per bone, "
                         "imported the scene: import the file again to edit it"
-                        % (", ".join("chain %d, which starts at %r" % (k, n)
+                        % (blender_export.listed("chain %d, which starts at %r" % (k, n)
                                      for k, n in un),
                            "them" if len(un) > 1 else "it",
                            "their" if len(un) > 1 else "its",
@@ -3100,9 +3077,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         spring_added = scene.get("spring_added") or []
         spring_removed = scene.get("spring_removed") or []
         if spring_added or spring_removed:
-            what = ", ".join(["appended chain %d on %r" % (k, n) for k, n in spring_added]
-                             + ["dropped chain %d, which started at %r" % (k, n)
-                                for k, n in spring_removed])
+            what = blender_export.listed(
+                ["appended chain %d on %r" % (k, n) for k, n in spring_added]
+                + ["dropped chain %d, which started at %r" % (k, n) for k, n in spring_removed])
             self.report({"INFO"}, "spring bone chains: %s" % what)
             if not _restamp_springbones(obj, self.filepath, src, scene):
                 # The stamps describe the armature's own model, which this export left
@@ -3132,9 +3109,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "there"
                         % (len(sb), "" if len(sb) == 1 else "s",
                            "s" if len(sb) == 1 else "",
-                           ", ".join("%r blend %d,%d at animation %d" % tuple(x)
-                                     for x in sb[:3])
-                           + ("" if len(sb) <= 3 else " and %d more" % (len(sb) - 3))))
+                           blender_export.listed("%r blend %d,%d at animation %d" % tuple(x)
+                                     for x in sb)))
         for name, was in scene.get("dup_bones") or ():
             self.report({"WARNING"}, "%r says it was copied from %r, which another bone "
                                      "still is, so it is appended as a new bone and %r "
@@ -3212,7 +3188,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             extra += ("; added %d material%s: %s"
                       % (len(scene["added_materials"]),
                          "" if len(scene["added_materials"]) == 1 else "s",
-                         ", ".join(scene["added_materials"])))
+                         blender_export.listed(scene["added_materials"])))
             dirs = out_dirs
             unread = scene.get("eye_record_materials") or []
             mats = [n for n in scene["added_materials"] if n not in unread]
@@ -3266,8 +3242,8 @@ def _report_joined(op, name, joined):
     root, others = joined
     op.report({"INFO"}, "%s: the solid%s of %s joined to that of %r, now the ragdoll's root, "
                         "so it stays in one piece"
-              % (name, "" if len(others) == 1 else "s", ", ".join(repr(n) for n in others),
-                 root))
+              % (name, "" if len(others) == 1 else "s",
+                 blender_export.listed(repr(n) for n in others), root))
 
 
 def _report_answered_hulls(op, r):
@@ -3276,7 +3252,7 @@ def _report_answered_hulls(op, r):
                         (r["hull_pieces"], "written as part of the body's solid, as answered")):
         if names:
             op.report({"INFO"}, "%s %s %s"
-                      % (", ".join(names), "is" if len(names) == 1 else "are", what))
+                      % (blender_export.listed(names), "is" if len(names) == 1 else "are", what))
 
 
 def _report_scratch_phy(op, phy):
@@ -3411,8 +3387,8 @@ def _cloth_bumps(context, arm_obj, filepath):
                         "turned 90 degrees from the rigid vertices"
                         % (rec, "ex" if rec == 1 else "ices", "s" if rec == 1 else ""))
         out.append("%s mesh %d is cloth and %s %s a $bumpmap: %s"
-                   % (name, k, ", ".join(mats), "carries" if len(mats) == 1 else "carry",
-                      "; ".join(said)))
+                   % (name, k, blender_export.listed(mats),
+                      "carries" if len(mats) == 1 else "carry", "; ".join(said)))
     return out
 
 
@@ -3442,16 +3418,13 @@ def _expression_key_warnings(context, arm_obj, filepath):
             out.append("%s could not be read, so its keys were not checked: %s" % (name, e))
     unnamed = vfe.keys_naming_no_controller(controllers, files)
     if unnamed:
-        said = ["%s (%s%s)" % (key, ", ".join(users[:3]),
-                               " and %d more" % (len(users) - 3) if len(users) > 3 else "")
-                for key, users in unnamed.items()]
+        said = ["%s (%s)" % (key, blender_export.listed(users)) for key, users in unnamed.items()]
         out.append("%d key%s of %s name%s no flex controller of %s, so the game puts %s "
-                   "weight on controller 0, %s: %s%s"
-                   % (len(said), "" if len(said) == 1 else "s", " and ".join(read),
+                   "weight on controller 0, %s: %s"
+                   % (len(said), "" if len(said) == 1 else "s", blender_export.listed(read),
                       "s" if len(said) == 1 else "", os.path.basename(filepath),
                       "its" if len(said) == 1 else "their", controllers[0],
-                      ", ".join(said[:8]),
-                      " and %d more" % (len(said) - 8) if len(said) > 8 else ""))
+                      blender_export.listed(said)))
     return out
 
 
@@ -3688,8 +3661,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                           icon="ERROR")
                 stray = [o.name for o in context.scene.objects if o.type == "MESH"]
                 if stray:
-                    _pair(box, "not the armature's", ", ".join(stray[:3])
-                          + (" and %d more" % (len(stray) - 3) if len(stray) > 3 else ""),
+                    _pair(box, "not the armature's", blender_export.listed(stray),
                           icon="INFO")
             elif not meshes:
                 box.label(text="one model of no mesh is written, and the engine draws "
@@ -3697,21 +3669,21 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             no_uv = [o.name for o in meshes
                      if blender_export.uv_layer_of(o)[0] is None]
             if no_uv:
-                _pair(box, "no UV layer", ", ".join(no_uv[:3]), icon="ERROR")
+                _pair(box, "no UV layer", blender_export.listed(no_uv), icon="ERROR")
             spare = sorted({n for o in meshes
                             for n in blender_export.uv_layer_of(o)[1]})
             if spare:
-                _pair(box, "UV layers not written", ", ".join(spare[:3]), icon="INFO")
+                _pair(box, "UV layers not written", blender_export.listed(spare), icon="INFO")
             lost = sorted({blender_export.uv_layer_of(o)[2] for o in meshes} - {None})
             if lost:
-                _pair(box, "UV layer gone", ", ".join(lost[:3]), icon="ERROR")
+                _pair(box, "UV layer gone", blender_export.listed(lost), icon="ERROR")
 
             keys, old, eyes, mouth = _scratch_face(obj, meshes)
             if keys:
                 _pair(box, "shape keys", "%d, written as flexes" % keys)
             if old:
                 _pair(box, "imported before 2026-10-15", "refused, a key may sum two "
-                      "steps: %s" % ", ".join(old[:3]), icon="ERROR")
+                      "steps: %s" % blender_export.listed(old), icon="ERROR")
             if eyes or mouth:
                 _pair(box, "face", "%d eyeball empt%s%s"
                       % (eyes, "y" if eyes == 1 else "ies", ", a mouth" if mouth else ""))
@@ -3800,7 +3772,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             elif seqs is not None and seqs[2]:
                 _pair(box, "sequences", "%d of %d imported, citing an animation no action "
                       "being written carries: %s" % (len(seqs[2]), seqs[0],
-                                                     ", ".join(seqs[2][:4])),
+                                                     blender_export.listed(seqs[2])),
                       icon="ERROR")
             for line in SCRATCH_DROPS:
                 box.label(text=line)
@@ -3883,10 +3855,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                      "scaled up to share what the rest held"
                         % (total, "" if total == 1 else "es",
                            "ies" if total == 1 else "y",
-                           ", ".join("%s x%d" % (n, k) for n, k in r["crowded"][:3])
-                           + ("" if len(r["crowded"]) <= 3
-                              else " and %d more mesh%s" % (len(r["crowded"]) - 3,
-                                   "" if len(r["crowded"]) == 4 else "es"))))
+                           blender_export.listed("%s x%d" % x for x in r["crowded"])))
         for name, npin, npart, nrigid in r.get("cloths") or ():
             self.report({"INFO"}, "%s: cloth over %d particles, %d of them pinned%s"
                         % (name, npart, npin, "" if not nrigid else
@@ -3925,7 +3894,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                      "scene imported by an earlier version of this addon lacks "
                                      "the second chain of a bone. Put the file back or import "
                                      "it again to keep %s"
-                        % ("" if len(lost) == 1 else "s", ", ".join(map(str, lost)),
+                        % ("" if len(lost) == 1 else "s", blender_export.listed(map(str, lost)),
                            "is" if len(lost) == 1 else "are", *(
                                ("it", "it") if len(lost) == 1 else ("them", "them"))))
         for chain, end, now in springs["ends_gone"]:
@@ -3949,21 +3918,21 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                         % (nfit, "" if nfit == 1 else "es"))
         if r["dropped"]:
             self.report({"WARNING"}, "dropped %s"
-                        % ", ".join("%s x%d" % (k, v)
+                        % blender_export.listed("%s x%d" % (k, v)
                                     for k, v in sorted(r["dropped"].items())))
         _report_events_outside(self, r.get("events_outside"))
         if r.get("seqs_skipped"):
             self.report({"WARNING"}, "%d of the %d imported sequences cite an animation no "
                                      "action being written carries and were left out: %s"
                         % (len(r["seqs_skipped"]), r["seqs_imported"],
-                           ", ".join(r["seqs_skipped"][:6])))
+                           blender_export.listed(r["seqs_skipped"])))
         unresolved = _unresolved(
             context, obj, self.filepath,
             blender_scratch.scene_includes(obj) if self.chain else (),
             paths.cdtexture_list(self.cdtexture))
         for kind, bad in sorted(unresolved.items()):
             self.report({"WARNING"}, "%d %s resolve against nothing and will not draw: %s"
-                        % (len(bad), kind, ", ".join(bad[:4])))
+                        % (len(bad), kind, blender_export.listed(bad)))
         nf = r.get("flexes") or 0
         if nf or r.get("flex_controllers") or r.get("eyeballs") or r.get("mouths"):
             self.report({"INFO"}, "%d flex%s over %d vertex record%s from the shape keys, "
@@ -3998,11 +3967,9 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             said += _write_tths(context, dirs, self.filepath, mats, self.write_tth,
                                 self.tth_format)
             if said:
-                self.report({"INFO"}, "%d material%s: %s%s%s"
+                self.report({"INFO"}, "%d material%s: %s%s"
                             % (len(mats), "" if len(mats) == 1 else "s",
-                               ", ".join(mats[:3]),
-                               "" if len(mats) <= 3 else " and %d more" % (len(mats) - 3),
-                               said))
+                               blender_export.listed(mats), said))
         for line in _cloth_bumps(context, obj, self.filepath):
             self.report({"WARNING"}, line)
         for line in _expression_key_warnings(context, obj, self.filepath):

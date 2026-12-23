@@ -1962,7 +1962,8 @@ class _Cells(object):
                 return export_mod.first_of_copies(hit, name, lambda x: x[1])[2], None
             return None, ("animation %r, which the file holds %d times as actions %s, and the "
                           "sequence does not say which"
-                          % (name, len(got), ", ".join(sorted(n for _i, n, _a in got))))
+                          % (name, len(got),
+                             export_mod.listed(sorted(n for _i, n, _a in got))))
         if name in self.by_name:
             return self.by_name[name], None
         if got:
@@ -2047,7 +2048,7 @@ def plan_sequences(arm_obj, written):
                            "file's own index there named none. Pick one with the cell's "
                            "button, drawn (kept), in the Dope Sheet's VTMB sequence panel"
                            % (label, "" if len(empty) == 1 else "s",
-                              ", ".join("%d, %d" % c for c in empty)),
+                              export_mod.listed(("%d, %d" % c for c in empty), "; ")),
                            [_leave_sequence_out_choice(label)])
             skipped.append(label)
             continue
