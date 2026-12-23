@@ -1715,9 +1715,14 @@ def _flipped_corners(me):
 def _normals_to_set_again(me):
     """`_corner_normals`, with the import's own normal at each corner within the rounding of
     custom normals of it, since setting a normal again rounds it a second time. A dead corner
-    gets the normal of another corner of its vertex, else the import's."""
+    gets the normal of another corner of its vertex, else the import's. A vertex an edit added
+    keeps Blender's, since its stash is what the last export wrote, rounded once more each time."""
+    from . import blender_scratch as scratch_mod
     nor, dead = _corner_normals(me), _dead_loops(me)
     stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
+    added = scratch_mod.unstamped_vertices(me) | scratch_mod._marked_added(me)
+    if stash:
+        stash = [() if vi in added else n for vi, n in enumerate(stash)]
     corner_verts, live = [loop.vertex_index for loop in me.loops], {}
     for i, vi in enumerate(corner_verts):
         want = mdl_mod.unit_normal(stash[vi]) if stash else ()
