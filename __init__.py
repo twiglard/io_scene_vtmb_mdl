@@ -236,32 +236,40 @@ def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
     return out
 
 
-def _write_renamed_vmts(op, context, arm_obj, dirs, renamed, eyes):
-    """The `.vmt` for each (old, new) material name of `renamed` that no content root has one
-    for, where Write .vmt is ticked, else a warning. Returns what to say of those written.
+def _write_missing_vmts(op, context, arm_obj, dirs, renamed, drawn, eyes):
+    """The `.vmt` for each (old, new) material name of `renamed`, and for each name in `drawn`,
+    that no content root has one for, where Write .vmt is ticked, else a warning for each
+    renamed one. Returns what to say of those written.
 
     The text is the `.vmt` the material was imported with, `$basetexture` pointed at the image
     where Write .tth writes one. A material in `eyes` with nothing to copy gets none, since
-    only that file could say its $iris.
+    only that file could say its $iris. `vtmb_vmt_name` keeps the name that `.vmt` is under for
+    a later export, when the file has the new name already.
     """
     content = blender_import.Content(_roots(context, arm_obj, op.filepath))
-    texts = {}
-    for old, new in renamed:
+    texts, old_names = {}, {new: old for old, new in renamed}
+    is_ticked = bool(op.write_vmt and dirs)
+    for new in list(old_names) + sorted(set(drawn) - set(old_names) if is_ticked else ()):
         if any(content.where(s + ".vmt") for s in paths.material_stems(new, dirs)):
             continue
         looks_for = ", then ".join(s + ".vmt" for s in paths.material_stems(new, dirs)[:-1])
-        said = "material %r is named %r in the file now, and no .vmt of that name is found" % (
-            old, new)
-        if not (op.write_vmt and dirs):
+        old, mat = old_names.get(new), bpy.data.materials.get(new)
+        said = ("no .vmt of material %r is found" % new if old is None else
+                "material %r is named %r in the file now, and no .vmt of that name is found"
+                % (old, new))
+        # With the old name still in the scene, the slot shows another material instead.
+        names = [new] if old is None or old in bpy.data.materials else [new, old]
+        if mat is not None:
+            if len(names) == 2 and "vtmb_vmt_name" not in mat:
+                mat["vtmb_vmt_name"] = old
+            names.append(str(mat.get("vtmb_vmt_name", new)))
+        if not is_ticked:
             op.report({"WARNING"}, "%s, so the game draws the purple checkerboard. It looks for "
                                    "%s: write that, or tick Write .vmt for new materials"
                       % (said, looks_for or "none, the file naming no material directory"))
             continue
-        mat = bpy.data.materials.get(new)
         search = ((list(mat.get("vtmb_search_paths") or ()) if mat is not None else [])
                   or blender_scratch.scene_cdtextures(arm_obj))
-        # With the old name still in the scene, the slot shows another material instead.
-        names = [new] if old in bpy.data.materials else [new, old]
         blob = next((b for b in (content.read(s + ".vmt") for n in names
                                  for s in paths.material_stems(n, search))
                      if b is not None), None)
@@ -279,7 +287,10 @@ def _write_renamed_vmts(op, context, arm_obj, dirs, renamed, eyes):
     if not texts:
         return ""
     names = sorted(texts)
-    return ("; renamed %s" % blender_export.listed(names)
+    renamed_names = [n for n in names if n in old_names]
+    others = [n for n in names if n not in old_names]
+    return (("; renamed %s" % blender_export.listed(renamed_names) if renamed_names else "")
+            + ("; found no .vmt of %s" % blender_export.listed(others) if others else "")
             + _write_vmts(context, dirs, op.filepath, names, True, texts)
             + _write_tths(context, dirs, op.filepath, names, op.write_tth, op.tth_format))
 
@@ -1538,8 +1549,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         name="Write .vmt for new materials", default=False,
         description="A material slot the file has no texture record for gets one, and "
                     "with this also a materials/<dir>/<name>.vmt beside the model, so it "
-                    "resolves to something rather than the purple checkerboard. A renamed "
-                    "material gets a copy of its .vmt under the new name. The .mdl "
+                    "resolves to something rather than the purple checkerboard. So does "
+                    "any other material of the model whose .vmt is found nowhere, a renamed "
+                    "one's being a copy of its .vmt under the new name. The .mdl "
                     "carries only a name and a directory list, so without the .vmt "
                     "nothing says which image the material means. An eye mesh's is the "
                     ".vmt it was imported with, $basetexture pointed at its image, and "
@@ -2171,13 +2183,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             blender_export.pick_model_claimants(m, src)
             objs = (list(blender_export.mesh_objects(m, src).values())
                     + blender_export.new_model_objects(m, src, obj))
-            eye_vmts, eyes = {}, []
+            eye_vmts, eyes, drawn_materials = {}, [], set()
             # The dialog's Material dirs can make the file's list differ from the armature's.
             out_dirs = (paths.cdtexture_list(self.cdtexture) if self.cdtexture
                         else paths.engine_paths(m.material_paths))
 
             def vet(d, added):
                 eyes.extend(blender_scratch.eye_mesh_materials(d))
+                drawn_materials.update(blender_export.drawn_names(d))
                 eye_vmts.update(_eye_vmts(
                     context, obj, out_dirs, self.filepath,
                     [n for n in eyes if n in added],
@@ -3233,8 +3246,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      eye_vmts)
                 extra += _write_tths(context, dirs, self.filepath, mats, self.write_tth,
                                      self.tth_format)
-        extra += _write_renamed_vmts(self, context, obj, out_dirs, scene["renamed_materials"],
-                                     eyes)
+        extra += _write_missing_vmts(self, context, obj, out_dirs, scene["renamed_materials"],
+                                     () if r.get("only_animations")
+                                     else drawn_materials - set(scene["added_materials"]), eyes)
         if scene.get("skin_families"):
             extra += "; wrote the scene's %d skin famil%s" % (
                 scene["skin_families"], "y" if scene["skin_families"] == 1 else "ies")
