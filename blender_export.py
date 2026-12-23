@@ -225,6 +225,24 @@ def models_past_vertex_limit(d):
     return out
 
 
+def ask_to_empty_kept_models(d, kept):
+    """The (bodypart, model) keys of `kept`, models to be written with the file's mesh, that
+    have a vertex, after asking to write each with none: a new .vtx has no triangle for them."""
+    out = set()
+    for bi, mi in sorted(kept):
+        mr = d.bodyparts[bi].kids[mi]
+        if len(mr.extra.get("tangents") or b"") // 16:
+            name = _model_name(mr)
+            ask("kept_mesh_with_new_vtx", name,
+                "%s was to keep the file's mesh. A new .vtx is being written, which can hold no "
+                "triangle of that mesh" % name,
+                [("empty", "Write the model with no vertex",
+                  "%s is written with no mesh, vertex, shape key or eyeball, so the game draws "
+                  "nothing of it, and the rest is written as the scene has it" % name)])
+            out.add((bi, mi))
+    return out
+
+
 def swap_reversed_hitbox_corners(boxes, d, set_name):
     """`boxes`, [(bone, group, bbmin, bbmax)], with the corners swapped on each axis where
     bbmin lies past bbmax, which `add_hitbox` refuses, after asking."""
@@ -12049,6 +12067,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["stray_text"].append(stray_groups_text(x["name"], odd, x["object"], bone_index))
             mesh["bound_to_neighbours"] += num_bound_to_neighbours(x["object"], bone_index)
 
+    if rewrite:
+        faceless_emptied |= ask_to_empty_kept_models(d, kept_models)
     # Before the flexes, since add_flex stops first on a mesh past 32767 vertices.
     emptied = models_past_vertex_limit(d) | stale_emptied | faceless_emptied
     emptied_names = set()
@@ -12242,7 +12262,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             widen_skin_table(d, arm_obj)
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale, placed,
-                                          faceless_emptied, kept_models)
+                                          faceless_emptied, kept_models - faceless_emptied)
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
                                                        eyes["at"])
