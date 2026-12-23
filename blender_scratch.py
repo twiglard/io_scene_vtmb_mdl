@@ -581,6 +581,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
                 for at, (slot, members) in enumerate(runs)]
     new = {vi for vi in fresh if vi not in originals}
     added = new | {vi for vi in _marked_added(me) if vi in corners_of}
+    unmoved, live_unmoved = export_mod._normals_before_move.get(me.as_pointer(), (stash, None))
 
     def averaged(vi):
         """`_settled_normal` of an original, and an added vertex's own average."""
@@ -589,7 +590,11 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
             return _mean_normal([normals[li].vector for li in live or corners_of[vi]]), 0.0
         if not take_normal:
             return stash[vi], 0.0
-        return _settled_normal(stash[vi], [normals[li].vector for li in live])
+        now = [normals[li].vector for li in live]
+        if not (live_unmoved and live and live_unmoved[vi]):
+            return _settled_normal(stash[vi], now)
+        dev = _settled_normal(unmoved[vi], live_unmoved[vi])[1]
+        return (stash[vi] if dev <= export_mod.NORMAL_EPS else _mean_normal(now)), dev
 
     decided, moved = {}, {}
     for _slot, members in runs:

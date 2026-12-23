@@ -147,6 +147,9 @@ _unwritten_files = {}
 _scene_mesh_by_object = {}
 # {object pointer: `slot_faces` of its mesh} from before `placed` moved the mesh.
 _slot_faces_by_object = {}
+# {mesh pointer: (the import's normals, `_live_normals`)} from before `placed` moved the mesh.
+# The move rounds custom normals a second time, on a sliver face by more than NORMAL_NOISE.
+_normals_before_move = {}
 
 
 def _scene_mesh(obj):
@@ -2092,6 +2095,9 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
             if obj.as_pointer() in moved_as_copy:
                 _scene_mesh_by_object[obj.as_pointer()] = scene_me
                 obj.data = me = scene_me.copy()
+            held = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
+            if held and me.has_custom_normals:
+                _normals_before_move[me.as_pointer()] = held, _live_normals(me)
             co = array.array("f", [0.0]) * (len(me.vertices) * 3)
             me.vertices.foreach_get("co", co)
             keys = []
@@ -2121,6 +2127,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
         copies = set()
         for obj, _rel, _row in todo:
             _slot_faces_by_object.pop(obj.as_pointer(), None)
+            _normals_before_move.pop(obj.data.as_pointer(), None)
             scene_me = _scene_mesh_by_object.pop(obj.as_pointer(), None)
             if scene_me is not None and obj.data != scene_me:
                 copied, obj.data = obj.data, scene_me
@@ -2840,6 +2847,14 @@ def _one_uv(me, count, uv_layer):
     return [vs[0] if vs else None for vs in per]
 
 
+def _live_normals(me):
+    """The corner normals of each vertex of `me`, less those `_dead_loops` names."""
+    nor = _corner_normals(me)
+    return _per_vertex(me, len(me.vertices),
+                       lambda loop: tuple(nor[loop.index * 3:loop.index * 3 + 3]),
+                       skip=_dead_loops(me))
+
+
 def _one_normal(me, count, stash):
     """One normal per vertex, how many came from Blender rather than `stash`, and how many
     sat in the band where the two cannot be told apart.
@@ -2857,9 +2872,16 @@ def _one_normal(me, count, stash):
     other corner keeps its stash.  `_dead_loops` is what they are; five of `heather_3`'s
     8388 vertices sit on nothing else, and averaging what Blender hands back for them
     writes a normal 7.392 deg from the file's.
+
+    A mesh that `placed` moved is compared as it was before the move.
     """
     def corner(l):
         return tuple(me.corner_normals[l.index].vector)
+
+    def unit_mean(vs):
+        avg = [sum(v[c] for v in vs) / len(vs) for c in range(3)]
+        n = math.sqrt(sum(x * x for x in avg)) or 1.0
+        return tuple(x / n for x in avg)
 
     if stash:
         from .blender_scratch import unstamped_vertices
@@ -2868,6 +2890,7 @@ def _one_normal(me, count, stash):
     dead = _dead_loops(me)
     per = _per_vertex(me, count, corner, skip=dead)
     every = _per_vertex(me, count, corner) if dead else per
+    unmoved, live = _normals_before_move.get(me.as_pointer(), (stash, per))
     out, edited, blind = [], 0, 0
     for i, vs in enumerate(per):
         if not vs and stash and stash[i]:
@@ -2879,11 +2902,11 @@ def _one_normal(me, count, stash):
         if not vs:
             out.append(None)
             continue
-        avg = [sum(v[c] for v in vs) / len(vs) for c in range(3)]
-        n = math.sqrt(sum(x * x for x in avg)) or 1.0
-        avg = tuple(x / n for x in avg)
-        dev = (max(abs(a - b) for a, b in zip(avg, mdl_mod.unit_normal(stash[i])))
-               if stash and stash[i] else None)
+        avg = unit_mean(vs)
+        dev = None
+        if stash and stash[i]:
+            now, was = (unit_mean(live[i]), unmoved[i]) if live[i] else (avg, stash[i])
+            dev = max(abs(a - b) for a, b in zip(now, mdl_mod.unit_normal(was)))
         if dev is not None and (stash[i] == (0.0, 0.0, 0.0) or dev <= NORMAL_EPS):
             out.append(stash[i])
             if stash[i] != (0.0, 0.0, 0.0) and dev > NORMAL_NOISE:
