@@ -2524,10 +2524,6 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         if spec is not None and len(spec) + len(new_slots) == len(origins):
             stamped = [int(slot) for slot, _n in spec] + _stamp_added_slots(obj, new_slots)
             rows = [[stamped[k], n] for k, n in zip(kept, counts)]
-            if new_slots and obj.get("vtmb_cloth_generated"):
-                obj["vtmb_cloth_rigid_slots"] = (
-                    [int(x) for x in obj.get("vtmb_cloth_rigid_slots") or ()]
-                    + stamped[-len(new_slots):])
         if all(carry[k] is None for k in kept):
             _drop_vertex_tags(obj)
         elif rows is not None:
@@ -3812,8 +3808,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     (what the model was written without, the question's text, whether its flexes went).
 
     `remake_cloth` takes out the cloth an export generated from this object, or an imported
-    one with faces on another file mesh's slot, asking nothing, `edits["remake_cloth"]`
-    telling the caller to make it again from the edited mesh.
+    one with faces on another slot, asking nothing, `edits["remake_cloth"]` telling the
+    caller to make it again from the edited mesh.
 
     Faces on a slot naming no file mesh come back in `edits["new_runs"]`, a run per slot for
     `add_new_meshes`. Only where the numbering is lost does that ask first.
@@ -3846,7 +3842,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     is_cloth_moved = bool(kept and remake_cloth and mr.extra.get("cloth")
                           and obj.get("vtmb_cloth")
                           and _has_cloth_copies_in_other_mesh(
-                              obj, origins, carry[:count], mr.extra["cloth"]["cols"]))
+                              obj, origins, carry, mr.extra["cloth"]["cols"]))
     for k in meshes_from_file if kept else ():
         verts, faces = _file_mesh_run(d, bi, mi, k, donor_tris, place)
         runs[k] = (runs[k][0], verts, faces)
@@ -4107,8 +4103,8 @@ def _meshes_without_faces(mr, obj, empty, donor_tris=None):
 
 def _has_cloth_copies_in_other_mesh(obj, origins, carry, cloths):
     """Whether a vertex the import stamped with a particle of one of the model's `cloths` cloth
-    objects is copied into a file mesh other than its own, which happens where a face of it
-    changed to that mesh's slot."""
+    objects is copied into a mesh other than its own, which happens where a face of it changed
+    to that mesh's slot or to a new one."""
     from . import blender_scratch as scratch_mod
     stamps = [scratch_mod.stamped_particles(obj, nth) for nth in range(cloths)]
     on_cloth = {vi for s in stamps for vi, p in enumerate(s or ()) if p}
@@ -4182,11 +4178,12 @@ def _vertices_on_cloth(cl, origins):
 
 
 def add_new_meshes(d, obj, bi, mi, edits, family, added, shown):
-    """`rebuild_cell`'s `new_runs` written as meshes after the model's last, none of them
-    cloth: [(mesh index, slot, skinref, material, triangles, vertices on cloth)]. `shown` is
-    `_shown_skin_refs`."""
+    """`rebuild_cell`'s `new_runs` written as meshes after the model's last, which cloth kept
+    from the file doesn't bind: [(mesh index, slot, skinref, material, triangles, vertices on
+    that cloth)]. `shown` is `_shown_skin_refs`."""
     mats, out = obj.data.materials, []
-    cl = d.bodyparts[bi].kids[mi].extra.get("cloth") if edits["new_runs"] else None
+    cl = (d.bodyparts[bi].kids[mi].extra.get("cloth")
+          if edits["new_runs"] and obj.get("vtmb_cloth", 1) else None)
     cloth = _vertices_on_cloth(cl, edits["origins"]) if cl else ()
     for slot, verts, tris in edits["new_runs"]:
         name = mats[slot].name if slot < len(mats) and mats[slot] else obj.name
@@ -7260,14 +7257,13 @@ def add_scene_cloth(d, m, source, numbering, revised, donor_faces, drops, append
     """`author_cloth` over every model the file gives no cloth, every one of `remade` and
     every appended one, after `drop_meshes`. ([{object, name, model, redeal, ...}],
     [(object name, why it got none)]), `redeal` naming the bound meshes by the donor's
-    numbering. A model in `kept_models` has the file's mesh, so it gets none either.
-
-    `beside` counts the cloth's vertices each mesh of a new slot copies, by material. Such a
-    mesh gets no cloth, nor does it later: `rigid_slots` names those of earlier exports."""
+    numbering. A model in `kept_models` has the file's mesh, so it gets none either."""
     jobs, left = [], []
     for (bi, mi), obj in sorted(model_objects_with_stale(m, source).items()):
         mo = m.bodyparts[bi].models[mi]
-        kept = [k for k in range(len(mo.meshes)) if k not in drops.get((bi, mi), ())]
+        # A rebuilt model's meshes of new slots follow the file's.
+        meshes = numbering[(bi, mi)][0] if (bi, mi) in numbering else mo.meshes
+        kept = [k for k in range(len(meshes)) if k not in drops.get((bi, mi), ())]
         if not (needs_cloth(mo, obj) or (bi, mi) in remade) or not kept:
             continue
         if (bi, mi) in kept_models:
@@ -7288,31 +7284,17 @@ def add_scene_cloth(d, m, source, numbering, revised, donor_faces, drops, append
         if not any(tris):
             left.append((obj.name, "no .dx80.vtx of this model says which triangles it draws"))
             continue
-        rigid = ([int(x) for x in obj.get("vtmb_cloth_rigid_slots") or ()]
-                 if (bi, mi) in remade else [])
-        spec = obj.get("vtmb_meshes") or ()
-        for q, k in enumerate(kept):
-            if k < len(spec) and int(spec[k][0]) in rigid:
-                origins[q], tris[q] = (), ()
-        jobs.append((bi, mi, obj, mo.name, origins, tris, kept, 1.0, rigid))
+        jobs.append((bi, mi, obj, mo.name, origins, tris, kept, 1.0))
     for x in appended:
         bi, runs = x["bodypart"], range(len(x["origins"]))
         jobs.append((bi, 0, x["object"], x["object"].name + ".smd", x["origins"],
-                     [revised[(bi, 0, k)] for k in runs], runs, scale, []))
+                     [revised[(bi, 0, k)] for k in runs], runs, scale))
     out = []
-    for bi, mi, obj, model, origins, tris, kept, unit, rigid in jobs:
+    for bi, mi, obj, model, origins, tris, kept, unit in jobs:
         got = author_cloth(d, bi, mi, obj, origins, tris, unit)
-        if got is None:
-            continue
-        runs, _carry, slots = numbering.get((bi, mi), ((), (), ()))
-        on = _vertices_on_cloth(d.bodyparts[bi].kids[mi].extra["cloth"], origins) if slots else ()
-        mats = obj.data.materials
-        beside = [(mats[slot].name if slot < len(mats) and mats[slot] else obj.name,
-                   sum(vi in on for vi in run))
-                  for (slot, _ref), run in zip(slots, runs[len(runs) - len(slots):])]
-        out.append(dict(got, object=obj, name=obj.name, model=model, rigid_slots=rigid,
-                        beside=beside,
-                        redeal=set((bi, mi, kept[k]) for k in got["meshes"])))
+        if got is not None:
+            out.append(dict(got, object=obj, name=obj.name, model=model,
+                            redeal=set((bi, mi, kept[k]) for k in got["meshes"])))
     return out, left
 
 
@@ -7366,9 +7348,6 @@ def stamp_added_cloth(added):
     for x in added:
         x["object"]["vtmb_addon_version"] = blender_import._addon_version()
         x["object"]["vtmb_cloth_generated"] = 1
-        x["object"].pop("vtmb_cloth_rigid_slots", None)
-        if x["rigid_slots"]:
-            x["object"]["vtmb_cloth_rigid_slots"] = x["rigid_slots"]
         if x["flips"] is None:
             continue
         me = _scene_mesh(x["object"])
@@ -12620,8 +12599,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scale, remade_cloth, kept_models) if write_cloth else ([], [])
     for x in cloth_added:
         meshes_to_redeal |= x["redeal"]
-        mesh["cloth_rigid"].extend((x["name"], n, [(NEW_MESH_WITHOUT_CLOTH % material, n)])
-                                   for material, n in x["beside"] if n)
     if not write_cloth and not anim_only:
         ticked = [o for (bi, mi), o in sorted(model_objects_with_stale(m, source).items())
                   if needs_cloth(m.bodyparts[bi].models[mi], o)]
