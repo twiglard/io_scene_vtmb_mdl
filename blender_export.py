@@ -2514,9 +2514,8 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         kept = [k for k in range(len(origins)) if k not in dropped]
         if [len(origins[k]) for k in kept] != counts:
             return "the file as written holds other mesh counts than the export wrote"
-        homes = [0 if carry[k] is None else sum(1 for x in carry[k] if x is not None)
-                 for k in range(len(origins))]
-        flat = [(b, i < homes[k]) for k in kept for i, b in enumerate(origins[k])]
+        flat = [(b, carry[k] is not None and carry[k][i] is not None)
+                for k in kept for i, b in enumerate(origins[k])]
         own = {b: j for j, (b, home) in enumerate(flat) if home and b is not None}
         for j, (b, _home) in enumerate(flat):
             if b is not None:
@@ -3937,7 +3936,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     all_origins, all_carry = origins, carry
     new_runs, runs, origins, carry = runs[count:], runs[:count], origins[:count], carry[:count]
     if kept:
-        carry = _carry_with_copies(mr, runs, carry, edits)
+        runs, origins, carry, was = _in_file_order(
+            runs, origins, _carry_with_copies(mr, runs, origins, carry, edits), carry)
+        all_origins, all_carry = origins + all_origins[count:], was + all_carry[count:]
     # `origins` is one list per run and the written model-local numbering is the runs
     # concatenated in that order, which is the order `replace_model` is handed.
     vertex = [vi for run in origins for vi in run]
@@ -4050,27 +4051,51 @@ def moved_by_shape_keys(obj, members):
     return [vi for vi in members if vi in moved]
 
 
-def _carry_with_copies(mr, runs, carry, edits):
-    """`carry` with each added vertex whose record is one of its mesh's that no original
-    claims naming that record: a copy an earlier export wrote, which the scene has no tag
-    for. Without it every export after counts the copies as deleted and added again."""
+def _carry_with_copies(mr, runs, origins, carry, edits):
+    """`carry` with each copy of an original that an earlier export wrote, at a seam or a hard
+    edge, naming the record it wrote: one no vertex of the scene claims, where the original's
+    own is, the nearest UV first. The scene has no tag for a copy, so without this every
+    export after counts it as deleted and added again."""
     if struct.unpack_from("<i", mr.raw, 0x9c)[0]:
         return carry
-    out, old = [], mr.extra["verts"]
-    for rec, (_slot, verts, _tris), was in zip(mr.kids, runs, carry):
-        n, off = struct.unpack_from("<2i", rec.raw, 0x08)
+    old, spans = mr.extra["verts"], [struct.unpack_from("<2i", x.raw, 0x08) for x in mr.kids]
+    place = {vi: old[(off + j) * 44 + 12:(off + j) * 44 + 24]
+             for (_n, off), run, was in zip(spans, origins, carry)
+             for vi, j in zip(run, was) if j is not None and vi is not None}
+    out = []
+    for (n, off), (_slot, verts, _tris), run, was in zip(spans, runs, origins, carry):
         was, free = list(was), {}
-        added = [i for i, o in enumerate(was) if o is None]
-        for j in sorted(set(range(n)) - set(was)) if added else ():
-            free.setdefault(bytes(old[(off + j) * 44:(off + j + 1) * 44]), []).append(j)
-        packed = build_mod._pack_verts([verts[i] for i in added], ())[0] if free else b""
-        for at, i in enumerate(added if free else ()):
-            js = free.get(bytes(packed[at * 44:(at + 1) * 44]))
-            if js:
-                was[i] = js.pop(0)
-                edits["added"] -= 1
-                edits["deleted"] -= 1
+        for j in sorted(set(range(n)) - set(was)):
+            free.setdefault(old[(off + j) * 44 + 12:(off + j) * 44 + 24], []).append(j)
+        pairs = []
+        for i, vi in enumerate(run if free else ()):
+            for j in free.get(place.get(vi), ()) if was[i] is None else ():
+                *normal, u, v = struct.unpack_from("<5f", old, (off + j) * 44 + 24)
+                duv = max(abs(u - verts[i][2][0]), abs(v - verts[i][2][1]))
+                pairs.append((round(duv, 6), not mdl_mod.is_same_normal(normal, verts[i][1]),
+                              i, j))
+        claimed = set()
+        for _duv, _is_other_normal, i, j in sorted(pairs):
+            if was[i] is None and j not in claimed:
+                was[i] = j
+                claimed.add(j)
+        edits["added"] -= len(claimed)
+        edits["deleted"] -= len(claimed)
         out.append(was)
+    return out
+
+
+def _in_file_order(runs, origins, carry, all_carry):
+    """The four with each run's vertices that `carry` numbers first and in the file's order,
+    which a mesh losing none then keeps for its own, as `mdl_build._regrow_cloth` needs."""
+    out = [], [], [], []
+    for (slot, verts, tris), run, was, was_before in zip(runs, origins, carry, all_carry):
+        order = sorted(range(len(verts)), key=lambda i: (was[i] is None, was[i] or 0))
+        at = {i: j for j, i in enumerate(order)}
+        out[0].append((slot, [verts[i] for i in order],
+                       [tuple(at[i] for i in t) for t in tris]))
+        for rows, row in zip(out[1:], (run, was, was_before)):
+            rows.append([row[i] for i in order])
     return out
 
 
