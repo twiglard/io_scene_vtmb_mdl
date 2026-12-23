@@ -22,6 +22,7 @@ from . import phy as phy_mod
 from . import tth as tth_mod
 from . import vpk as vpk_mod
 from . import vtx as vtx_mod
+from . import vtx_write as vtxw_mod
 
 # On an armature and on each action imported with it, the same id, which tells the actions of
 # one file imported twice apart.
@@ -1043,6 +1044,19 @@ def _eyeball_empty(m, e, model, arm_obj, name, scale, dbs):
     return obj
 
 
+def _vtx_faults(m, content, path, blob):
+    """(`vtx_write.vtx_fault` of the .vtx the faces come from, [that of each other flavour of
+    `m` that has one])."""
+    name = os.path.basename(m.path)
+    others = []
+    for suffix in vtx_mod.SUFFIXES:
+        at, data = content.companion(m, (suffix,))
+        if at is not None and at != path:
+            why = vtxw_mod.vtx_fault(m, name, os.path.basename(at), at, data)
+            others += [why] if why else []
+    return vtxw_mod.vtx_fault(m, name, os.path.basename(path), path, blob), others
+
+
 def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
     path, blob = content.companion(m, vtx_mod.SUFFIXES)
     if path is None:
@@ -1069,6 +1083,12 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
     if v.checksum != m.checksum:
         return [], ("checksum mismatch: .vtx %#x vs .mdl %#x -- they are not a pair"
                     % (v.checksum & 0xffffffff, m.checksum & 0xffffffff))
+    fault, others = _vtx_faults(m, content, path, blob)
+    if fault:
+        return [], ("%s. No faces were imported, so the scene has the bones and animations and "
+                    "no mesh of this model. Put back the .vtx that goes with this .mdl, or the "
+                    ".mdl that goes with this .vtx, and import it again"
+                    % ". ".join([fault] + others))
 
     models = [(bp, mo) for bp in m.bodyparts for mo in bp.models]
     faces_by_model = {}
@@ -1247,6 +1267,9 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
                      "does not hold" % nflexdrop)
     if cloth_notes:
         note = "; ".join(([note] if note else []) + cloth_notes)
+    if others:
+        note = "%s. The faces came from %s, so the scene lacks nothing%s" % (
+            ". ".join(others), os.path.basename(path), "; " + note if note else "")
     return objs, note
 
 
