@@ -12506,7 +12506,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     # After the geometry: a rest length is refitted against where the vertex now sits, and
     # a rebuilt model has just moved them.
-    cloth_was = cloth_edits(m, source, d, cloth_maps, kept_models)
+    # A model with no object in the scene is in `drops` when its meshes and cloth leave the file.
+    cloth_was = [e for e in cloth_edits(m, source, d, cloth_maps, kept_models)
+                 if e["object"] is not None or e["key"] not in drops]
     scene["eyes_on_file_mesh"] = {name for name, key in face["eyes_added_at"].items()
                                   if key in kept_models}
     if write_cloth:
