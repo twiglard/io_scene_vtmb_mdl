@@ -3237,13 +3237,46 @@ def _scene_faces(me):
     return _canon_faces(tuple(tri.vertices)[::-1] for tri in me.loop_triangles)
 
 
+def _has_new_hard_edge(me):
+    """Whether a corner of a vertex holds a normal further than `NORMAL_EPS` from the one the
+    vertex settles on, which `_split_preserved` writes as a second vertex. One that the
+    import's own normals give on this mesh too, as a face of almost no area may, is no edit.
+    A mesh with no stash cannot be split and keeps its numbering."""
+    from . import blender_scratch as scratch_mod
+    stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
+    if not stash:
+        return False
+    normals, dead, corners_of = _corner_normals(me), _dead_loops(me), {}
+    for loop in me.loops:
+        if loop.index not in dead:
+            corners_of.setdefault(loop.vertex_index, []).append(loop.index)
+    added, off = scratch_mod.unstamped_vertices(me) | scratch_mod._marked_added(me), []
+    for vi, loops in corners_of.items():
+        live = [normals[i * 3:i * 3 + 3] for i in loops]
+        base = mdl_mod.unit_normal(scratch_mod._mean_normal(live) if vi in added
+                                   else scratch_mod._settled_normal(stash[vi], live)[0])
+        if any(base):
+            off += [i for i, n in zip(loops, live)
+                    if max(abs(a - b) for a, b in zip(n, base)) > NORMAL_EPS]
+    if not off:
+        return False
+    copied = me.copy()
+    try:
+        copied.normals_split_custom_set([stash[loop.vertex_index] for loop in me.loops])
+        imported = _corner_normals(copied)
+    finally:
+        bpy.data.meshes.remove(copied)
+    return any(max(abs(normals[c] - imported[c]) for c in range(i * 3, i * 3 + 3))
+               > NORMAL_NOISE for i in off)
+
+
 def _must_rebuild(obj, model, fields, donor_faces=None, box=None, donor_meshes=None):
     """Whether this object has outgrown the in-place path.
 
     In place patches fields index for index; the split path rewrites the whole model and
-    is what a changed vertex count, a UV seam or a changed face needs. A seam is a vertex
-    whose corners disagree, which the format spells by duplicating the vertex -- so it is
-    a count change wearing another hat.
+    is what a changed vertex count, a UV seam, a hard edge or a changed face needs. A seam or
+    a hard edge is a vertex whose corners disagree, which the format spells by duplicating the
+    vertex -- so it is a count change wearing another hat.
 
     `donor_faces` is what the .vtx said, and None where no .vtx was found. Comparing it is
     what stops a face deleted, added between existing vertices, or flipped from writing a
@@ -3266,6 +3299,9 @@ def _must_rebuild(obj, model, fields, donor_faces=None, box=None, donor_meshes=N
     if moved_faces(obj, donor_meshes):
         return True
     if "positions" in fields and outside_box(me, model, box):
+        return True
+    # On the scene's own mesh, since a moved copy had its normals set a second time.
+    if "normals" in fields and _has_new_hard_edge(_scene_mesh(obj)):
         return True
     if "uvs" not in fields:
         return False
