@@ -8324,16 +8324,27 @@ def undrawn_eye_text(obj, i, meshed=False):
     return text
 
 
+def ask_about_eye_without_empty(name, mat, i):
+    """Asks about the eye mesh of `mat` on object `name`, whose eyeball `i` no empty is for."""
+    ask("eye_material_without_eyeball", "%s/%s" % (name, mat),
+        "%s: material %r is drawn as eyeball %d, and no empty on its model is for that "
+        "eyeball. Restore the empty to keep the eye" % (name, mat, i),
+        [("ordinary", "Write it as an ordinary mesh",
+          "%s's mesh of material %r is written as a mesh that is no eye, and the rest as the "
+          "scene has it" % (name, mat))])
+
+
 def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
     """Eyeball records for the models this export appended, and their eye meshes' fields.
 
     `apply_face` runs before the append and walks the donor's models only, so an empty
     naming an appended object's model (`<object>.smd`) is written here: one record per
     eyeball index in index order, and each mesh its object's `vtmb_eye_slots` names set to
-    `materialtype` 1 and the record's position. The slot in that stamp is the object's own,
-    which is what `split_mesh`'s runs carry. Answers apply_face's keys for what it wrote,
-    plus `used`, the empties it took or the user left out.
+    `materialtype` 1 and the record's position. It asks about a mesh the stamp names whose
+    eyeball no empty is for, as on a duplicate of an object with eyes. Answers apply_face's
+    keys for what it wrote, plus `used`, the empties it took or the user left out.
     """
+    from . import blender_scratch as scratch_mod
     out = {"model": m, "changed": 0, "materials": [], "radius_keys": [], "lid_targets": [],
            "lid_past_radius": [], "eyes_added": [], "eye_meshes": 0, "used": set(),
            "at": {}}
@@ -8342,8 +8353,6 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
     for row in rows:
         model = row["name"] + ".smd"
         named = sorted(eyes.get(model) or (), key=lambda o: (int(o["vtmb_eyeball"]), o.name))
-        if not named:
-            continue
         mr = d.bodyparts[row["bodypart"]].kids[0]
         recs = mr.extra.setdefault("eyes", [])
         pos, left = out["at"].setdefault(row["name"], {}), set()
@@ -8365,17 +8374,14 @@ def apply_appended_eyes(d, m, arm_obj, scale, rows, renamed=None):
             recs.append(rec)
             out["used"].add(obj.name)
         meshed = set()
-        moves = slot_moves(row["object"])[0]
-        for slot, param in row["object"].get("vtmb_eye_slots") or ():
-            k = pos.get(int(param))
-            here = int(slot) if moves is None else moves.get(int(slot))
-            if k is None or here is None:
-                continue
-            for j, (s, _r, _n) in enumerate(row["slots"]):
-                if s == here:
-                    struct.pack_into("<2i", mr.kids[j].raw, 0x18, 1, k)
-                    out["eye_meshes"] += 1
-                    meshed.add(k)
+        for _key, j, i, name, mat in scratch_mod.eye_slots(
+                row["object"], row["bodypart"], 0, [s for s, _r, _n in row["slots"]]):
+            if i in pos:
+                struct.pack_into("<2i", mr.kids[j].raw, 0x18, 1, pos[i])
+                out["eye_meshes"] += 1
+                meshed.add(pos[i])
+            elif i not in left:
+                ask_about_eye_without_empty(name, mat, i)
         out["eyes_added"] += [(obj.name, model, int(obj["vtmb_eyeball"]),
                                pos[int(obj["vtmb_eyeball"])],
                                pos[int(obj["vtmb_eyeball"])] in meshed)

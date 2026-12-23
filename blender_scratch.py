@@ -1640,13 +1640,7 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=(),
         if j is None and (key, param) in left_out:
             continue
         if j is None:
-            export_mod.ask("eye_material_without_eyeball", "%s/%s" % (name, mat),
-                           "%s: material %r is drawn as eyeball %d, and no empty on its model "
-                           "is for that eyeball. Restore the empty to keep the eye"
-                           % (name, mat, param),
-                           [("ordinary", "Write it as an ordinary mesh",
-                             "%s's mesh of material %r is written as a mesh that is no eye, "
-                             "and the rest as the scene has it" % (name, mat))])
+            export_mod.ask_about_eye_without_empty(name, mat, param)
             continue
         struct.pack_into("<2i", d.bodyparts[key[0]].kids[key[1]].kids[k].raw, 0x18, 1, j)
         eyed.add((key, j))
