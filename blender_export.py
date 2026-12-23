@@ -1008,7 +1008,8 @@ class ActionSampler:
             [("write", "Write the motion",
               "Each root bone also takes the object's movement and rotation since the first "
               "frame written. The export's Root motion, or the action's own where that is "
-              "set to Each action's own, says whether the engine or the skeleton carries it%s"
+              "set to Each action's own, says whether the engine or the skeleton carries the "
+              "movement. The rotation stays in the bones' keys either way%s"
               % (". The object's scale is not written" if scales else "")),
              ("leave", "Leave it out",
               "The bones are written as they move within the object, and the report names "
