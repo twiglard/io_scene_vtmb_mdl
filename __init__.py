@@ -2277,10 +2277,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                                  if keys else "")
                             for option, n, keys in left)))
         if mesh.get("blanked"):
-            self.report({"INFO"}, "%d model%s of %s written with no vertex, the object "
-                                  "deleted from the scene: %s"
+            self.report({"INFO"}, "%d model%s of %s written with no vertex, since no mesh object "
+                                  "of the armature holds %s: %s"
                         % (len(mesh["blanked"]), "" if len(mesh["blanked"]) == 1 else "s",
-                           os.path.basename(src), blender_export.listed(mesh["blanked"])))
+                           os.path.basename(src), "it" if len(mesh["blanked"]) == 1 else "them",
+                           blender_export.listed(mesh["blanked"])))
         if mesh.get("unmeshed"):
             self.report({"WARNING"}, "%d model%s of %s written with no mesh, the scene having "
                                      "none of %s, so the game draws nothing for %s: %s"
