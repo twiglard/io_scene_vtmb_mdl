@@ -2572,10 +2572,12 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     if not first:
         return None
     if mo.cloths:
-        from . import blender_import
+        copies = {b: [j] for b, j in own.items()}
+        for j, (b, _home) in enumerate(flat if runs is not None else ()):
+            if b is not None:
+                copies[b].append(j)
         for nth in range(sum(c.row == 0 for c in mo.cloths)):
-            _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "value", 1, own,
-                        [[x] for x in blender_import.cloth_particle_stamps(mo, len(verts), nth)])
+            _restamp_cloth(me, mo, len(verts), nth, copies)
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
     if me.attributes.get(MODEL_ATTR) is not None:
         number = model_number(digest, obj["vtmb_index"])
@@ -2608,6 +2610,17 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         _set_points(me, WEIGHT_ATTR, "color", 4, own, [v.weights for v in verts])
         _set_points(me, COUNT_ATTR, "value", 1, own, [[v.numbones] for v in verts])
     return None
+
+
+def _restamp_cloth(me, mo, nvert, nth, copies):
+    """The particle of the model's `nth` cloth on each vertex of `me`. `copies` lists the file
+    vertices written from it, and any one of them can be the anchor of a pin that moves
+    nothing, while the others have no particle."""
+    from . import blender_import
+    stamps = blender_import.cloth_particle_stamps(mo, nvert, nth)
+    own = {b: max(js, key=lambda j: stamps[j] > 0) for b, js in copies.items()}
+    _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "value", 1, own,
+                [[x] for x in stamps])
 
 
 def _stamp_added_slots(obj, added):
