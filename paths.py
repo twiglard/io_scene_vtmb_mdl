@@ -43,9 +43,15 @@ def _put_in_place(path, temp, data):
         except PermissionError:
             # Windows replaces no file that a program has open, and may still let it be written.
             pass
+    _write_in_place(path, data)
+
+
+def _write_in_place(path, data):
+    """Gives the file at `path` the bytes `data` without replacing it."""
     with open(path, "r+b" if os.path.exists(path) else "wb") as f:
+        # Before the write: Windows shortens no file that a program has mapped into memory.
+        f.truncate(len(data))
         f.write(data)
-        f.truncate()
 
 
 def write_files(files):
@@ -88,8 +94,7 @@ def _restore(replaced):
             if old is None and now is not None:
                 os.remove(real)
             elif now != old:
-                with open(real, "wb") as f:
-                    f.write(old)
+                _write_in_place(real, old)
         except OSError:
             failed.append(path)
     return failed
