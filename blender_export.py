@@ -10781,13 +10781,13 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             # The donor's tag; `rewrite_phy` tags every solid of a file with more than one.
             try:
                 more, bad = _piece_ledges(pieces, scale, pose, _keep_phy_choice())
-                dents += [(name, label, n, c) for name, n, c in bad]
+                dents += [("%s (solid %r)" % (name, label), n, c) for name, n, c in bad]
                 surf, bad = hull_surface(o, scale, s.dummy[8:], with_dents_filled=True,
                                          phy_choice=_keep_phy_choice(),
                                          move=pose[fb] if moved else None, pieces=more)
             except _HullsNotWritten:
                 return {}
-            dents += [(o.name, label, n, c) for n, c in bad]
+            dents += [("%s (solid %r)" % (o.name, label), n, c) for n, c in bad]
             if surf is not None and phy_mod.surface_bytes(surf) != phy_mod.surface_bytes(s):
                 out["surfaces"][k] = surf
                 if "volume" in kv and "volume" not in vals:
