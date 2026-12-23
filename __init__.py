@@ -2235,7 +2235,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 if i < len(was) and getattr(self, prop) != was[i]:
                     context.scene[_ASKED[prop]] = getattr(self, prop)
         target = self.target
-        blender_panel.sync_armature_events(obj, with_copies=self.add_new)
+        blender_panel.sync_armature_events(obj, with_new=self.add_new)
         try:
             _set_answers(self, context)
             m = mdl.Mdl(src)
@@ -2317,6 +2317,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     actions = {blender_export.resolve_target(
                         m, act, "" if target == ACTIVE else target): act}
                     adds = [a for a in adds if a is not act]
+            if adds and not self.add_new:
+                blender_panel.sync_armature_events(obj, with_new=True)
             # Writing an animation and removing it in the same pass is contradictory, and
             # appending its action back is worse: the delete runs last and would leave the
             # file holding a fresh copy of what was asked to go.
@@ -4016,7 +4018,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                 self.write_vmt, self.write_tth))
 
         _set_answers(self, context)
-        blender_panel.sync_armature_events(obj, with_copies=True)
+        blender_panel.sync_armature_events(obj, with_new=True)
         try:
             with blender_export.placed(meshes, obj) as moved:
                 hull = blender_scratch.fit_hull(meshes, self.scale) if self.fit_hull else None

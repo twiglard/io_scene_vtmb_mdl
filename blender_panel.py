@@ -3596,6 +3596,14 @@ def _stamped_markers(act):
     stamp = list(act.get(EVENT_MARKERS) or ())
     rows = [tuple(stamp[i:i + 3]) for i in range(2, len(stamp), 3)]
     marks, now = _markers(act), {}
+    # Blender's Shift+D puts the copies before the other markers and M adds a marker after
+    # them. The stamped markers stay consecutive until one is deleted.
+    ids, was = [int(mk.name[6:]) for mk in marks], [row[0] for row in rows]
+    runs = [k for k in range(len(marks) - len(rows) + 1) if ids[k:k + len(rows)] == was]
+    if runs:
+        k = max(runs, key=lambda k: (sum(mk.frame == row[1]
+                                         for mk, row in zip(marks[k:], rows)), k))
+        return stamp[:2], [row + (mk,) for row, mk in zip(rows, marks[k:])]
     for eid in {row[0] for row in rows}:
         was = [n for n, row in enumerate(rows) if row[0] == eid]
         left = [mk for mk in marks if int(mk.name[6:]) == eid]
@@ -3610,9 +3618,10 @@ def _stamped_markers(act):
     return stamp[:2], [row + (now.get(n),) for n, row in enumerate(rows)]
 
 
-def _event_cycles(act, events):
+def _event_cycles(act, events, outside=None):
     """Each event's cycle. A marker the user moved moves its event. Every other event keeps
-    its share of the action's length when the keys are retimed."""
+    its share of the action's length when the keys are retimed. `outside` gets (event id,
+    frame) of each marker moved off the action's frames."""
     cycles = [float(e.get("cycle") or 0.0) for e in events]
     span, rows = _stamped_markers(act)
     rows = [row for row in rows if row[2]]
@@ -3626,6 +3635,8 @@ def _event_cycles(act, events):
         if (mk is not None and mk.frame != at[1]
                 and abs(mk.frame - blender_export.event_frame(act, cycles[k])) > slack):
             cycles[k] = min(1.0, max(0.0, (mk.frame - first) / float(max(1, last - first))))
+            if outside is not None and not first <= mk.frame <= last:
+                outside.append((at[0], mk.frame))
     return cycles
 
 
@@ -3640,16 +3651,20 @@ def _sync_markers(act, event_lists):
             ("event %d" % int(e.get("event") or 0),
              blender_export.event_frame(act, float(e.get("cycle") or 0.0))) for e in events)
     span, rows = _stamped_markers(act)
-    ours = ([row[3] for row in rows if row[2] and row[3] is not None] if span
-            else _markers(act))
+    if span:
+        ours = [row[3] for row in rows if row[2] and row[3] is not None]
+    else:
+        ours = _markers(act) if act.get("vtmb_source") else []
+    users = [mk for mk in _markers(act) if mk not in ours]
     placed, moved = set(), []
     for name, frame in want.elements():
-        mk = next((mk for mk in ours if (mk.name, mk.frame) == (name, frame)), None)
-        if mk is None:
+        found = next(((marks, mk) for marks in (ours, users) for mk in marks
+                      if (mk.name, mk.frame) == (name, frame)), None)
+        if found is None:
             moved.append((name, frame))
         else:
-            ours.remove(mk)
-            placed.add(mk.as_pointer())
+            found[0].remove(found[1])
+            placed.add(found[1].as_pointer())
     for name, frame in moved:
         mk = next((mk for mk in ours if mk.name == name), None)
         if mk is None:
@@ -3682,17 +3697,46 @@ def _sharing_armatures(act, arm_obj=None):
             if o.type == "ARMATURE" and is_sharing(o) and _action_seqs(o, act)]
 
 
-def _sync_events(arm_obj, act):
+def _sync_events(arm_obj, act, outside=None):
     """Move the events whose marker the user moved, then every marker to its event's frame."""
     lists = [[e for _k, seq in _action_seqs(o, act) for e in seq.get("events") or ()]
              for o in _sharing_armatures(act, arm_obj)]
     if not any(lists) and not _markers(act):
         return
     for events in lists:
-        for e, cycle in zip(events, _event_cycles(act, events)):
+        for e, cycle in zip(events, _event_cycles(act, events, outside)):
             if float(e.get("cycle") or 0.0) != cycle:
                 e["cycle"] = cycle
     _sync_markers(act, lists)
+
+
+def _add_marker_events(arm_obj, act, outside):
+    """Add an event for each marker the user put on the action and named like one, with the
+    type and options of the nearest event of its id, which a duplicated marker had."""
+    events = {row[3].as_pointer() for row in _stamped_markers(act)[1]
+              if row[2] and row[3] is not None}
+    marks = [mk for mk in _markers(act) if mk.as_pointer() not in events]
+    if not marks:
+        return
+    first, last = blender_export.action_frames(act)
+    cycles = [min(1.0, max(0.0, (mk.frame - first) / float(max(1, last - first))))
+              for mk in marks]
+    for o in _sharing_armatures(act, arm_obj):
+        seqs = _action_seqs(o, act)
+        known, added = [dict(e) for _k, seq in seqs for e in seq.get("events") or ()], []
+        for mk, cycle in zip(marks, cycles):
+            eid = int(mk.name[6:])
+            like = min((e for e in known if int(e.get("event") or 0) == eid),
+                       key=lambda e: abs(float(e.get("cycle") or 0.0) - cycle),
+                       default={"type": 0, "options": ""})
+            added.append({**like, "event": eid, "cycle": cycle})
+        k, seq = seqs[0]
+        _write_events(o, k, [dict(e) for e in seq.get("events") or ()] + added)
+    for mk, cycle in zip(marks, cycles):
+        if not first <= mk.frame <= last:
+            outside.append((int(mk.name[6:]), mk.frame))
+            mk.frame = blender_export.event_frame(act, cycle)
+    _sync_events(arm_obj, act)
 
 
 def _share_new_sequences(arm_obj):
@@ -3708,31 +3752,40 @@ def _share_new_sequences(arm_obj):
             _write_events(arm_obj, _action_seqs(arm_obj, act)[0][0], [dict(e) for e in events])
 
 
-def _give_copies_sequences(arm_obj):
-    """Give each copied action of `arm_obj` that took events along a sequence with them."""
+def _give_marked_actions_sequences(arm_obj, with_new):
+    """Give each action of `arm_obj` that has event markers and no sequence one, those that no
+    animation of its file has only with `with_new`. An imported action with the addon's own
+    markers had a sequence, which the user removed."""
     own = arm_obj.get(blender_import.IMPORT)
     for act in [*blender_export.actions_made_here(arm_obj)[0],
                 *(a for a in bpy.data.actions if a.get("vtmb_source")
                   and a.get(blender_import.IMPORT) == own)]:
-        if (act.get(EVENT_MARKERS) and not _action_seqs(arm_obj, act)
-                and can_have_new_sequence(arm_obj, act) and _copied_events(arm_obj, act)):
+        if (_markers(act) and not _action_seqs(arm_obj, act)
+                and can_have_new_sequence(arm_obj, act)
+                and (not act.get(EVENT_MARKERS)
+                     if _stash_name(arm_obj, act) == act.get("vtmb_anim_name") else with_new)):
             _add_first_sequence(arm_obj, act)
 
 
-def sync_armature_events(arm_obj, with_copies):
-    """`_sync_events` over every action whose events `arm_obj` holds, for an export, which with
-    `with_copies` adds the copied actions."""
+def sync_armature_events(arm_obj, with_new):
+    """Bring the events `arm_obj` holds and their markers together, for an export, which with
+    `with_new` adds the actions no animation of the file has. [(action, event id, frame)] of
+    each marker that was off its action's frames, whose event is on the nearest of them."""
     _follow_renamed_actions(arm_obj)
     _share_new_sequences(arm_obj)
-    if with_copies:
-        _give_copies_sequences(arm_obj)
+    _give_marked_actions_sequences(arm_obj, with_new)
+    out = []
     names = {str(seq["blends"][0][0]) for seq in arm_obj.get("vtmb_sequences") or ()
              if seq.get("events") and seq.get("blends") and seq["blends"][0]}
     for act in bpy.data.actions:
         if ((_markers(act) or names & {act.name, act.get("vtmb_anim_name")})
                 and _action_seqs(arm_obj, act)
                 and arm_obj in _sharing_armatures(act, _action_armature(bpy.context, act))):
-            _sync_events(arm_obj, act)
+            outside = []
+            _sync_events(arm_obj, act, outside)
+            _add_marker_events(arm_obj, act, outside)
+            out += [(act, *at) for at in dict.fromkeys(outside)]
+    return out
 
 
 def include_event_markers(arm_obj):
