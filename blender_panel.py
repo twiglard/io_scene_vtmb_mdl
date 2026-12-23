@@ -81,12 +81,29 @@ def _mode_set(action, index):
         action[blender_export.MODE_ATTR] = MODE_ITEMS[index][0]
 
 
+def _seq_flags(action):
+    """The action's own sequence flags, else those the export keeps for it: the flags of the
+    first sequence that plays its animation."""
+    if action.get("vtmb_seq_flags") is not None:
+        return int(action["vtmb_seq_flags"])
+    arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and o.get("vtmb_sequences")]
+    first = _action_armature(bpy.context, action)
+    arms.sort(key=lambda o: (o != first, action not in blender_export.armature_actions(o)))
+    for arm_obj in arms:
+        name = _stash_name(arm_obj, action)
+        for seq in arm_obj["vtmb_sequences"]:
+            if (seq["action"] == action if seq.get("action") is not None
+                    else name is not None and any(name in col for col in seq.get("blends") or ())):
+                return int(seq.get("flags") or 0)
+    return 0
+
+
 def _loops_get(action):
-    return bool(int(action.get("vtmb_seq_flags") or 0) & 1)
+    return bool(_seq_flags(action) & 1)
 
 
 def _loops_set(action, value):
-    flags = int(action.get("vtmb_seq_flags") or 0)
+    flags = _seq_flags(action)
     action["vtmb_seq_flags"] = (flags | 1) if value else (flags & ~1)
 
 
@@ -126,20 +143,20 @@ SEQ_FLAGS_DRAWN = 0x0001 | sum(bit for _a, bit, _n, _d in SEQ_FLAG_BITS)
 
 
 def _seq_bit_get(action, bit):
-    return bool(int(action.get("vtmb_seq_flags") or 0) & bit)
+    return bool(_seq_flags(action) & bit)
 
 
 def _seq_bit_set(action, bit, value):
-    flags = int(action.get("vtmb_seq_flags") or 0)
+    flags = _seq_flags(action)
     action["vtmb_seq_flags"] = (flags | bit) if value else (flags & ~bit)
 
 
 def _seq_other_get(action):
-    return int(action.get("vtmb_seq_flags") or 0) & ~SEQ_FLAGS_DRAWN
+    return _seq_flags(action) & ~SEQ_FLAGS_DRAWN
 
 
 def _seq_other_set(action, value):
-    flags = int(action.get("vtmb_seq_flags") or 0)
+    flags = _seq_flags(action)
     action["vtmb_seq_flags"] = (flags & SEQ_FLAGS_DRAWN) | (int(value) & ~SEQ_FLAGS_DRAWN)
 
 
@@ -4720,7 +4737,7 @@ class VTMB_OT_add_sequence(bpy.types.Operator):
         # A tail field left out is one `_apply_seq_tail` skips on a None, so
         # `add_sequence`'s own template stands.
         stash.append({"new": 1, "action": act, "label": name, "activity": "",
-                      "flags": int(act.get("vtmb_seq_flags") or 0),
+                      "flags": _seq_flags(act),
                       "groupsize": [1, 1], "blends": [[anim]],
                       "events": [], "params": [], "autolayers": []})
         _write_stash(arm_obj, stash)
