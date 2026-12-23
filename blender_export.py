@@ -5612,6 +5612,51 @@ def armature_actions(arm_obj):
     return list(dict.fromkeys(out))
 
 
+def is_keying_bones(action, bones):
+    """Whether a curve of the action is on one of the bone names `bones`, or on any bone where
+    `bones` is None."""
+    from . import blender_import
+    for fc in blender_import.action_fcurves(action):
+        if fc.data_path.startswith('pose.bones["'):
+            end = fc.data_path.find('"]', 12)
+            # A malformed path counts as a match: dropping the action would be a silent
+            # narrowing, and exporting one too many is visible in the count.
+            if bones is None or end < 0 or fc.data_path[12:end] in bones:
+                return True
+    return False
+
+
+def actions_made_here(arm_obj):
+    """([the actions made in Blender for `arm_obj`], [those that another armature with the bones
+    they key could own as well]). An action belongs to the armatures that play it, whose
+    sequence list has it or after which Blender named its slot, else to one with its bones."""
+    if arm_obj is None:
+        return [], []
+    played = armature_actions(arm_obj)
+    mine = {b.name for b in arm_obj.data.bones}
+    others = [o for o in bpy.data.objects
+              if o.type == "ARMATURE" and o != arm_obj and o.users_scene]
+
+    def is_owner(o, act):
+        return (act in armature_actions(o) or "OB" + o.name in slots
+                or any(seq.get("action") == act for seq in o.get("vtmb_sequences") or ()))
+
+    own, unclear = [], []
+    for act in bpy.data.actions:
+        if act in played:
+            own.append(act)
+            continue
+        if act.get("vtmb_source") or not is_keying_bones(act, mine):
+            continue
+        slots = {slot.identifier for slot in getattr(act, "slots", ())}
+        if is_owner(arm_obj, act):
+            own.append(act)
+        elif not any(is_owner(o, act) for o in others):
+            shared = any(is_keying_bones(act, {b.name for b in o.data.bones}) for o in others)
+            (unclear if shared else own).append(act)
+    return own, unclear
+
+
 def skipped_actions(arm_obj, source):
     """The armature's actions an export of `source` leaves out, by `from_another_file`."""
     return [a for a in armature_actions(arm_obj) if from_another_file(a, source)]
@@ -5815,9 +5860,10 @@ def match_indices(anim_names, source, arm_obj=None):
     `kept` being the action that took the slot or None when the animation is left alone.
 
     `addable` is the same actions the `anim is None` rows name, as objects rather than
-    names: an action of this file's that matches no animation of it, and one the armature
-    plays that claims nothing at all. Those are exactly the ones an append can take, and
-    they are collected here so the rule lives in one place rather than in the dialog.
+    names: an action of this file's that matches no animation of it, and one made here
+    (`actions_made_here`) that claims nothing at all. Those are exactly the ones an append
+    can take, and they are collected here so the rule lives in one place rather than in the
+    dialog.
 
     Takes names rather than an Mdl so the dialog can call it every redraw off its cached
     list.
@@ -5855,7 +5901,7 @@ def match_indices(anim_names, source, arm_obj=None):
     # candidate above and would otherwise be dropped without appearing anywhere at all.
     seen = set(found.values()) | {a for a in loose}
     named_out = {u[1] for u in unwritten}
-    for act in armature_actions(arm_obj):
+    for act in actions_made_here(arm_obj)[0]:
         if act not in seen and act.name not in named_out \
                 and not from_another_file(act, source):
             unwritten.append((None, act.name, None))

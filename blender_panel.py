@@ -4491,7 +4491,7 @@ def _file_anims(arm_obj):
             continue
         out.append(str(act.get("vtmb_anim_name") or act.name))
     # Those the next export adds.
-    out += [a.name for a in blender_export.armature_actions(arm_obj)
+    out += [a.name for a in blender_export.actions_made_here(arm_obj)[0]
             if a.get("vtmb_source") is None]
     out += [str(x["blends"][0][0]) for x in arm_obj.get("vtmb_sequences") or ()
             if x.get("action") is not None]

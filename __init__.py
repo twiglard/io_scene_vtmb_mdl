@@ -547,6 +547,17 @@ def _report_other_characters(op, acts, donor=False):
                      "Assign one to this armature or add it as an NLA strip to write it"))
 
 
+def _report_unclear_owner(op, arm_obj):
+    """Name the actions made in Blender that another armature could own as well."""
+    acts = blender_export.actions_made_here(arm_obj)[1]
+    if acts:
+        op.report({"WARNING"},
+                  "not written, since several armatures have the bones keyed there and none plays "
+                  "it: %s. To write one, assign it to %s or add it as an NLA strip there%s"
+                  % (blender_export.listed(a.name for a in acts), arm_obj.name,
+                     "" if op.add_new else ", and tick Add the rest as new"))
+
+
 def _report_restored_normals(op, objs):
     """Report the exported `objs` whose custom normals a transform of the mesh bent."""
     for obj in objs:
@@ -788,6 +799,15 @@ def _appends_active(op, act, adds):
     return op.target == ACTIVE and op.add_new and act in adds
 
 
+def _new_animations(op, arm_obj, addable):
+    """The actions Add the rest as new adds. Beside a Replace of one action, those made here
+    have to be played by the armature."""
+    if op.target in (ALL, NONE):
+        return list(addable)
+    played = blender_export.armature_actions(arm_obj)
+    return [a for a in addable if a in played or a.get("vtmb_source")]
+
+
 def _active_lands(op, context, act):
     """How the export writes the active action, by the tests execute() makes: "replace"
     over an animation of the file, "append" as a new one, None where it is not written."""
@@ -796,7 +816,7 @@ def _active_lands(op, context, act):
         return None
     found, _unwritten, addable = blender_export.match_indices(
         [n for n, _ in _base_anims(path)], path, _export_armature(context))
-    adds = addable if op.add_new else []
+    adds = _new_animations(op, _export_armature(context), addable) if op.add_new else []
     if op.target == ALL:
         return "replace" if act in found.values() else ("append" if act in adds else None)
     if _appends_active(op, act, adds):
@@ -2083,6 +2103,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         box.label(text="    " + blender_export.unwritten_line(*u))
                     if len(rest) > 3:
                         box.label(text="    and %d more" % (len(rest) - 3))
+                unclear = blender_export.actions_made_here(_export_armature(context))[1]
+                if unclear:
+                    _pair(box, "armature unclear", "%d action%s, not written" % (
+                        len(unclear), "" if len(unclear) == 1 else "s"), icon="ERROR")
+                    for a in unclear[:3]:
+                        box.label(text="    " + a.name)
+                    if len(unclear) > 3:
+                        box.label(text="    and %d more" % (len(unclear) - 3))
             elif self.target != NONE and act is None:
                 box.label(text="no action is assigned: set Replace to Nothing to write "
                                "the meshes alone", icon="ERROR")
@@ -2213,7 +2241,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             m = mdl.Mdl(src)
             m.exported_armature = obj
             matched, unwritten, addable = blender_export.match_actions(m, src, obj)
-            adds = list(addable) if self.add_new else []
+            adds = _new_animations(self, obj, addable) if self.add_new else []
             ad = obj.animation_data
             act = ad.action if ad else None
             if target not in (ALL, NONE) and act is None:
@@ -2391,6 +2419,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
         _report_unwritable(self, r.get("unwritable"))
+        if target == ALL or self.add_new and target == NONE:
+            _report_unclear_owner(self, obj)
         if target != NONE:
             written = set(actions.values()) | set(adds)
             if chained_actions == "write":
@@ -3647,19 +3677,8 @@ def _scratch_actions(arm_obj=None):
     others = [] if arm_obj is None else blender_export.other_characters_actions(arm_obj)
     played = blender_export.armature_actions(arm_obj)
     for a in [a for a in bpy.data.actions if a not in others]:
-        if a in played:
+        if a in played or blender_export.is_keying_bones(a, have):
             out.append(a)
-            continue
-        for fc in blender_import.action_fcurves(a):
-            path = fc.data_path
-            if not path.startswith('pose.bones["'):
-                continue
-            end = path.find('"]', 12)
-            # A malformed path counts as a match: dropping the action would be a silent
-            # narrowing, and exporting one too many is visible in the count.
-            if have is None or end < 0 or path[12:end] in have:
-                out.append(a)
-                break
     return out
 
 
