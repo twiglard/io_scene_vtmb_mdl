@@ -1901,8 +1901,11 @@ class VTMB_OT_add_mouth(bpy.types.Operator):
                 and context.active_bone is not None and not obj.get("vtmb_mouth"))
 
     def execute(self, context):
-        context.object["vtmb_mouth"] = {"bone": context.active_bone.name,
-                                        "forward": [0.0, -1.0, 0.0], "flex": "mouth"}
+        bone = context.active_bone.name
+        mouth = {"bone": bone, "forward": [0.0, -1.0, 0.0], "flex": "mouth"}
+        blender_export.set_bone_stamp(mouth, "bone_stamp",
+                                      blender_export.bone_stamp(context.object, bone))
+        context.object["vtmb_mouth"] = mouth
         return {"FINISHED"}
 
 
@@ -2069,12 +2072,42 @@ def _lid_side(obj):
     return "other"
 
 
+def _name_now(arm_obj, name, stamp):
+    """What Blender calls the bone a stash calls `name` now, or `name` where it has none."""
+    pb, _was = blender_export.stashed_bone(arm_obj, name, stamp)
+    return name if pb is None else pb.name
+
+
+# The bone picker of each chain on a bone, as `SpringChain.nth` counts them from 1.
+SPRING_END_PROPS = tuple("vtmb_spring_end_bone" + ("" if n == 1 else "_%d" % n)
+                         for n in range(1, blender_export.SPRING_MASK_BITS + 1))
+
+
+def _spring_end_get(nth):
+    def get(self):
+        chain = blender_export.SpringChain(self, nth)
+        end = str(chain.get("vtmb_spring_end") or "")
+        return end and _name_now(self.id_data, end, chain.get("vtmb_spring_end_stamp"))
+    return get
+
+
+def _spring_end_set(nth):
+    def put(self, v):
+        chain = blender_export.SpringChain(self, nth)
+        chain["vtmb_spring_end"] = v
+        blender_export.set_bone_stamp(chain, "vtmb_spring_end_stamp",
+                                      blender_export.bone_stamp(self.id_data, v))
+    return put
+
+
 def _mouth_get(key):
     def get(self):
         m = self.get("vtmb_mouth")
         v = m.get(key) if m else None
         if key == "forward":
             return tuple(float(x) for x in v) if v is not None and len(v) == 3 else (0.0,) * 3
+        if key == "bone" and v:
+            return _name_now(self, str(v), m.get("bone_stamp"))
         return str(v or "")
     return get
 
@@ -2087,6 +2120,8 @@ def _mouth_set(key):
         # A copy, not the group: every reassignment of the key frees what it held.
         d = m.to_dict()
         d[key] = [float(x) for x in v] if key == "forward" else str(v)
+        if key == "bone":
+            blender_export.set_bone_stamp(d, "bone_stamp", blender_export.bone_stamp(self, v))
         self["vtmb_mouth"] = d
     return put
 
@@ -4337,13 +4372,15 @@ class VTMB_PT_bone(bpy.types.Panel):
                 # so saying so beats an empty box that reads as "no end bone".
                 col.label(text="ends where the file says -- this scene has never named a bone")
             else:
-                col.prop_search(chain.bone, chain.path("vtmb_spring_end"),
-                                *bone_search(context.object), text="Ends at")
+                picker = (SPRING_END_PROPS[chain.nth - 1] if chain.nth <= len(SPRING_END_PROPS)
+                          else chain.path("vtmb_spring_end"))
+                col.prop_search(chain.bone, picker, *bone_search(context.object),
+                                text="Ends at")
                 end = str(chain["vtmb_spring_end"])
-                eb = blender_export.spring_end_bone(context.object, end) if end else None
-                if eb is not None and eb.name != end:
+                now = _name_now(context.object, end, chain.get("vtmb_spring_end_stamp"))
+                if end and now != end:
                     col.label(text="%r is now called %r, which the export writes"
-                                   % (end, eb.name), icon="INFO")
+                                   % (end, now), icon="INFO")
                 col.label(text="empty runs the chain first-child to the leaf")
             off = chain.get("vtmb_spring_disabled")
             if off is None:
@@ -5023,6 +5060,11 @@ def register_props():
         description="What a re-export does with this action's travel. Not set leaves it "
                     "to the export dialog, which reads the animation this action came "
                     "from -- a block in the file means the engine carries it")
+    for _n, _attr in enumerate(SPRING_END_PROPS, 1):
+        setattr(bpy.types.PoseBone, _attr, bpy.props.StringProperty(
+            name="Ends at", description="The last bone of the chain, which has to be below "
+                                        "the bone it starts at",
+            get=_spring_end_get(_n), set=_spring_end_set(_n)))
     bpy.types.PoseBone.vtmb_from_root = bpy.props.BoolProperty(
         name="Rotation from root", get=_from_root_get, set=_from_root_set,
         description="Bit 0x2 of the bone flags. The engine composes this bone's world "
@@ -5098,5 +5140,6 @@ def unregister_props():
                  *(a for a, _b, _n, _d in SEQ_FLAG_BITS)):
         if hasattr(bpy.types.Action, attr):
             delattr(bpy.types.Action, attr)
-    if hasattr(bpy.types.PoseBone, "vtmb_from_root"):
-        del bpy.types.PoseBone.vtmb_from_root
+    for attr in (*SPRING_END_PROPS, "vtmb_from_root"):
+        if hasattr(bpy.types.PoseBone, attr):
+            delattr(bpy.types.PoseBone, attr)

@@ -387,6 +387,53 @@ def _one_claimant(was, names):
     return own[0] if len(own) == 1 else None
 
 
+def bone_stamp(arm_obj, name):
+    """What a stash naming the armature's bone `name` keeps beside that name, to know the bone
+    after a rename: [`name`, the bone's name in the file]. None for a bone without the import's
+    stamp and for a copy."""
+    pb = arm_obj.pose.bones.get(name)
+    was = str(pb.get("vtmb_bone_name") or "") if pb is not None else ""
+    if not was or _one_claimant(was, _stash_claims(arm_obj)[was]) != name:
+        return None
+    return [name, was]
+
+
+def stamped_name(name, stamp):
+    """The file's name of the bone a stash calls `name`, off the `bone_stamp` kept beside it.
+    None where there is none, or a script has set another name since."""
+    stamp = [str(x) for x in stamp or ()]
+    return stamp[1] if len(stamp) == 2 and stamp[0] == name else None
+
+
+def set_bone_stamp(row, key, stamp):
+    """`row[key]` set to the `bone_stamp` `stamp`, or removed where that is None."""
+    if stamp is not None:
+        row[key] = stamp
+    elif key in row:
+        del row[key]
+
+
+def stashed_bone(arm_obj, name, stamp, record_bone=None):
+    """(the pose bone that a spring bone chain's end or the mouth is on, or None where it was
+    deleted, the name to look a deleted one up by).
+
+    `name` is what the scene keeps and `stamp` the `bone_stamp` beside it. Without a stamp,
+    `name` is the file's where the imported record is on `record_bone` of that name, else
+    Blender's, else the file's.
+    """
+    bones = arm_obj.pose.bones
+    was = stamped_name(name, stamp)
+    if was is None and name != record_bone and name in bones:
+        return bones[name], name
+    was = was or name
+    names = _stash_claims(arm_obj).get(was)
+    if names:
+        got = _one_claimant(was, names)
+        return (None if got is None else bones[got]), was
+    pb = bones.get(was)
+    return (None if pb is None or pb.get("vtmb_bone_name") else pb), was
+
+
 def duplicate_bones(m, arm_obj):
     """[(pose bone, the file bone it says it came from)] for the copies that are not it.
 
@@ -567,11 +614,18 @@ def deleted_bone_names(m, arm_obj, deleted):
     left = deleted - literal - set(out.values())
     # Import stashes and typed names, which a rename does not follow.
     known = set(_stash_claims(arm_obj)) | {b.name for b in m.bones}
-    typed = [chain.get("vtmb_spring_end") for pb in arm_obj.pose.bones
-             for chain in bone_spring_chains(pb)]
-    typed += [kb.get("bone") for s in arm_obj.get("vtmb_sequences") or ()
-              for kb in s.get("knockbacks") or ()]
-    typed.append((arm_obj.get("vtmb_mouth") or {}).get("bone"))
+    typed = [kb.get("bone") for s in arm_obj.get("vtmb_sequences") or ()
+             for kb in s.get("knockbacks") or ()]
+    mouth = arm_obj.get("vtmb_mouth") or {}
+    for name, stamp in [(mouth.get("bone"), mouth.get("bone_stamp"))] + [
+            (chain.get("vtmb_spring_end"), chain.get("vtmb_spring_end_stamp"))
+            for pb in arm_obj.pose.bones for chain in bone_spring_chains(pb)]:
+        was = stamped_name(name, stamp)
+        if was is None:
+            typed.append(name)
+        elif was in left and name not in dbs and name not in deleted:
+            out[str(name)] = was
+            left.discard(was)
     held |= {str(x) for x in typed if x and x not in dbs and x not in known}
     for names in (held, groups):
         names = names - deleted - set(out)
@@ -648,7 +702,7 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
 
     A renamed bone's `vtmb_bone_names_earlier` holds its former names, which an include file
     of the same model still has."""
-    added, gone = getattr(m, "added", ()), getattr(m, "gone", ())
+    added, gone, renamed = getattr(m, "added", ()), getattr(m, "gone", ()), {}
     for was, now in zip(m.bones, d.bones):
         pb = arm_obj.pose.bones.get(now.name)
         stamp = None if pb is None else pb.get("vtmb_bone_name")
@@ -659,29 +713,36 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
         else:
             pb["vtmb_bone_names_earlier"] = [
                 *[str(x) for x in pb.get("vtmb_bone_names_earlier") or ()], str(stamp)]
+            renamed[str(stamp)] = now.name
         pb["vtmb_bone_name"] = now.name
 
-    def written_name(name, k):
-        """What a stash saying `name` has to say, its record being on bone `k`."""
-        if anim_only and name not in gone and not (
-                0 <= k < len(m.bones) and m.bones[k].name == name):
-            return name
-        return d.bones[k].name if 0 <= k < len(d.bones) else ""
-
-    def update_bone(row, k):
-        """Sets the bone of the stash `row`. True where that changed it, the record's values
-        in the bone's own space then being the ones to keep."""
-        name = str(row.get("bone") or "")
-        now = written_name(name, k) if name else ""
-        if now == name:
+    def update_bone(row, k, key="bone", stamp_key=None):
+        """Sets the bone of the stash `row`, whose record is on bone `k`. True where that
+        changed it, the record's values in the bone's own space then being the ones to
+        keep."""
+        name = str(row.get(key) or "")
+        if not name:
             return False
-        row["bone"] = now
+        stamped = stamped_name(name, row.get(stamp_key)) if stamp_key else None
+        was = stamped or name
+        if anim_only and was not in gone and not (
+                0 <= k < len(m.bones) and m.bones[k].name == was):
+            if stamped:
+                row[stamp_key] = [name, renamed.get(stamped, stamped)]
+            return False
+        now = d.bones[k].name if 0 <= k < len(d.bones) else ""
+        if stamp_key:
+            set_bone_stamp(row, stamp_key, bone_stamp(arm_obj, now))
+        if now == name and was not in gone:
+            return False
+        row[key] = now
         return True
 
     mouth = arm_obj.get("vtmb_mouth")
     if d.mouths and mouth:
         k, *forward = struct.unpack_from("<i3f", d.mouths[0].raw, 0)
-        if update_bone(mouth, k) and mouth.get("forward") is not None:
+        if (update_bone(mouth, k, stamp_key="bone_stamp")
+                and mouth.get("forward") is not None):
             mouth["forward"] = forward
     stamps = scene.get("spring_stamps") or {
         (c.name, c.nth): k for k, c in spring_chains(arm_obj)[0].items()}
@@ -689,7 +750,7 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
         chain = SpringChain(arm_obj.pose.bones[name], nth)
         if k < len(d.springbones) and chain.get("vtmb_spring_end"):
             end = struct.unpack_from("<i", d.springbones[k].raw, 0x04)[0]
-            chain["vtmb_spring_end"] = written_name(str(chain["vtmb_spring_end"]), end)
+            update_bone(chain, end, "vtmb_spring_end", "vtmb_spring_end_stamp")
     # Where the number of sequences moved, `_restamp_sequences` stashes the file's anew.
     stash = arm_obj.get("vtmb_sequences") or ()
     recs = d.seqs
@@ -6224,7 +6285,7 @@ SPRING_KEYS = ((0x08, "vtmb_spring_unk08", "unk08"),
 # `vtmb_spring_removed` is the tombstone that says drop the record -- deleting the keys
 # cannot, an unclaimed record being carried verbatim.
 SPRING_ALL = ("vtmb_spring_index", "vtmb_spring_new", "vtmb_spring_removed",
-              "vtmb_spring_end",
+              "vtmb_spring_end", "vtmb_spring_end_stamp",
               "vtmb_spring_disabled") + tuple(k for _a, k, _f in SPRING_KEYS)
 
 
@@ -6269,9 +6330,11 @@ class SpringChain(object):
 
 def spring_record_keys(m, s):
     """{key: value} an import stamps for the spring bone chain record `s` of `m`."""
-    out = {"vtmb_spring_index": s.index,
-           "vtmb_spring_end": m.bones[s.endbone].name if 0 <= s.endbone < len(m.bones) else "",
+    end = m.bones[s.endbone].name if 0 <= s.endbone < len(m.bones) else ""
+    out = {"vtmb_spring_index": s.index, "vtmb_spring_end": end,
            "vtmb_spring_disabled": bool(s.disabled)}
+    if end:
+        out["vtmb_spring_end_stamp"] = [end, end]
     out.update((key, getattr(s, field)) for _at, key, field in SPRING_KEYS)
     return out
 
@@ -6311,20 +6374,6 @@ def spring_start(k, have, off):
         _ask_to_switch_spring_on(k)
         return start
     return -1 - start
-
-
-def spring_end_bone(arm_obj, end):
-    """The pose bone a stored spring end means: the one Blender calls `end`, else the one
-    whose `vtmb_bone_name` says it was `end` in the file, else None.
-
-    The end is stored as a name, the picker offers Blender's names, and Blender has no
-    rename event to rewrite the key with, so either kind of name can be standing there.
-    """
-    pb = arm_obj.pose.bones.get(end)
-    if pb is not None:
-        return pb
-    hits = [p for p in arm_obj.pose.bones if str(p.get("vtmb_bone_name") or "") == end]
-    return hits[0] if len(hits) == 1 else None
 
 
 def spring_endbone(k, start, end, m, have):
@@ -6511,11 +6560,9 @@ def apply_springbones(d, m, arm_obj):
             want = have
         elif end:
             # `m.bones` keeps the file's names, so the end resolves through `bone_map`.
-            if 0 <= have < len(m.bones) and m.bones[have].name == end and end in bmap:
-                eb = arm_obj.pose.bones[bmap[end]]
-            else:
-                eb = spring_end_bone(arm_obj, str(end))
-            fname = str(end) if eb is None else file_names.get(eb.name, str(end))
+            eb, was = stashed_bone(arm_obj, str(end), chain.get("vtmb_spring_end_stamp"),
+                                   m.bones[have].name if 0 <= have < len(m.bones) else None)
+            fname = was if eb is None else file_names.get(eb.name, eb.name)
             if eb is not None and eb.name != end:
                 out["end_renamed"].append((k, str(end), eb.name))
             # +0x00 carries the start bone as -1-bone when the chain starts disabled, and
@@ -9059,6 +9106,19 @@ def _eye_pairs(recs, want):
     return [(i, rec, claim.get(i)) for i, rec in enumerate(recs)]
 
 
+def _mouth_bone(m, arm_obj, mouth, record_bone=None):
+    """(the index in `m` of the bone the `vtmb_mouth` stash is on, or None, the 3x4 to that
+    bone's space where a deleted bone's mouth passed to it, else None)."""
+    bmap, moved = bone_map(m, arm_obj), None
+    pb, was = stashed_bone(arm_obj, str(mouth["bone"]), mouth.get("bone_stamp"), record_bone)
+    if pb is not None:
+        name = {v: k for k, v in bmap.items()}.get(pb.name, pb.name)
+    else:
+        name, at = _passed_to(m, bmap, was)
+        moved = at if name != was else None
+    return next((b.index for b in m.bones if b.name == name), None), moved
+
+
 def _apply_mouth(d, m, arm_obj, out):
     """The one mstudiomouth_t, written only where the scene says something else.
 
@@ -9089,14 +9149,9 @@ def _apply_mouth(d, m, arm_obj, out):
     # A key absent means the scene never said, so the file's own value stands -- the rule
     # a spring bone's end bone and an out-of-range blend cell already follow.
     bone = str(mouth.get("bone") or "")
-    bi, name = have[0], bone
-    # The import stashes the file's name and the panel's picker Blender's, and after a rename
-    # either can be the name of another bone too.
-    if bone and bone != file_bone:
-        name, moved = _passed_to(m, bone_map(m, arm_obj), bone)
-        bi = bone_indices(m, arm_obj).get(bone) if name == bone else None
-        if bi is None:
-            bi = next((b.index for b in m.bones if b.name == name), None)
+    bi, moved = have[0], None
+    if bone:
+        bi, moved = _mouth_bone(m, arm_obj, mouth, file_bone)
         if bi is None:
             ask("mouth_bone_not_in_model", None,
                 "the mouth is on bone %r, which is not one this model carries" % bone,
@@ -9107,7 +9162,7 @@ def _apply_mouth(d, m, arm_obj, out):
     fwd = have[1:4]
     if mouth.get("forward") is not None:
         fwd = [float(c) for c in mouth["forward"]]
-        if name != bone:
+        if moved is not None:
             fwd = [sum(r[c] * fwd[c] for c in range(3)) for r in moved]
     flex = str(mouth.get("flex") or "")
     fi = build_mod.flexdesc_index(d, flex) if flex else have[4]
@@ -9123,8 +9178,7 @@ def _add_mouth(d, m, arm_obj, mouth, out):
 
     No record holds a value to keep, so a field the stash lacks is refused, as the no-donor
     export refuses it. No mesh field marks a mouth's mesh on any shipped file, so the record
-    is the whole of it. The bone is a file name where the import stamped it and a Blender
-    name where the panel's picker set it, so both are tried.
+    is the whole of it.
     """
     bone = str(mouth.get("bone") or "")
     flex = str(mouth.get("flex") or "")
@@ -9137,18 +9191,17 @@ def _add_mouth(d, m, arm_obj, mouth, out):
             "from -- set it in the armature's VTMB eyeballs and mouth panel"
             % " and no ".join(lack), [leave_mouth_out_choice()])
         return 0
-    bmap = bone_map(m, arm_obj)
-    bi = next((b.index for b in m.bones if b.name == bone), None)
-    if bi is None:
-        bi = next((b.index for b in m.bones if bmap.get(b.name) == bone), None)
+    bi, moved = _mouth_bone(m, arm_obj, mouth)
     if bi is None:
         ask("added_mouth_bone_not_in_model", None,
             "the mouth is on bone %r, which is not one this model carries" % bone,
             [leave_mouth_out_choice()])
         return 0
+    fwd = [float(c) for c in fwd]
+    if moved is not None:
+        fwd = [sum(r[c] * fwd[c] for c in range(3)) for r in moved]
     raw = bytearray(20)
-    struct.pack_into("<i3fi", raw, 0, bi, *[float(c) for c in fwd],
-                     build_mod.flexdesc_index(d, flex))
+    struct.pack_into("<i3fi", raw, 0, bi, *fwd, build_mod.flexdesc_index(d, flex))
     d.mouths.append(build_mod.Rec(raw))
     out["mouth_added"] = True
     return 1

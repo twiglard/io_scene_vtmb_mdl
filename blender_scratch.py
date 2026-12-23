@@ -1424,6 +1424,21 @@ def _written_bone(d, bone_index, name):
     return None if got is None else got[1]
 
 
+def _stashed_bone_index(d, arm_obj, bone_index, name, stamp, record_bone):
+    """(the written index of the bone `blender_export.stashed_bone` finds, or None, the 3x4 to
+    that bone's space where a deleted bone's record passed to it, else None, the name of the
+    bone found)."""
+    pb, was = export_mod.stashed_bone(arm_obj, name, stamp, record_bone)
+    if pb is not None:
+        return bone_index.get(pb.name), None, pb.name
+    file_bones = getattr(d, "file_bones", None)
+    left = file_bones.survivors if file_bones is not None else stash_bones(arm_obj, bone_index)
+    if was in left:
+        return left[was], None, was
+    got = file_bones.passed_to(was) if file_bones is not None else None
+    return (None, None, was) if got is None else (got[1], got[2], was)
+
+
 def _unwritten_text(d, arm_obj, name):
     """Why `_written_bone` has none for the bone `name`, to follow "is on "."""
     if not name or name in arm_obj.data.bones:
@@ -1708,10 +1723,8 @@ def eye_materials(d, appended):
 def scene_mouth(d, arm_obj, bone_index):
     """The one mstudiomouth_t off `vtmb_mouth`, or nothing where the armature has none.
 
-    The bone is a Blender name where the panel's picker set it and the file's where the
-    import did, and `stash_bones` answers to both. On a deleted bone it passes to the bone
-    above, its direction with it. With no file to keep a value from, a field the stash lacks
-    asks rather than being guessed.
+    On a deleted bone it passes to the bone above, its direction with it. With no file to
+    keep a value from, a field the stash lacks asks rather than being guessed.
     """
     mouth = arm_obj.get("vtmb_mouth")
     if not mouth:
@@ -1727,16 +1740,18 @@ def scene_mouth(d, arm_obj, bone_index):
                        "value to keep -- set it in the armature's VTMB eyeballs and mouth "
                        "panel" % " and no ".join(lack), [export_mod.leave_mouth_out_choice()])
         return 0
-    bi = stash_bones(arm_obj, bone_index).get(bone)
-    file_bones = getattr(d, "file_bones", None)
-    if bi is None and file_bones is not None and file_bones.passed_to(bone) is not None:
-        _top, bi, at = file_bones.passed_to(bone)
-        fwd = [sum(r[c] * float(fwd[c]) for c in range(3)) for r in at]
+    m = getattr(getattr(d, "file_bones", None), "file", None)
+    rec = m.mouth if m is not None else None
+    bi, moved, found = _stashed_bone_index(
+        d, arm_obj, bone_index, bone, mouth.get("bone_stamp"),
+        m.bones[rec.bone].name if rec is not None and 0 <= rec.bone < len(m.bones) else None)
     if bi is None:
         export_mod.ask("mouth_bone_not_written", None,
-                       "the mouth is on %s" % _unwritten_text(d, arm_obj, bone),
+                       "the mouth is on %s" % _unwritten_text(d, arm_obj, found),
                        [export_mod.leave_mouth_out_choice()])
         return 0
+    if moved is not None:
+        fwd = [sum(r[c] * float(fwd[c]) for c in range(3)) for r in moved]
     raw = bytearray(20)
     struct.pack_into("<i3fi", raw, 0, bi, *[float(c) for c in fwd],
                      build_mod.flexdesc_index(d, flex))
@@ -1802,7 +1817,8 @@ def add_springbones(d, arm_obj, bone_index):
     file_bones = getattr(d, "file_bones", None)
     lost = (sorted(set(range(max(known, default=0))) - set(known))
             if file_bones is not None and file_bones.file is None else [])
-    ends = stash_bones(arm_obj, bone_index)
+    file_ends = {keys["vtmb_spring_index"]: keys["vtmb_spring_end"]
+                 for _name, keys in (file_bones.springs if file_bones is not None else ())}
     out = {"spring_added": [], "spring_stamps": {}, "bones_gone": gone, "ends_gone": [],
            "not_in_scene": lost,
            "spring_removed": [(k, c.name) for k, c in drop.items()] + gone,
@@ -1813,12 +1829,15 @@ def add_springbones(d, arm_obj, bone_index):
                           % chain.text)
         start = bone_index[chain.name]
         end = chain.get("vtmb_spring_end")
-        endbone = -1
-        at = ends.get(end, _written_bone(d, bone_index, end)) if end else None
+        endbone, at = -1, None
+        if end:
+            at, moved, found = _stashed_bone_index(
+                d, arm_obj, bone_index, str(end), chain.get("vtmb_spring_end_stamp"),
+                file_ends.get(chain.get("vtmb_spring_index")))
         if end and at is None:
             export_mod.ask("spring_end_not_written", chain.text.replace("'", ""),
                            "spring bone chain %s ends at %s"
-                           % (chain.text, _unwritten_text(d, arm_obj, end)),
+                           % (chain.text, _unwritten_text(d, arm_obj, found)),
                            [_leaf_choice(chain.text)])
         elif end:
             up, steps = at, 0
@@ -1826,8 +1845,8 @@ def add_springbones(d, arm_obj, bone_index):
                 up = struct.unpack_from("<i", d.bones[up].raw, 0x04)[0]
                 steps += 1
             if up == start:
-                endbone = at if at != start or end in ends else -1
-                if end not in ends:
+                endbone = at if at != start or moved is None else -1
+                if moved is not None:
                     now = d.bones[at].name if endbone >= 0 else ""
                     out["ends_gone"].append((chain.text, end, now))
             else:

@@ -329,6 +329,7 @@ def build_armature(context, m, name, scale, root_motion=True):
     if m.mouth is not None and 0 <= m.mouth.bone < len(m.bones):
         arm_obj["vtmb_mouth"] = {
             "bone": m.bones[m.mouth.bone].name,
+            "bone_stamp": [m.bones[m.mouth.bone].name] * 2,
             "forward": list(m.mouth.forward),
             "flex": m.mouth.name or "",
         }
