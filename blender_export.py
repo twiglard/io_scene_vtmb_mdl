@@ -87,6 +87,9 @@ SINGULAR_DET = 1e-9
 SKIN_ATTR = "vtmb_skin"
 WEIGHT_ATTR = "vtmb_weight"
 COUNT_ATTR = "vtmb_numbones"
+# The UV of each file vertex as `vtmb_uv` holds it, which an edit gives to exact copies of the
+# vertex alone.
+HOME_UV_KEY = "vtmb_orig_uv"
 DIGEST_KEY = "vtmb_mdl_sha256"
 # The 4x4, row by row, an in-place export wrote the object's model into the file through.
 PLACEMENT_KEY = "vtmb_placement"
@@ -2370,7 +2373,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
                     obj[PLACEMENT_KEY] = [c for row in placed[obj.name] for c in row]
             for twin in _unwritten_twins(obj, objs):
                 for key in (DIGEST_KEY, PLACEMENT_KEY, "vtmb_meshes", "vtmb_eye_slots",
-                            "vtmb_filetype", "vtmb_orig_co"):
+                            "vtmb_filetype", "vtmb_orig_co", HOME_UV_KEY):
                     twin.pop(key, None)
                     if key in obj:
                         got = obj[key]
@@ -2475,6 +2478,8 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix):
             obj.pop("vtmb_eye_slots", None)
     if "positions" in wrote and (tags is not None or runs is None):
         obj["vtmb_orig_co"] = [c * unit for v in verts for c in v.pos]
+    if tags is not None or runs is None:
+        obj[HOME_UV_KEY] = [c for v in verts for c in (v.uv[0], 1.0 - v.uv[1])]
     obj["vtmb_filetype"] = mo.filetype
     if not first:
         return None

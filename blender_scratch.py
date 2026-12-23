@@ -167,16 +167,29 @@ def stamped_tags(me):
     return [-1 if vi in unstamped else o for vi, o in enumerate(tags)]
 
 
+def _first_of_exact_copies(vs, home_uv, uvs, normals):
+    """The lowest of the vertices `vs`, which have one tag, that hold the UV the file gives that
+    vertex, `home_uv`. None where these differ in their stamped UV or normal, so that nothing
+    says which is the original. A subdivided vertex's stamps are interpolated."""
+    if uvs is None or normals is None:
+        return None
+    if home_uv is not None:
+        vs = [vi for vi in vs if all(abs(a - b) <= export_mod.UV_TOL * max(1.0, abs(b))
+                                     for a, b in zip(uvs[vi], home_uv))]
+    return min(vs) if len({(uvs[vi], normals[vi]) for vi in vs}) == 1 else None
+
+
 def identity_map(obj, me):
     """{original file vertex -> Blender vertex} for the tags that survived editing.
 
     A tag only one vertex claims is trusted however far it has been moved. A tag several
-    claim resolves only to a claimant still standing where the file put that original,
-    read from `obj["vtmb_orig_co"]`, which is keyed by file vertex so no edit rewrites it.
+    claim goes to the one claimant still standing where the file put that original, read
+    from `obj["vtmb_orig_co"]`, which is keyed by file vertex so no edit rewrites it.
 
     The ceiling is what stops a subdivided vertex taking the slot of an original dragged
     further from home than the new vertex sits: distance cannot tell those two apart, and
-    the wrong one would then be written as the original. Unresolved is the safe answer.
+    the wrong one would then be written as the original. Where none stands there, or several
+    equally near, `_first_of_exact_copies` answers. A tag it can't settle stays unresolved.
     """
     orig = stamped_tags(me)
     home = obj.get("vtmb_orig_co")
@@ -185,6 +198,11 @@ def identity_map(obj, me):
     claims = {}
     for vi, o in enumerate(orig):
         claims.setdefault(o, []).append(vi)
+    uvs = normals = home_uvs = None
+    if len(claims) < len(orig):
+        uvs = _point_vectors(me, "vtmb_uv", 2)
+        normals = _point_vectors(me, "vtmb_normal", 3)
+        home_uvs = list(obj.get(export_mod.HOME_UV_KEY) or ())
     out = {}
     for o, vs in claims.items():
         if o < 0:
@@ -197,8 +215,12 @@ def identity_map(obj, me):
         h = home[o * 3:o * 3 + 3]
         near = sorted((sum((me.vertices[vi].co[c] - h[c]) ** 2
                            for c in range(3)), vi) for vi in vs)
-        if near[0][0] < near[1][0] and near[0][0] <= HOME_TOL * HOME_TOL:
-            out[o] = near[0][1]
+        if near[0][0] <= HOME_TOL * HOME_TOL:
+            vs = [vi for d, vi in near if d == near[0][0]]
+        first = vs[0] if len(vs) == 1 else _first_of_exact_copies(
+            vs, home_uvs[o * 2:o * 2 + 2] or None, uvs, normals)
+        if first is not None:
+            out[o] = first
     return out
 
 
@@ -267,10 +289,11 @@ def original_runs(obj, me, why=None, carry=None, empty=(), place_by_slot=True):
                 members.append(vi)
                 kept_at.append(k)
             elif at + k in claimed:
-                why.append("file vertex %d is claimed by a vertex of the scene that "
-                           "cannot be resolved to it -- several claim the tag and none "
-                           "stands where the file put that original, so writing either "
-                           "would name the wrong vertex" % (at + k))
+                why.append("file vertex %d is claimed by %d vertices of the scene that "
+                           "cannot be resolved to it -- not exactly one of them stands where "
+                           "the file put it, and the normals and UVs stored at import do not "
+                           "say which one it is"
+                           % (at + k, stamped_tags(me).count(at + k)))
                 return None
         here = int(slot) if moves is None else moves.get(int(slot))
         # A mesh an export made of faces sharing every vertex with another mesh claims none.
@@ -765,10 +788,13 @@ def stamped_particles(obj, nth=0):
     if stamps is None or tags is None or home is None:
         return stamps
     claims = collections.Counter(tags)
+    # Copies the edit moved along with their original leave none at the file's place.
+    ident = identity_map(obj, obj.data) if len(claims) < len(tags) else {}
 
     def is_original(v, o):
-        return o >= 0 and (claims[o] == 1 or (o + 1) * 3 <= len(home) and max(
-            abs(a - b) for a, b in zip(v.co, home[o * 3:o * 3 + 3])) <= HOME_TOL)
+        return o >= 0 and (claims[o] == 1 or ident.get(o) == v.index
+                           or (o + 1) * 3 <= len(home) and max(
+                               abs(a - b) for a, b in zip(v.co, home[o * 3:o * 3 + 3])) <= HOME_TOL)
 
     # An added vertex has the mean of its neighbours' numbers, which names another particle.
     return [s if not s or is_original(v, o) else None
