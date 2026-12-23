@@ -4721,13 +4721,18 @@ def _stale_stamps_text(stale, source, arm_obj):
             % (os.path.basename(source), said))
 
 
-def ask_about_models_written_anew(m, arm_obj, objs):
-    """`objs`, those the export appends, without the ones whose model the last export, one with
-    no donor over the same file, has already put in it."""
+def ask_about_models_written_anew(m, arm_obj, objs, ignored=()):
+    """(`objs`, those the export appends, without the ones whose model the last export, one with
+    no donor over the same file, has already put in it, {(bodypart, model)} of the models to
+    keep as the file has them for those and for the stale objects `ignored`)."""
     if arm_obj.get(WRITTEN_ANEW_KEY) != mdl_digest(m.d):
-        return objs
+        return objs, set()
+
+    def name(obj):
+        return str(obj.get("vtmb_model") or obj.name + ".smd")
+
     models = {mo.name for bp in m.bodyparts for mo in bp.models}
-    there = [o for o in objs if str(o.get("vtmb_model") or o.name + ".smd") in models]
+    there = [o for o in objs if name(o) in models]
     if there:
         ask("model_written_without_donor", None,
             "%s: the export without a donor put %s in the file, and this one would add %s a second "
@@ -4738,7 +4743,11 @@ def ask_about_models_written_anew(m, arm_obj, objs):
             [("keep", "Keep the file's mesh",
               "The model of each object named is written as the file has it, and the rest as the "
               "scene has it")])
-    return [o for o in objs if o not in there]
+    # An object made in Blender has no model number, and a deleted object's bodypart left the
+    # file, so only the names pair the objects with its models.
+    kept = {name(o) for o in [*there, *ignored]}
+    return [o for o in objs if o not in there], {
+        (bi, mi) for bi, mi, _bp, mo in mesh_mod.models_of(m) if mo.name in kept}
 
 
 def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
@@ -11799,8 +11808,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # Before `bone_map` raises on an unresolvable one, and before the appends make each copy
     # a bone of the file in its own right.
     dup_bones = duplicate_bones(m, arm_obj)
-    new_objs = [] if anim_only else ask_about_models_written_anew(
-        m, arm_obj, new_model_objects(m, source, arm_obj))
+    new_objs, already_written = ([], ()) if anim_only else ask_about_models_written_anew(
+        m, arm_obj, new_model_objects(m, source, arm_obj),
+        [] if rewrite else [o for o in arm_obj.children_recursive
+                            if o.as_pointer() in _ignored_stale_objects])
+    kept_models |= set(already_written)
     eye_models = resolve_eyeball_models(m, arm_obj, new_objs)
     appending = set(o.name for o in new_objs)
     dup_models = [x for x in dup_models if x[0] not in appending]
@@ -12186,6 +12198,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if left:
             mesh["edits_left_out"].append((obj.name, left))
     for bi, mi, name in blank or ():
+        if (bi, mi) in kept_models:
+            continue
         drops[(bi, mi)] = set(range(len(d.bodyparts[bi].kids[mi].kids)))
         mesh["blanked" if blanks else "unmeshed"].append(name)
     for (bi, mi), verts in sorted(cells.items()):
