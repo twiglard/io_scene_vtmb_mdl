@@ -447,8 +447,9 @@ def _report_restored_normals(op, objs):
         if num_restored:
             op.report({"INFO"}, "A mirror or a non-uniform scale of the mesh, made with "
                                 "Object > Apply or in Edit mode, bent the custom normals of %s, "
-                                "so the export set them to the imported ones, moved with the "
-                                "mesh" % name)
+                                "so the export set those of %d vert%s to the imported ones, "
+                                "moved with the mesh"
+                      % (name, num_restored, "ex" if num_restored == 1 else "ices"))
         if num_kept:
             op.report({"WARNING"}, "%d vertices of %s were mirrored or scaled in the mesh, with "
                                    "Object > Apply or in Edit mode, and their normals are not "

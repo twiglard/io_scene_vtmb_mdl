@@ -1760,10 +1760,11 @@ def _transform_applied(obj):
 
 
 def _restore_applied_normals(obj, move, stash):
-    """(vertices restored, vertices kept): each vertex whose custom normal is the imported one,
-    but for the bend that a mirror or a non-uniform scale of the mesh gave it with `move`,
-    loses the bend, and any other keeps what the scene shows. None where `move` bends no
-    normal. A copy of the mesh takes the `stash` normals at the stashed positions, and then
+    """(vertices given their imported normal, vertices kept): each vertex whose custom normal
+    is the imported one, but for the bend that a mirror or a non-uniform scale of the mesh
+    gave it with `move`, loses the bend, and any other keeps what the scene shows. None where
+    `move` bends no normal. Neither count has a vertex that lies only on faces with no area.
+    A copy of the mesh takes the `stash` normals at the stashed positions, and then
     the scene's positions, which bends them as Blender did."""
     from . import blender_scratch as scratch_mod
     me = obj.data
@@ -1835,7 +1836,8 @@ def _restore_applied_normals(obj, move, stash):
                 n = at_import
         out.append(n)
     me.normals_split_custom_set(out)
-    return len(set(corner_verts)) - len(kept), len(kept)
+    drawn = {vi for i, vi in enumerate(corner_verts) if i not in dead}
+    return sum(any(stash[vi * 3:vi * 3 + 3]) for vi in drawn - kept), len(kept)
 
 
 def _take_applied_transform(obj):
