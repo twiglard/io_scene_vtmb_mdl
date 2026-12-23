@@ -1247,10 +1247,11 @@ def read_bones(m, arm_obj, scale, blind=None):
 
     A deletion or an edit anywhere above a bone has Blender derive its `matrix_local` again,
     which moves a short bone far from the origin past REST_EPS with nobody having edited it.
-    So a bone that `is_rest_unedited` keeps its record while every record above it is kept.
-    An edited child of one is taken against the rest those records compose to where Blender
-    draws the parent turned from it by more than REST_EPS, 0.15 on a bone at the 1e-4 floor
-    288 units out. Under that the two agree, and the child is taken against Blender's.
+    So a bone that `is_rest_unedited` keeps its record while every bone above it is written at
+    the rest the file gave it. Below one that is not, its record puts it back at that rest
+    where Blender draws it turned from it by more than REST_EPS, 0.15 on a bone at the 1e-4
+    floor 288 units out, and the bones below it then keep theirs. A bone whose parent is
+    written turned that far from what Blender draws is taken against the written one.
     """
     dbs = arm_obj.data.bones
     bmap = bone_map(m, arm_obj)
@@ -1262,14 +1263,33 @@ def read_bones(m, arm_obj, scale, blind=None):
                            % (missing[0], len(missing) - 1))
     file_of = {bmap[b.name]: k for k, b in enumerate(m.bones) if b.name in bmap}
     rest_of_kept = {}
-    # {file bone the written file leaves at its import-time rest: that rest, file units}.
-    file_rest = {-1: None}
+    # {file bone index: its model-space rest, file units}, and the bones where the two agree.
+    file_rest, written_rest, at_file_rest = {-1: None}, {-1: None}, {-1}
 
-    def keep_file_rest(k):
-        b = m.bones[k]
-        own = mdl_mod.mat_from_quat_pos(b.quat, b.pos)
-        above = file_rest[b.parent]
-        file_rest[k] = own if above is None else mdl_mod.mat_mul(above, own)
+    def compose(above, pos, quat):
+        own = mdl_mod.mat_from_quat_pos(quat, pos)
+        return own if above is None else mdl_mod.mat_mul(above, own)
+
+    def is_turned(a, b, eps=REST_EPS):
+        return any(abs(a[i][j] - b[i][j]) > eps for i in range(3) for j in range(3))
+
+    def record_in(above, rows):
+        """(pos, quat) that puts a bone at `rows` under a parent at `above`."""
+        if above is not None:
+            rows = mdl_mod.mat_mul(mdl_mod.mat_inverse(above), rows)
+        return to_file(mathutils.Matrix(rows + [[0.0, 0.0, 0.0, 1.0]]), 1.0)
+
+    def with_sign_of(b, quat):
+        # A quaternion and its negation are one rotation, so the nearer sign wins or a bone
+        # the importer flipped reads as moved.
+        return tuple(-x for x in quat) if sum(x * y for x, y in zip(quat, b.quat)) < 0 else quat
+
+    def was_drawn_turned(k):
+        """Whether the import drew file bone `k` turned from the file's rest, past what the
+        file's quaternions, unit to 4.4e-5, add up to down a chain. False with no stash."""
+        was = (stashed_matrix(arm_obj, bmap[m.bones[k].name], "vtmb_rest_matrix")
+               if k >= 0 and m.bones[k].name in bmap else None)
+        return was is not None and is_turned(file_rest[k], _rows(was, scale), REST_QUAT_EPS)
 
     def rest(k):
         """Armature-space rest of file bone `k`, composed off the file's record where the
@@ -1286,9 +1306,11 @@ def read_bones(m, arm_obj, scale, blind=None):
 
     out = {}
     for k, b in enumerate(m.bones):
+        file_rest[k] = compose(file_rest[b.parent], b.pos, b.quat)
         if b.name not in bmap:
-            if b.parent in file_rest:
-                keep_file_rest(k)
+            written_rest[k] = compose(written_rest[b.parent], b.pos, b.quat)
+            if b.parent in at_file_rest:
+                at_file_rest.add(k)
             continue
         parent = reparented(m, k, dbs[bmap[b.name]], file_of, kept)
         pk = b.parent if parent is None else parent
@@ -1296,27 +1318,21 @@ def read_bones(m, arm_obj, scale, blind=None):
         if pk >= 0:
             local = rest(pk).inverted() @ now
         pos, quat = to_file(local, scale)
-        kept_rest = file_rest.get(pk)
-        parent_turned = kept_rest is not None and any(
-            abs(kept_rest[i][j] - rest(pk)[i][j]) > REST_EPS for i in range(3) for j in range(3))
+        above = written_rest[pk]
+        parent_turned = pk >= 0 and is_turned(above, _rows(rest(pk), scale))
         if parent_turned:
-            rows = mdl_mod.mat_mul(mdl_mod.mat_inverse(kept_rest), _rows(now, scale))
-            pos, quat = to_file(mathutils.Matrix(rows + [[0.0, 0.0, 0.0, 1.0]]), 1.0)
+            pos, quat = record_in(above, _rows(now, scale))
+        quat = with_sign_of(b, quat)
         flags = bone_flags(arm_obj, bmap[b.name])
-        # A quaternion and its negation are one rotation, so the nearer sign wins or a bone
-        # the importer flipped reads as moved.
-        if sum(x * y for x, y in zip(quat, b.quat)) < 0:
-            quat = tuple(-x for x in quat)
         # The stashed baseline is against the parent's import-time matrix_local, which a
         # kept bone no longer has, and its composed rest misses it by float32 storage loss.
         base = (stashed_matrix(arm_obj, bmap[b.name], "vtmb_rest_local")
                 if pk < 0 or m.bones[pk].name in bmap else None)
+        unedited = b.name not in added and is_rest_unedited(arm_obj, bmap[b.name])
         if b.name in added:
             # `add_surplus_bones` took the record against the parent Blender shows.
             moved = parent_turned
-        elif (parent is None and pk in file_rest
-                and is_rest_unedited(arm_obj, bmap[b.name])):
-            keep_file_rest(k)
+        elif parent is None and pk in at_file_rest and unedited:
             moved = False
         elif base is None:
             moved = moved_from_file(m, b, pos, quat)
@@ -1324,18 +1340,28 @@ def read_bones(m, arm_obj, scale, blind=None):
                     and (pos != tuple(b.pos) or quat != tuple(b.quat))):
                 blind.append(b.name)
         else:
-            moved = any(abs(local[i][j] - base[i][j]) > REST_EPS
-                        for i in range(4) for j in range(4))
-        if not moved and parent is None and (flags is None or flags == b.flags):
-            continue
-        if not moved:
-            # A flags-only record. Blender's own pos and quat are the file's to within the
-            # bound above, and writing them anyway hands `rebase_carried` a bone that reads
-            # as moved under its exact `!=`, which re-quantises every animation in the file
-            # for storage noise. A reparent keeps Blender's, since the two parents give
-            # genuinely different parent-relative binds.
-            pos, quat = (pos, quat) if parent is not None else (b.pos, b.quat)
-        out[k] = (pos, quat, flags, parent)
+            # An edited parent is written as Blender draws it. Where the import had drawn it
+            # turned, the file's record of a bone that moved with it no longer fits.
+            moved = (any(abs(local[i][j] - base[i][j]) > REST_EPS
+                         for i in range(4) for j in range(4))
+                     or pk not in at_file_rest and not parent_turned and was_drawn_turned(pk))
+        if not moved and parent is None:
+            # Blender's own pos and quat are the file's to within the bound above, and
+            # writing them for new flags alone hands `rebase_carried` a bone that reads as
+            # moved under its exact `!=`, which re-quantises every animation in the file for
+            # storage noise. A reparent keeps Blender's, since the two parents give genuinely
+            # different parent-relative binds.
+            pos, quat = b.pos, b.quat
+            if pk in at_file_rest:
+                at_file_rest.add(k)
+        elif unedited:
+            at_file_rest.add(k)
+            if is_turned(file_rest[k], _rows(now, scale)):
+                pos, quat = record_in(above, file_rest[k])
+                quat = with_sign_of(b, quat)
+        written_rest[k] = compose(above, pos, quat)
+        if moved or parent is not None or (flags is not None and flags != b.flags):
+            out[k] = (pos, quat, flags, parent)
     return out
 
 
