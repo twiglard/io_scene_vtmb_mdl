@@ -4701,14 +4701,43 @@ def stale_stamps(m, source):
     return out
 
 
-def _stale_stamps_text(stale, source):
+# The digest of the file an export without a donor wrote over the armature's own.
+WRITTEN_ANEW_KEY = "vtmb_written_without_donor"
+
+
+def _stale_stamps_text(stale, source, arm_obj):
     said = "; ".join("%s %s" % x for x in stale[:6])
     if len(stale) > 6:
         said += "; and %d more" % (len(stale) - 6)
+    if arm_obj.get(WRITTEN_ANEW_KEY):
+        return ("%s on disk was written by an export without a donor, which numbers the vertices, "
+                "animations and every other record anew, and this scene has the numbers of the "
+                "file before it: %s. Re-import the model, or go on exporting it without a donor"
+                % (os.path.basename(source), said))
     return ("%s on disk is not the file this scene's vertex numbering was taken from: %s. "
             "Ctrl+Z after an export leaves the file written, and a .blend saved before an "
             "export describes the file as it was. Re-import the model"
             % (os.path.basename(source), said))
+
+
+def ask_about_models_written_anew(m, arm_obj, objs):
+    """`objs`, those the export appends, without the ones whose model the last export, one with
+    no donor over the same file, has already put in it."""
+    if arm_obj.get(WRITTEN_ANEW_KEY) != mdl_digest(m.d):
+        return objs
+    models = {mo.name for bp in m.bodyparts for mo in bp.models}
+    there = [o for o in objs if str(o.get("vtmb_model") or o.name + ".smd") in models]
+    if there:
+        ask("model_written_without_donor", None,
+            "%s: the export without a donor put %s in the file, and this one would add %s a second "
+            "time. Re-import the model, or go on exporting it without a donor"
+            % (os.path.basename(m.path), ", ".join(repr(o.name) for o in there[:6])
+               + (" and %d more" % (len(there) - 6) if len(there) > 6 else ""),
+               "it" if len(there) == 1 else "them"),
+            [("keep", "Keep the file's mesh",
+              "The model of each object named is written as the file has it, and the rest as the "
+              "scene has it")])
+    return [o for o in objs if o not in there]
 
 
 def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
@@ -11636,14 +11665,14 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     stale = stale_stamps(m, source)
     stale_emptied = set()
     if stale and not rewrite:
-        ask("stale_stamps", None, _stale_stamps_text(stale, source),
+        ask("stale_stamps", None, _stale_stamps_text(stale, source, arm_obj),
             [("keep", "Keep the file's mesh",
               "The model of each object named is written as the file has it, and the rest "
               "as the scene has it")])
     elif stale:
         ask("stale_stamps_with_new_vtx", None,
-            _stale_stamps_text(stale, source) + ". A new .vtx is being written, which can hold "
-            "no triangle of the file's mesh for these objects' models",
+            _stale_stamps_text(stale, source, arm_obj) + ". A new .vtx is being written, which can "
+            "hold no triangle of the file's mesh for these objects' models",
             [("empty", "Write each named object's model with no vertex",
               "The model of each object named is written with no mesh, vertex, shape key or "
               "eyeball, so the game draws nothing of it, and the rest is written as the scene "
@@ -11689,7 +11718,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # Before `bone_map` raises on an unresolvable one, and before the appends make each copy
     # a bone of the file in its own right.
     dup_bones = duplicate_bones(m, arm_obj)
-    new_objs = [] if anim_only else new_model_objects(m, source, arm_obj)
+    new_objs = [] if anim_only else ask_about_models_written_anew(
+        m, arm_obj, new_model_objects(m, source, arm_obj))
     eye_models = resolve_eyeball_models(m, arm_obj, new_objs)
     appending = set(o.name for o in new_objs)
     dup_models = [x for x in dup_models if x[0] not in appending]
@@ -12484,6 +12514,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # are not what the armature's stashes describe.
         if same_file(arm_obj.get("vtmb_source"), dest):
             restamp_bones(d, m, arm_obj, scene, anim_only)
+            if WRITTEN_ANEW_KEY in arm_obj:
+                arm_obj[WRITTEN_ANEW_KEY] = mdl_digest(data)
             if not anim_only:
                 restamp_model_names(d, m, arm_obj, source, remodelled)
     if not write_flexes:

@@ -2378,9 +2378,13 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     else:
         phy = {"stale": stem + ".phy" if os.path.exists(stem + ".phy") else None,
                "left_out": len(export_mod.hull_objects(arm_obj))}
-    if export_mod.same_file(arm_obj.get("vtmb_source"), path):
+    is_over_import = export_mod.same_file(arm_obj.get("vtmb_source"), path)
+    if is_over_import:
         follow_written_file(d, arm_obj, kw.get("scale", 1.0))
+        if mesh_objs:
+            arm_obj[export_mod.WRITTEN_ANEW_KEY] = export_mod.mdl_digest(data)
     return {"bytes": len(data), "vtx_bytes": len(vtx),
+            "renumbered": is_over_import and bool(mesh_objs),
             "deleted_names": d.file_bones.deleted_names, "deleted_groups": deleted_groups,
             "vtx2_bytes": st["dx7_2bone"]["bytes"], "vtx2_groups": st["dx7_2bone"]["groups"],
             "bones": len(d.bones), "phy": phy,

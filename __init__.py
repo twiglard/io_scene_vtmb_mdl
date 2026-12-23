@@ -3976,6 +3976,13 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"INFO"}, "the hull was fitted to the mesh, %.0f %.0f %.0f .. %.0f "
                                   "%.0f %.0f, replacing the armature's %.0f %.0f %.0f .. "
                                   "%.0f %.0f %.0f" % (hull[0] + hull[1] + typed[0] + typed[1]))
+        if r["renumbered"]:
+            self.report({"WARNING"}, "%s is written over the file this scene was imported "
+                                     "from, and its vertices, animations and other records "
+                                     "are numbered anew. The scene keeps the old numbers, so "
+                                     "import the model again before exporting it with a "
+                                     "donor. An export without one can be repeated as it is"
+                        % os.path.basename(self.filepath))
         self.report({"INFO"}, "wrote %s, its .dx80.vtx and .dx7_2bone.vtx: %d bones, "
                               "%d bodyparts, %d materials, %d animations (%d with root "
                               "motion), %d sequences, %d chained, %d hitboxes, %d faces, "
