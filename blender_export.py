@@ -1462,9 +1462,9 @@ def drop_missing_bones(d, m, arm_obj):
                   % m.bones[k].name)])
             kept.append(m.bones[k].name)
             continue
-        name, kids, slots, rigid, rebound = build_mod.remove_bone(d, k)
-        out.append({"name": name, "children": kids, "slots": slots, "rigid": rigid,
-                    "rebound": rebound})
+        name, kids, num_reweighted, rigid, rebound = build_mod.remove_bone(d, k)
+        out.append({"name": name, "children": kids, "num_reweighted": num_reweighted,
+                    "rigid": rigid, "rebound": rebound})
     out.reverse()
     grown = {}
     for s in d.hitboxsets:
@@ -9911,14 +9911,20 @@ def vtx_faults(m, source, mismatched):
     return out
 
 
-def checksum_text(checksum):
-    return "unreadable" if checksum is None else "%#x" % checksum
+def mismatched_vtx_line(path, got, want):
+    """What is wrong with a `mismatched_vtx_files` row, as a sentence. `got` is None for a file
+    that is cut off before its checksum."""
+    if got is None:
+        return "%s is cut off before its checksum." % os.path.basename(path)
+    return ("%s is another model's: its checksum is %#x and the .mdl's %#x."
+            % (os.path.basename(path), got, want))
 
 
 def _checksums_text(rows):
-    return ("the .mdl's checksum is %s, and %s"
-            % (checksum_text(rows[0][3]),
-               listed("%s has %s" % (os.path.basename(p), checksum_text(got))
+    return ("the .mdl's checksum is %#x, and %s"
+            % (rows[0][3],
+               listed("%s %s" % (os.path.basename(p), "is cut off before its own" if got is None
+                                 else "has %#x" % got)
                       for _f, p, got, _want in rows)))
 
 
@@ -9956,8 +9962,8 @@ def unmeshed_text(source, missing=False):
                 "and the scene holds no mesh of any of its models, so a new .vtx would draw "
                 "nothing. Export without a .vtx, or put the model's own .vtx beside it and "
                 "import it again" % os.path.basename(source))
-    return ("%s: the .vtx beside it is another model's, and the scene holds no mesh of any "
-            "of its models, so a new .vtx would draw nothing. Export the animations only, or "
+    return ("%s: the .vtx beside it does not have its checksum, and the scene holds no mesh of "
+            "any of its models, so a new .vtx would draw nothing. Export the animations only, or "
             "put the model's own .vtx beside it and import it again"
             % os.path.basename(source))
 
@@ -10114,9 +10120,9 @@ def cut_vtx_lods(source, dest, written=(), carry=True):
         data = _export_file_bytes(at)
         try:
             cut, was, dropped = vtxw_mod.cut_lods(data)
-        except (ValueError, struct.error) as exc:
+        except (ValueError, IndexError, struct.error) as exc:
             out.append({"flavour": flavour, "file": os.path.basename(dst_p), "was": None,
-                        "dropped": [], "why": str(exc)})
+                        "dropped": [], "why": mdl_mod.why_unreadable(exc)})
             continue
         if cut != data or (at != dst_p and not found):
             _keep_unwritten(dst_p, cut)
@@ -12023,6 +12029,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                for k, v in sorted(poses.items()) if v[3] is not None]
         rebase = build_mod.set_bone_poses(d, poses)
         scene["bones"] = len(poses)
+        scene["rests_changed"] = [d.bones[k].name for k in rebase["moved"]]
         scene["rebased"] = rebase["anims"]
         scene["requantised"] = rebase["widened"]
         scene["root_turned"] = [d.bones[k].name for k in rebase["root_turned"]]
@@ -12580,8 +12587,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # to the .mdl's numbering, and a group without flag 0x02 carries the bone id per vertex.
     # `vtx_rebuild.revise` rebinds all of them off the model as written whether or not a cell
     # was named, so an empty face map is the whole of what either needs.
-    replaced = {f: (os.path.basename(p), "whose checksum %s was another model's"
-                    % checksum_text(got)) for f, p, got, _w in mismatched}
+    replaced = {f: (os.path.basename(p), "which was cut off before its checksum" if got is None
+                    else "whose checksum %#x was another model's" % got)
+                for f, p, got, _w in mismatched}
     replaced.update((f, (os.path.basename(vtx_path(source, f)),
                          "which did not go with this .mdl")) for f in faults)
     own = [f for f in vtx_flavours if f not in replaced]

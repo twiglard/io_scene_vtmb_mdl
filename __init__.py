@@ -1797,9 +1797,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             meshed = blender_export.meshed_models(m, base)
             lacking = blender_export.unmeshed_models(m, base)
             _flavour, path, got, want = dx80[0]
-            lines = ["%s is another model's: its checksum is %s and the .mdl's %s."
-                     % (os.path.basename(path), blender_export.checksum_text(got),
-                        blender_export.checksum_text(want)),
+            lines = [blender_export.mismatched_vtx_line(path, got, want),
                      "The game draws no geometry with it."]
             if meshed and lacking:
                 lines.append("A new .vtx draws nothing for %s, which the scene has no mesh "
@@ -1828,11 +1826,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             _flavour, path, got, want = dx7[0]
             bpy.ops.vtmb.mismatched_vtx(
                 "INVOKE_DEFAULT", case="DX7",
-                lines="%s is another model's: its checksum is %s and the .mdl's %s.\n"
-                      "The .dx80.vtx is the model's own. Under -dxlevel 70 the game opens the "
-                      ".dx7_2bone.vtx and draws no geometry with it."
-                      % (os.path.basename(path), blender_export.checksum_text(got),
-                         blender_export.checksum_text(want)))
+                lines=blender_export.mismatched_vtx_line(path, got, want)
+                + "\nThe .dx80.vtx is the model's own. Under -dxlevel 70 the game opens the "
+                  ".dx7_2bone.vtx and draws no geometry with it.")
             return {"CANCELLED"}
         chained = (blender_export.skipped_actions(_export_armature(context), base)
                    if base and self.chained_actions == "ASK" else [])
@@ -2292,9 +2288,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            blender_export.listed(mesh["unmeshed"])))
         foreign = r.get("vtx_foreign")
         if foreign and foreign[0] == "animations_only":
-            self.report({"WARNING"}, "Only the bones and animations were exported: %s is "
-                                     "another model's and was not rewritten, so the game "
-                                     "draws no geometry for this model"
+            self.report({"WARNING"}, "Only the bones and animations were exported: %s does "
+                                     "not have this model's checksum and was not rewritten, "
+                                     "so the game draws no geometry for this model"
                         % blender_export.listed(name for name, _got, _want in foreign[1]))
         alone = r.get("vtx_left_alone")
         if alone:
@@ -2568,8 +2564,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                "" if x["boned"] == 1 else "s",
                                "its" if x["boned"] == 1 else "their"))
         for name in r["stale"]:
-            self.report({"WARNING"}, "%s beside the model still describes the old "
-                                     "geometry and was not rewritten" % name)
+            self.report({"WARNING"}, "%s beside the model still describes the old geometry"
+                        % name)
         _report_answered_hulls(self, r)
         phy = r.get("phy")
         if phy is not None and "left_out" in phy:
@@ -2676,10 +2672,12 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (gone["name"],
                            len(gone["children"]),
                            "" if len(gone["children"]) == 1 else "ren",
-                           "" if num_followed else
-                           ", %d vertex slot%s repointed, %d vertex%s left following nothing"
-                           % (gone["slots"], "" if gone["slots"] == 1 else "s",
-                              gone["rigid"], "" if gone["rigid"] == 1 else "es"),
+                           "" if num_followed or not (gone["num_reweighted"] or gone["rigid"]) else
+                           ", its weight on %d vert%s passed to their other bones, %d vert%s "
+                           "left following nothing"
+                           % (gone["num_reweighted"],
+                              "ex" if gone["num_reweighted"] == 1 else "ices",
+                              gone["rigid"], "ex" if gone["rigid"] == 1 else "ices"),
                            ("" if not gone["rebound"] else
                             ", and %d record%s that named it now name%s its parent: %s"
                             % (len(gone["rebound"]),
@@ -2918,9 +2916,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            blender_export.listed(b for _a, b in moved_up)))
         n = r["scene"].get("rebased") or 0
         if n:
-            self.report({"INFO"}, "%d bone%s turned, so %d animation%s you did not export "
-                                  "%s re-encoded onto the new bind"
-                        % (r["scene"]["bones"], "" if r["scene"]["bones"] == 1 else "s",
+            rests = r["scene"]["rests_changed"]
+            self.report({"INFO"}, "The rest pose of %d bone%s changed, measured from the parent "
+                                  "(%s), so %d animation%s you did not export %s re-encoded for it"
+                        % (len(rests), "" if len(rests) == 1 else "s",
+                           blender_export.listed(rests),
                            n, "" if n == 1 else "s", "was" if n == 1 else "were"))
         wide = r["scene"].get("requantised") or []
         if wide:

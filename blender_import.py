@@ -1057,7 +1057,7 @@ def _own_vtx(m, path, blob):
     except Exception as exc:
         # The bones and the animations are in the .mdl and are readable, so a broken
         # companion costs the geometry and not the import.
-        return None, "cannot be read (%s: %s)" % (type(exc).__name__, exc)
+        return None, "cannot be read (%s)" % mdl_mod.why_unreadable(exc)
     if v.checksum != m.checksum:
         return None, ("has checksum %#x where %s has %#x, so it belongs to another model"
                       % (v.checksum & 0xffffffff, os.path.basename(m.path),

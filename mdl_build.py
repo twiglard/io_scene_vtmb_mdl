@@ -1808,11 +1808,13 @@ def _renumber_verts(mr, i):
     `bone[0]` before it reads the count at all, StudioRender 0x2c0172b9, so the format has
     no model space to leave it in. Blender leaves it where the rest pose put it, measured
     at 1.267855 units from where the bone had been carrying it.
+
+    Returns (vertices whose other bones took its weight, vertices left with no bone).
     """
     if struct.unpack_from("<i", mr.raw, 0x9c)[0] != 0:
         return 0, 0                     # filetype 1 and 2 carry no bone field at all
     vb = bytearray(mr.extra.get("verts") or b"")
-    moved = rigid = 0
+    reweighted = rigid = 0
     for o in range(0, len(vb) - 43, 44):
         n = vb[o + 3] % 5
         if not n:
@@ -1827,15 +1829,14 @@ def _renumber_verts(mr, i):
                 continue
             struct.pack_into("<4h", vb, o + 4,
                              *([b for b, _x in keep] + [0] * (4 - len(keep))))
-            moved += 1
             continue
-        moved += 1
         if not keep:
             rigid += 1
             vb[o] = vb[o + 1] = vb[o + 2] = 0
             vb[o + 3] -= n
             struct.pack_into("<4h", vb, o + 4, 0, 0, 0, 0)
             continue
+        reweighted += 1
         tot = sum(x for _b, x in keep) or 1
         q = [int(round(255.0 * x / tot)) for _b, x in keep]
         while len(q) < 3:
@@ -1850,7 +1851,7 @@ def _renumber_verts(mr, i):
         struct.pack_into("<4h", vb, o + 4,
                          *([b for b, _x in keep] + [0] * (4 - len(keep))))
     mr.extra["verts"] = bytes(vb)
-    return moved, rigid
+    return reweighted, rigid
 
 
 def _model_label(bi, mi, mr):
@@ -1954,8 +1955,8 @@ def remove_bone(d, i):
     sibling `.phy`'s solid list, not a bone, reaching 26 at most over 61 925 corpus bones
     in files whose `numbones` runs to 343, and 0 of them are negative.
 
-    Returns (name, [child names], vertex slots repointed, vertices left rigid, records
-    rebound onto the parent).
+    Returns (name, [child names], vertices whose other bones took its weight, vertices left
+    with no bone, records rebound onto the parent).
     """
     if not 0 <= i < len(d.bones):
         raise Refused("no bone %d to remove: the file has %d" % (i, len(d.bones)))
@@ -2064,7 +2065,7 @@ def remove_bone(d, i):
                      "knockback %d of sequence %r" % (j, r.name if r.name else k)):
                 _into_parent(x.raw, gone, points=(0x0c, 0x18))
 
-    moved = rigid = 0
+    reweighted = rigid = 0
     for bi, bp in enumerate(d.bodyparts):
         for mi, mr in enumerate(bp.kids):
             where = _model_label(bi, mi, mr)
@@ -2080,7 +2081,7 @@ def remove_bone(d, i):
                             _into_parent(buf, gone, points=(j * stride + p,))
                 mr.extra[key] = bytes(buf)
             a, b = _renumber_verts(mr, i)
-            moved += a
+            reweighted += a
             rigid += b
 
     del d.bones[i]
@@ -2107,7 +2108,7 @@ def remove_bone(d, i):
             W.apply_rebase(t, new, h, scales)
         r.extra["block"] = W._anim_block(new, t)
         r.extra["block_bones"] = len(d.bones)
-    return name, kids, moved, rigid, rebound
+    return name, kids, reweighted, rigid, rebound
 
 
 def bone_removal_stop(d, i):
