@@ -7201,12 +7201,18 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     for run, mesh_tris in zip(origins, tris):
         corners += [tuple(base + j for j in t) for t in mesh_tris]
         base += len(run)
+    side = scratch_mod.cloth_sides(obj, nth)
+    # A file face stays the cloth's when pins added in the scene hold all its corners: a bend
+    # spring across it can still have a free end.
+    in_file = set(p for vi, p in zip(vertex, of) if stamps and side and side[vi])
     if stamps:
         # On all 58 shipped models with a .dx80.vtx, a face is the cloth's when each corner is
         # a particle that is free or shares a face with a free one.
         rigid = set(p for k, p in at.items() if isinstance(k, tuple) and k[0] == "rigid")
         corners = [t for t in corners if not any(of[j] in rigid for j in t)]
         moved = set(of[j] for t in corners if any(of[j] not in pinned for j in t) for j in t)
+        in_file = in_file if moved else set()
+        moved |= in_file
         corners = [t for t in corners if all(of[j] in moved for j in t)]
     has_next = scratch_mod.stamped_particles(obj, nth + 1) is not None
     if not corners and (nth or has_next):
@@ -7216,7 +7222,6 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     corners = _sides_split_alike(obj.data, corners, vertex, of)
     flips = scratch_mod.flip_flags(obj, vertex, nth)
     whole = isinstance(flips, bool)
-    side = scratch_mod.cloth_sides(obj, nth)
     front = [side[vi] > 0 for vi in vertex] if side else None if whole else flips
     windings, num_front = {}, {}
     for t in corners:
@@ -7289,7 +7294,7 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
             for flip, vi, p in zip(flips, vertex, of)]
     # A pin beside no free particle stays unbound, as on the shipped objects, so a triangle
     # of pins alone keeps its strip group and the morphs that group draws.
-    moved = set()
+    moved = set(index[p] for p in in_file if p in index)
     for t in drawn:
         f = [index.get(of[j], -1) for j in t]
         if max(f) >= npin:
