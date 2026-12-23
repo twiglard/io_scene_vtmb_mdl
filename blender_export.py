@@ -611,13 +611,22 @@ def follow_deleted_groups(arm_obj, targets, standing):
     binds}. The next export finds no trace of the deleted bone in the file."""
     targets = {name: bone for name, bone in targets.items() if name != bone}
     for obj in armature_meshes(bpy.context.scene, arm_obj):
-        groups, claimed = obj.vertex_groups, claimed_groups(obj)
-        for vi, name, weight in _weights_on_deleted(obj, targets, standing):
-            bone = targets[name]
-            (groups.get(bone) or groups.new(name=bone)).add([vi], weight, "ADD")
-        for name in targets:
-            if groups.get(name) is not None and name not in claimed:
-                groups.remove(groups[name])
+        # Blender keeps the groups' names and weights on the mesh, and `placed` drops the copy
+        # it moved.
+        written, me = obj.data, _scene_mesh(obj)
+        if written != me:
+            obj.data = me
+        try:
+            groups, claimed = obj.vertex_groups, claimed_groups(obj)
+            for vi, name, weight in _weights_on_deleted(obj, targets, standing):
+                bone = targets[name]
+                (groups.get(bone) or groups.new(name=bone)).add([vi], weight, "ADD")
+            for name in targets:
+                if groups.get(name) is not None and name not in claimed:
+                    groups.remove(groups[name])
+        finally:
+            if written != me:
+                obj.data = written
 
 
 def restamp_bones(d, m, arm_obj, scene, anim_only):
