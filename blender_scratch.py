@@ -1017,7 +1017,8 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
     the 4464 shipped files carry exactly one bodypart; the material unit is the mesh.
 
     `face`, where given, collects `flexes` and `flex_records` from the shape keys and
-    `eye_meshes` from `eye_slots`, for `scene_face` to point at its records, and
+    `eye_meshes` from `eye_slots`, for `scene_face` to point at its records, `old_model_names`
+    as {(bodypart, model): name} of the models a renamed mesh datablock renames, and
     `models_without_mesh`, the (bodypart, model) names written with none. It gets
     `all_meshes_left_out` where an answer that says so left out the last mesh to write.
     """
@@ -1124,7 +1125,10 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
             cflip = flip_flags(obj, corig)
             meshes = [(slot, cverts, cfaces)]
         if meshes:
-            model = obj.get("vtmb_model") or obj.name + ".smd"
+            old_name = obj.get("vtmb_model") or obj.name + ".smd"
+            new_name = export_mod.renamed_model(obj)
+            model = (old_name if new_name is None
+                     else export_mod._model_name_within_field(new_name))
             nv = sum(len(v) for _m, v, _f in meshes)
             # Asked before the flexes, since add_flex stops first on a mesh past 32767 vertices.
             empty = nv > build_mod.MAXSTUDIOVERTS
@@ -1134,6 +1138,8 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
             bi, mi = add_model(part, model, [] if empty else meshes)
             if owners is not None:
                 owners.append((bi, mi, obj))
+            if model != old_name and face is not None:
+                face["old_model_names"][bi, mi] = old_name
             if empty:
                 if face is not None:
                     face["emptied_models"].add((bi, mi))
@@ -1569,9 +1575,11 @@ def _model_name(mr):
     return bytes(mr.raw[:128]).split(b"\0")[0].decode("latin1")
 
 
-def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=()):
+def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=(),
+               old_model_names=None):
     """The eyeball records and the mouth, written from the scene onto the models written.
-    No eyeball goes onto one of `emptied_models`, which have no vertex.
+    No eyeball goes onto one of `emptied_models`, which have no vertex. The empties name a
+    model in `old_model_names` as that has it.
 
     Answers `apply_face`'s keys, its `eye_empties` naming an empty no record took -- a
     copy sharing an index, or one whose model is not written -- plus `eyeballs`, `mouth`,
@@ -1586,7 +1594,7 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=())
     models = {}
     for bi, bp in enumerate(d.bodyparts):
         for mi, mr in enumerate(bp.kids):
-            models.setdefault(_model_name(mr), (bi, mi))
+            models.setdefault((old_model_names or {}).get((bi, mi), _model_name(mr)), (bi, mi))
     per = {}
     for model, objs in export_mod.eyeball_objects(arm_obj).items():
         key = models.get(model) if model else (0, 0)
@@ -2230,7 +2238,8 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     d.file_bones = _FileBones(arm_obj, bone_index)
     skin_index = d.file_bones.skin_index(bone_index)
     owners = []
-    face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_models": set()}
+    face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_models": set(),
+            "old_model_names": {}}
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
         d, arm_obj, mesh_objs, skin_index, scale, owners, face)
     odd_groups = [(dict(stray)[o.name], o) for o in mesh_objs if o.name in dict(stray)]
@@ -2250,7 +2259,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     face["controllers"], face["rules"], face["rule_flexdescs"] = export_mod.apply_flex(
         d, None, arm_obj)
     face.update(scene_face(d, arm_obj, face.pop("eye_meshes"), bone_index, scale,
-                           face.pop("emptied_models")))
+                           face.pop("emptied_models"), face["old_model_names"]))
     export_mod.face_flexes_refused(d)
     # The scene is the authority: a box or a set the user placed is written whatever the
     # option says, and the refit fills in only a scene that carries neither.
@@ -2416,6 +2425,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "moving_object": d.moving_object, "unwritable": d.unwritable,
             "scaling_object": d.scaling_object, "scaled_motion": d.scaled_motion,
             "bodyparts": len(d.bodyparts), "materials": len(d.textures),
+            "remodelled": [(_model_name(d.bodyparts[bi].kids[mi]), (bi, mi))
+                           for bi, mi in sorted(face["old_model_names"])],
             # Every material here is one this export added -- there is no donor to have
             # carried a texture record -- so the caller writing .vmt files needs the names
             # and not only the count, and taking them off d.textures is what stops the

@@ -3998,6 +3998,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                            r["flex_controllers"], "" if r["flex_controllers"] == 1 else "s",
                            r["flex_rules"], "" if r["flex_rules"] == 1 else "s",
                            r["eyeballs"], "" if r["eyeballs"] == 1 else "s", r["mouths"]))
+        for name, (bi, mi) in r["remodelled"]:
+            self.report({"INFO"}, "model %d.%d is now named %r in the file" % (bi, mi, name))
         for model, i in r.get("eye_unmeshed") or ():
             self.report({"WARNING"}, "eyeball %d of model %r is the eye of no mesh, so the "
                                      "engine draws no eye for it. walkie_talki1 and "

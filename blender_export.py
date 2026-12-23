@@ -2677,8 +2677,8 @@ def widen_skin_table(d, arm_obj):
     return len(d.skin[0]) - w
 
 
-def renamed_models(m, source):
-    """{(bodypart, model): the name Blender now gives it} for the mesh datablocks renamed.
+def renamed_model(obj):
+    """The name Blender now gives the mesh datablock of `obj`, or None where nobody renamed it.
 
     The import puts `mstudiomodel_t.name` on the datablock and stashes both what the file
     said and what Blender actually assigned, because Blender caps a datablock name at 63
@@ -2687,13 +2687,14 @@ def renamed_models(m, source):
     to tell a rename from Blender's own bookkeeping, and a datablock with no stash, which
     is a mesh the user put on the object, is left alone rather than guessed at.
     """
-    out = {}
-    for key, obj in mesh_objects(m, source).items():
-        me = _scene_mesh(obj)
-        was = me.get("vtmb_model_label")
-        if was is not None and me.name != was:
-            out[key] = me.name
-    return out
+    me = _scene_mesh(obj)
+    return me.name if me.get("vtmb_model_label") not in (None, me.name) else None
+
+
+def renamed_models(m, source):
+    """{(bodypart, model): `renamed_model`} for the mesh datablocks renamed."""
+    return {key: name for key, obj in mesh_objects(m, source).items()
+            for name in [renamed_model(obj)] if name is not None}
 
 
 def _model_name_within_field(name):
