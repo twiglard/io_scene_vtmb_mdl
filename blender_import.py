@@ -318,6 +318,12 @@ def build_armature(context, m, name, scale, root_motion=True):
     arm_obj["vtmb_sequences"] = sequence_stash(m)
     for (key, _off), v in zip(export_mod.HDR_VECTORS, (m.eyeposition,) + m.hull):
         arm_obj[key] = [c * scale for c in v]
+    arm_obj["vtmb_header_flags"] = m.flags
+    arm_obj["vtmb_phonemefilter"] = list(m.phonemefilter)
+    # Only where the .qc sets it: elsewhere it is the centre of sequence 0's box and follows it.
+    if m.seqs and any(abs((a + b) * 0.5 - c) > 0.05 for a, b, c in zip(
+            m.seqs[0].bbmin, m.seqs[0].bbmax, m.illumposition)):
+        arm_obj["vtmb_illumposition"] = [c * scale for c in m.illumposition]
     # The user's answer to "was the travel applied to the keys". The count that goes with
     # it is stamped in import_mdl, once the imported actions are known.
     arm_obj["vtmb_root_motion"] = bool(root_motion)
@@ -380,6 +386,7 @@ def sequence_stash(m):
     labels = [x.label for x in m.seqs]
     return [{"src": s.index,
              "label": s.label, "activity": s.activity, "flags": s.flags,
+             "weight": s.weight, "box": [*s.bbmin, *s.bbmax],
              "groupsize": list(s.groupsize),
              "blends": [[m.anims[i].name if 0 <= i < len(m.anims) else ""
                          for i in col] for col in s.blends],

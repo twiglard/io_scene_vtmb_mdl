@@ -31,6 +31,7 @@ count or UV seams moved.
 
 import bisect
 import math
+import operator
 import os
 import struct
 import sys
@@ -242,6 +243,11 @@ class Desc(object):
         # default so a file read out of bytes keeps the boxes it shipped.
         self.refit_boxes = False
         self.refit_count = 0
+        # Whether sequences have the boxes of the imported file, which only a vertex past
+        # one widens.
+        self.has_imported_boxes = False
+        # Written over the centre of sequence 0's box where it is not None.
+        self.illumposition = None
         # What `quantise` had to do, stamped the way `refit_count` is: the bones whose
         # scales it widened, by file name, and the animations already in the file that it
         # re-encoded because of them.
@@ -1363,7 +1369,9 @@ def emit(d, checksum=None, drop=False):
                          "" if len(counts) == 1 else
                          " (%s)" % listed("%s %d" % (n, c) for _, n, c in counts)))
     _check_cloth_volumes(d)
-    d.refit_count = stamp_sequence_boxes(d, force=bool(d.refit_boxes))
+    d.refit_count = stamp_sequence_boxes(d, bool(d.refit_boxes), d.has_imported_boxes)
+    if d.illumposition is not None:
+        struct.pack_into("<3f", d.hdr, M.HDR_ILLUMPOSITION, *d.illumposition)
     _stamp_cloth_flag(d)
     quantise(d)
     o = Out()
@@ -3950,6 +3958,25 @@ def _bone_vertex_boxes(d):
              [(hi[b][c] - lo[b][c]) * 0.5 for c in range(3)]) for b in sorted(lo)]
 
 
+def _vertices_by_bone(d):
+    """{bone: [[(bone, weight, position in its space), ...] of each vertex it carries]}."""
+    out = {}
+    p2b = [struct.unpack_from("<12f", r.raw, 0x58) for r in d.bones]
+    for mo in (mo for bp in d.bodyparts for mo in bp.kids):
+        vb = mo.extra.get("verts") or b""
+        if struct.unpack_from("<i", mo.raw, 156)[0] != 0:
+            continue
+        for o in range(0, len(vb) - 43, 44):
+            weights = (*vb[o:o + 3], 255 - sum(vb[o:o + 3]))
+            v = (*struct.unpack_from("<3f", vb, o + 12), 1.0)
+            vertex = [(b, w / 255, [sum(map(operator.mul, p2b[b][c:c + 4], v)) for c in (0, 4, 8)])
+                      for b, w in zip(struct.unpack_from("<4h", vb, o + 4),
+                                      weights[:vb[o + 3] % 5 or 1]) if w > 0 and 0 <= b < len(p2b)]
+            for b, _w, _q in vertex:
+                out.setdefault(b, []).append(vertex)
+    return out
+
+
 def _pose_frames(r, m):
     """Parent-local poses per frame: the ones this pass authored, else the donor's own
     block decoded back.  It decodes through a `_Block` and not through the `Mdl` the export
@@ -3971,7 +3998,7 @@ def _pose_frames(r, m):
         yield sh.local_pose(hdr, k)
 
 
-def _anim_boxes(d, carried, want=None):
+def _anim_boxes(d, carried, want=None, within=None):
     """{animation index: (min, max)} over every frame of every animation, authored this
     pass or decoded out of the donor.  `want` limits it to the animations some sequence is
     about to be stamped from, so an export with nothing to stamp decodes nothing.
@@ -3980,22 +4007,36 @@ def _anim_boxes(d, carried, want=None):
     engine offsets the whole entity, so a sequence box that already included that offset
     would be counted twice.  `_AnimHdr` carries no movements, so a decoded animation gets
     that for free.  studiomdl does the same -- `extractLinearMotion` runs long before the
-    sweep at `utils/studiomdl/simplify.cpp:5278`."""
+    sweep at `utils/studiomdl/simplify.cpp:5278`.
+
+    `within` is {animation index: (min, max)}, a box that grows only by the vertices past it:
+    one of `carried` reaches past them where its bone is turned."""
     m = _skeleton(d)
-    out = {}
+    out, vertices = {}, None
     for i, r in enumerate(d.anims):
         if want is not None and i not in want:
             continue
         lo, hi = [float("inf")] * 3, [float("-inf")] * 3
+        if i in (within or ()):
+            lo, hi = map(list, within[i])
+            vertices = vertices or _vertices_by_bone(d)
         for local in _pose_frames(r, m):
             world = M.Mdl.world_matrices(m, local)
             for b, ctr, half in carried:
                 t = world[b]
+                points = ()
                 for c in range(3):
                     row = t[c]
                     mid = (row[0] * ctr[0] + row[1] * ctr[1] + row[2] * ctr[2] + row[3])
                     ext = (abs(row[0]) * half[0] + abs(row[1]) * half[1]
                            + abs(row[2]) * half[2])
+                    if i in (within or ()) and (mid - ext < lo[c] or mid + ext > hi[c]):
+                        points = points or [
+                            [sum(w * (sum(map(operator.mul, world[k][a], q)) + world[k][a][3])
+                                 for k, w, q in v) for a in range(3)] for v in vertices[b]]
+                        lo[c] = min(lo[c], min(p[c] for p in points))
+                        hi[c] = max(hi[c], max(p[c] for p in points))
+                        continue
                     if mid - ext < lo[c]:
                         lo[c] = mid - ext
                     if mid + ext > hi[c]:
@@ -4013,7 +4054,7 @@ def _seq_anims(raw):
             for x in range(max(1, gx)) for y in range(max(1, gy))]
 
 
-def stamp_sequence_boxes(d, force=False):
+def stamp_sequence_boxes(d, force=False, are_imported=False):
     """`mstudioseqdesc_t.bbmin`/`bbmax` @+0x1c/+0x28 -- the volume the engine widens the
     model's own bounds with, which `GetRenderBounds` returns on its own, and which an
     entity's collision radius is taken off, so zero there costs the radius and leaves the
@@ -4029,6 +4070,9 @@ def stamp_sequence_boxes(d, force=False):
     the collision radius against geometry nothing here can see.  A zero box is replaced and
     not unioned, since unioning with an empty box at the origin would reach back to it.
 
+    With `are_imported`, a valid box is widened to the vertices past it, and an unedited
+    model keeps its own.
+
     Returns how many sequences the bytes actually moved for.
     """
     if not d.seqs:
@@ -4039,7 +4083,7 @@ def stamp_sequence_boxes(d, force=False):
     for k, r in enumerate(d.seqs):
         box = struct.unpack_from("<6f", r.raw, 0x1c)
         valid = any(box) and all(box[c] <= box[c + 3] for c in range(3))
-        if valid and not force:
+        if valid and not force and not are_imported:
             continue
         pending[k] = valid
     if not pending:
@@ -4047,7 +4091,17 @@ def stamp_sequence_boxes(d, force=False):
     want = set()
     for k in pending:
         want.update(_seq_anims(d.seqs[k].raw))
-    boxes = _anim_boxes(d, _bone_vertex_boxes(d), want)
+    within = {}
+    if are_imported and not force:
+        for k, valid in pending.items():
+            box = struct.unpack_from("<6f", d.seqs[k].raw, 0x1c)
+            for i in _seq_anims(d.seqs[k].raw) if valid else ():
+                was = within.get(i, (box[:3], box[3:]))
+                within[i] = (tuple(map(max, was[0], box)), tuple(map(min, was[1], box[3:])))
+        for k in (k for k, valid in pending.items() if not valid):
+            for i in _seq_anims(d.seqs[k].raw):
+                within.pop(i, None)
+    boxes = _anim_boxes(d, _bone_vertex_boxes(d), want, within)
     if not boxes:
         return 0
     n, first = 0, False

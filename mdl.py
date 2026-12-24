@@ -59,8 +59,11 @@ HDR_LENGTH = 140
 # Three model-space vectors. eyeposition is set on 326 of 4445 shipped models and read by
 # vampire.dll 10428310, GetEyePosition; the hull is the .qc's $bbox, 0 inverted of 4445.
 HDR_EYEPOSITION = 156
+HDR_ILLUMPOSITION = 168
 HDR_HULL_MIN = 180
 HDR_HULL_MAX = 192
+HDR_FLAGS = 228
+HDR_PHONEMEFILTER = 232
 HDR_NUMBONES = 240
 HDR_NUMANIM = 264
 HDR_NUMSEQ = 272
@@ -245,7 +248,9 @@ ANIMDESC_STRIDE = 72
 SEQDESC_STRIDE = 764
 SEQ_ACTIVITY = 0x04
 SEQ_FLAGS = 0x08
+SEQ_ACTWEIGHT = 0x10
 SEQ_BBMIN = 0x1c
+SEQ_NUMBLENDS = 0x34
 SEQ_ANIM = 0x38
 SEQ_GROUPSIZE = 0x23C
 SEQ_NUMEVENTS = 0x14
@@ -551,7 +556,7 @@ class Movement:
 
 
 class Seq:
-    __slots__ = ("index", "label", "activity", "flags", "groupsize", "blends",
+    __slots__ = ("index", "label", "activity", "flags", "weight", "groupsize", "blends",
                  "bbmin", "bbmax", "events", "paramindex", "paramstart", "paramend",
                  "autolayers", "hitvolumes", "knockbacks", "entrynode", "exitnode",
                  "nodeflags", "entryphase", "exitphase", "dodge", "block", "name2e8",
@@ -742,6 +747,9 @@ class Mdl:
                              % (self.length, len(d)))
         self.trailer = d[self.length:]
         self.eyeposition = struct.unpack_from("<3f", d, HDR_EYEPOSITION)
+        self.illumposition = struct.unpack_from("<3f", d, HDR_ILLUMPOSITION)
+        self.flags = struct.unpack_from("<i", d, HDR_FLAGS)[0]
+        self.phonemefilter = struct.unpack_from("<2f", d, HDR_PHONEMEFILTER)
         self.surfaceprop = self._surfaceprop(0, HDR_SURFACEPROPINDEX)
         self.hull = (struct.unpack_from("<3f", d, HDR_HULL_MIN),
                      struct.unpack_from("<3f", d, HDR_HULL_MAX))
@@ -828,6 +836,7 @@ class Mdl:
         # same offset of that struct: a file carrying the animdesc bit and not this one
         # plays once and stops -- measured in game 2026-08-22 on ztest/zskel_loop.mdl.
         s.flags = struct.unpack_from("<i", d, off + SEQ_FLAGS)[0]
+        s.weight = struct.unpack_from("<i", d, off + SEQ_ACTWEIGHT)[0]
         # Mod_GetBounds (engine.dll 200b5970) only *widens* hull_min/hull_max with this,
         # so a zero one does not stop the model drawing.  vampire.dll 10090c80 is the one
         # place it is read alone, sizing an entity's collision hull, and substitutes 0.0

@@ -2370,6 +2370,15 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""
     for s, grid in plan:
         rec = d.seqs[build_mod.add_sequence(d, str(s.get("label") or ""), grid[0][0])]
         struct.pack_into("<ii", rec.raw, mdl_mod.SEQ_GROUPSIZE, len(grid), len(grid[0]))
+        struct.pack_into("<i", rec.raw, mdl_mod.SEQ_NUMBLENDS, len(grid) * len(grid[0]))
+        struct.pack_into("<i", rec.raw, mdl_mod.SEQ_ACTWEIGHT, int(s.get("weight", 1)))
+        if s.get("box"):
+            box = [float(x) for x in s["box"]]
+            struct.pack_into("<6f", rec.raw, mdl_mod.SEQ_BBMIN, *box)
+            d.has_imported_boxes = True
+            if rec is d.seqs[0]:
+                struct.pack_into("<3f", d.hdr, mdl_mod.HDR_ILLUMPOSITION,
+                                 *[(a + b) * 0.5 for a, b in zip(box[:3], box[3:])])
         for x, row in enumerate(grid):
             for y, a in enumerate(row):
                 struct.pack_into("<h", rec.raw, mdl_mod.SEQ_ANIM + x * 0x20 + y * 2, a)
@@ -2491,6 +2500,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     eye = scene_eyeposition(arm_obj, scale)
     if eye is not None:
         struct.pack_into("<3f", d.hdr, mdl_mod.HDR_EYEPOSITION, *eye)
+    _set_imported_header(d, arm_obj, scale)
     for p in includes:
         build_mod.add_include(d, p)
     build_mod.set_cdtextures(d, paths_mod.cdtexture_list(cdtexture))
@@ -2548,6 +2558,25 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
         context, arm_obj, d, actions, scale, use_range, activity, root_motion, bone_index)
     return (d, faces, unskinned, kept, moved, crowded, unfitted, unkeepable, cloths,
             stray, (nbox, nset, nfit), seqs, face)
+
+
+# studiohdr_t.flags: shadow levels of detail, which are not written, and cloth, which `emit` sets.
+_FLAGS_NOT_FROM_IMPORT = 0x40 | 0x100 | build_mod.STUDIOHDR_FLAGS_CLOTH
+_FLAG_STATIC_PROP = 0x10
+
+
+def _set_imported_header(d, arm_obj, scale):
+    """The header flags, phoneme filter and light sample point the import stamped. A scene
+    imported before it did keeps `new`'s."""
+    flags = int(arm_obj.get("vtmb_header_flags", 0)) & ~_FLAGS_NOT_FROM_IMPORT
+    if len(arm_obj.data.bones) > 1:
+        flags &= ~_FLAG_STATIC_PROP
+    struct.pack_into("<i", d.hdr, mdl_mod.HDR_FLAGS, flags)
+    # (0, 0) on a model with a face would leave each phoneme no width.
+    if any(arm_obj.get("vtmb_phonemefilter") or ()):
+        struct.pack_into("<2f", d.hdr, mdl_mod.HDR_PHONEMEFILTER, *arm_obj["vtmb_phonemefilter"])
+    if arm_obj.get("vtmb_illumposition") is not None:
+        d.illumposition = [c / scale for c in arm_obj["vtmb_illumposition"]]
 
 
 def _set_hull(d, lo, hi):
