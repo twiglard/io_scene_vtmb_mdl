@@ -1471,7 +1471,9 @@ def _stamp_cloth(obj, model, verts, nth=0):
         flips = [bool(flipped.get(i)) for i in range(len(obj.data.vertices))]
         att.data.foreach_set("value", flips)
         att = obj.data.attributes.new(named("vtmb_cloth_particle"), "INT", "POINT")
-        att.data.foreach_set("value", cloth_particle_stamps(model, nvert, nth))
+        stamps = cloth_particle_stamps(model, nvert, nth)
+        att.data.foreach_set("value", stamps)
+        obj[named(export_mod.HOME_PARTICLE_KEY)] = stamps
         att = obj.data.attributes.new(named("vtmb_cloth_side"), "INT", "POINT")
         att.data.foreach_set("value", cloth_side_stamps(
             obj.data, [bound.get(i) for i in range(nvert)], c.faces, flips))

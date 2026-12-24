@@ -102,6 +102,8 @@ MODEL_ATTR = "vtmb_orig_model"
 HOME_UV_KEY = "vtmb_orig_uv"
 # `tag_check_stamps` of each vertex, zeros on one that no import since stamped them on.
 TAG_CHECK_ATTR = "vtmb_orig_check"
+# The particle stamp of each file vertex, under `cloth.nth_cloth_name`'s names.
+HOME_PARTICLE_KEY = "vtmb_orig_particle"
 DIGEST_KEY = "vtmb_mdl_sha256"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
 # export wrote elsewhere since the file the armature came from was last written.
@@ -3292,8 +3294,10 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
                 if obj.name in placed:
                     obj[PLACEMENT_KEY] = [c for row in placed[obj.name] for c in row]
             for twin in _unwritten_twins(obj, objs):
+                particles = {key for o in (obj, twin) for key in o.keys()
+                             if key.startswith(HOME_PARTICLE_KEY)}
                 for key in (DIGEST_KEY, PLACEMENT_KEY, "vtmb_meshes", "vtmb_eye_slots",
-                            "vtmb_filetype", "vtmb_orig_co", HOME_UV_KEY):
+                            "vtmb_filetype", "vtmb_orig_co", HOME_UV_KEY, *particles):
                     twin.pop(key, None)
                     if key in obj:
                         got = obj[key]
@@ -3317,6 +3321,7 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     A mesh several of `objs`, the objects being stamped, share is stamped by the `first` of
     them. The others keep its tags where those number their models too, and else have none.
     `matrix` is the move `placed` made for `obj`, or None."""
+    from . import blender_import
     from . import blender_scratch as scratch_mod
     me, moved = _scene_mesh(obj), _vertices_off_home(obj)[1]
     if mo is None:
@@ -3396,6 +3401,9 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         obj["vtmb_orig_co"] = [c * unit for v in verts for c in v.pos]
     if tags is not None or runs is None:
         obj[HOME_UV_KEY] = [c for v in verts for c in (v.uv[0], 1.0 - v.uv[1])]
+        for nth in range(sum(c.row == 0 for c in mo.cloths)):
+            obj[cloth_mod.nth_cloth_name(HOME_PARTICLE_KEY, nth)] = (
+                blender_import.cloth_particle_stamps(mo, len(verts), nth))
     obj["vtmb_filetype"] = mo.filetype
     if not first:
         return None
@@ -9124,14 +9132,18 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
                                "vtmb_cloth_bend_sigma", nth)),
                            sigma0=per_edge)
     if side and not whole:
-        # The import had no bit to stamp on an added vertex or one the file's cloth doesn't
-        # bind.
+        # The import had no bit to stamp on an added vertex or one the file's cloth doesn't bind.
+        # A merged vertex can need the bit in one of its copies and not in another.
+        merged = scratch_mod.vertices_with_averaged_tags(obj.data).keys() | {
+            vi for vi in vertex if stamps and stamps[vi] and not side[vi]}
         written = _written_vertices(d.bodyparts[bi].kids[mi])
         normals = cloth_mod.face_normals([written[j].pos for j in pv], faces)
         drawn_with = cloth_mod.summed_normals(vertex, [v.normal for v in written])
-        flips = [cloth_mod.needs_flip_bit(normals[index[p]], drawn_with[vi])
-                 if p in index and (not side[vi] or stamps and stamps[vi] is None) else flip
-                 for flip, vi, p in zip(flips, vertex, of)]
+        flips = [cloth_mod.needs_flip_bit(
+                     normals[index[p]], v.normal if vi in merged else drawn_with[vi])
+                 if p in index and (not side[vi] or stamps and stamps[vi] is None
+                                    or vi in merged) else flip
+                 for flip, vi, p, v in zip(flips, vertex, of, written)]
     # A pin beside no free particle stays unbound, as on the shipped objects, so a triangle
     # of pins alone keeps its strip group and the morphs that group draws.
     moved = set(index[p] for p in in_file if p in index)

@@ -876,10 +876,10 @@ def vertices_on_any_cloth(obj):
     """The vertices the import stamped with a particle of any cloth object of the model."""
     out, nth = set(), 0
     while True:
-        stamps = _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+        stamps = stamped_particles(obj, nth)
         if stamps is None:
             return out
-        out.update(vi for vi, s in enumerate(stamps) if s)
+        out.update(vi for vi, s in enumerate(stamps) if s != 0)
         nth += 1
 
 
@@ -899,7 +899,8 @@ def flip_flags(obj, origins, nth=0):
 
 def stamped_particles(obj, nth=0):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
-    and None for one an edit added. None for a mesh no import with cloth made."""
+    and None for one an edit added. A vertex merged from several at one place of the file has
+    the particle there. None for a mesh no import with cloth made."""
     stamps = _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
     tags, home = stamped_tags(obj.data), obj.get("vtmb_orig_co")
     if stamps is None or tags is None or home is None:
@@ -907,15 +908,22 @@ def stamped_particles(obj, nth=0):
     claims = collections.Counter(tags)
     # Copies the edit moved along with their original leave none at the file's place.
     ident = identity_map(obj, obj.data) if len(claims) < len(tags) else {}
+    merged = file_vertices_merged(obj, obj.data)
+    not_original = {-1}.union(*merged.values())
 
     def is_original(v, o):
-        return o >= 0 and (claims[o] == 1 or ident.get(o) == v.index
-                           or (o + 1) * 3 <= len(home) and max(
-                               abs(a - b) for a, b in zip(v.co, home[o * 3:o * 3 + 3])) <= HOME_TOL)
+        return o not in not_original and (
+            claims[o] == 1 or ident.get(o) == v.index or (o + 1) * 3 <= len(home) and max(
+                abs(a - b) for a, b in zip(v.co, home[o * 3:o * 3 + 3])) <= HOME_TOL)
 
     # An added vertex has the mean of its neighbours' numbers, which names another particle.
-    return [s if not s or is_original(v, o) else None
-            for v, o, s in zip(obj.data.vertices, tags, stamps)]
+    out = [s if not s or is_original(v, o) else None
+           for v, o, s in zip(obj.data.vertices, tags, stamps)]
+    in_file = obj.get(cloth_mod.nth_cloth_name(export_mod.HOME_PARTICLE_KEY, nth)) or ()
+    if len(in_file) * 3 == len(home):
+        for vi, js in merged.items():
+            out[vi] = max(in_file[j] for j in js)
+    return out
 
 
 def cloth_sides(obj, nth=0):
