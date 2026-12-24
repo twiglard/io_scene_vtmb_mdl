@@ -2642,11 +2642,12 @@ def _set_srcs_of_new_sequences(arm_obj, srcs):
         arm_obj[SRCS_OF_NEW_KEY] = [{"action": act, "src": src} for act, src in srcs.items()]
 
 
-def src_of_new_sequence(arm_obj, act):
-    """The `src` of the sequence that an export makes for `act`, the same at each export."""
+def src_of_new_sequence(arm_obj, act, src=None):
+    """The `src` of the sequence that an export makes for `act`, the same at each export: `src`
+    where it has none so far."""
     srcs = srcs_of_new_sequences(arm_obj)
     if act not in srcs:
-        srcs[act] = new_sequence_src()
+        srcs[act] = src or new_sequence_src()
         _set_srcs_of_new_sequences(arm_obj, srcs)
     return srcs[act]
 
@@ -12558,7 +12559,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
         head = [x for x in stash if not x.get("new")]
     removals = seq_tombstones(arm_obj)
     recs, removed, unclaimed, unlisted, of_new = match_sequences(
-        d, m, arm_obj, stash, removals, anim_names, renumbered or {})
+        d, m, arm_obj, stash, removals, anim_names, renumbered or {}, actions or {})
     recs, recs_of_new = recs[:len(head)], recs[len(head):]
     numbers = [str(x["src"]) for x in head if x.get("src") is not None]
     is_twice = len(set(numbers)) < len(numbers)
@@ -12833,7 +12834,7 @@ def _first_cell(entry):
     return str(cells[0][0]) if cells and cells[0] else ""
 
 
-def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
+def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered, actions):
     """(the record of `d.seqs` for each entry of `stash`, that for each of `removals`, the
     records of no known `src`, those whose entry is neither listed nor removed, (record, `src`)
     for each of `srcs_of_new_sequences` the file has). A record is None where the file has none.
@@ -12842,7 +12843,9 @@ def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
     and another file with the labels and animations of the scene's own has them in its order. A
     sequence without one is found by its label and its animation, then by its label alone where
     the file has as many of that label as are sought. A removal is so only in a file without a
-    record: a "" in one is a sequence that the scene had no entry for as the file was written."""
+    record: a "" in one is a sequence that the scene had no entry for as the file was written.
+    A `src` that is neither listed nor removed can be that of an action deleted since: an entry
+    or new action with the same label and animation has taken its place."""
     seqs, names = list(d.seqs), [(r.name or "").lower() for r in d.seqs]
     own = {src: label.lower() for src, label in file_sequence_labels(arm_obj).items()}
     sought = [(str(x.get("src")), str(x.get("label") or ""), x) for x in stash]
@@ -12908,9 +12911,15 @@ def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
             found[k] = next((r for r, _name in free_records(k) if struct.unpack_from(
                 "<h", r.raw, mdl_mod.SEQ_ANIM)[0] == i), None)
 
-    taken = {id(r) for r in found}
+    new_srcs, taken = srcs_of_new_sequences(arm_obj), {id(r) for r in found}
+    for k, (_src, _label, x) in enumerate(sought):
+        if found[k] is None and x is not None:
+            found[k] = next((r for r, name in zip(seqs, names)
+                             if id(r) not in taken and src_of[id(r)] not in ("", *new_srcs.values())
+                             and name in (in_file[k], in_scene[k]) and plays_entry(r, x)), None)
+            taken.add(id(found[k]))
     left, of_new = [r for r in seqs if id(r) not in taken], []
-    for act, src in srcs_of_new_sequences(arm_obj).items():
+    for act, src in new_srcs.items():
         i = renumbered.get(act.name)
         rec = next((r for r in left if src_of[id(r)] == src or not src_of[id(r)] and (
             _first_animation(r, anim_names) == act.name
@@ -12918,6 +12927,15 @@ def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
         if rec is not None:
             of_new.append((rec, src))
             left = [r for r in left if r is not rec]
+    in_list = {_first_cell(x) for x in stash}
+    for r in [r for r in left if src_of[id(r)]]:
+        name = _first_animation(r, anim_names)
+        act = actions.get(struct.unpack_from("<h", r.raw, mdl_mod.SEQ_ANIM)[0])
+        if (act is not None and not act.get("vtmb_source") and act.name not in in_list
+                and (r.name or "").lower() in map(label_in_file, (name, act.name))
+                and not has_sequence_removed(arm_obj, act)):
+            of_new.append((r, src_of_new_sequence(arm_obj, act, src_of[id(r)])))
+            left = [x for x in left if x is not r]
     return (found[:len(stash)], found[len(stash):], [r for r in left if not src_of[id(r)]],
             [r for r in left if src_of[id(r)]], of_new)
 
