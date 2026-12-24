@@ -270,6 +270,8 @@ def identity_map(obj, me):
     further from home than the new vertex sits: distance cannot tell those two apart, and
     the wrong one would then be written as the original. Where none stands there, or several
     equally near, `_first_of_exact_copies` answers. A tag it can't settle stays unresolved.
+    A vertex merged from several, on a mesh `number_joined_vertices` can't stamp, is the first
+    of them.
     """
     orig = stamped_tags(me)
     home = obj.get("vtmb_orig_co")
@@ -301,6 +303,10 @@ def identity_map(obj, me):
             vs, home_uvs[o * 2:o * 2 + 2] or None, uvs, normals)
         if first is not None:
             out[o] = first
+    for vi, js in file_vertices_merged(obj, me).items():
+        num = min(set(js).difference(out), default=None)
+        if num is not None:
+            out[num] = vi
     return out
 
 
@@ -443,8 +449,10 @@ def _settled_normal(stashed, vectors):
 
 
 def _marked_added(me):
-    """The vertices an earlier export in place marked as ones an edit added."""
-    return {vi for vi, on in enumerate(_point_ints(me, export_mod.ADDED_ATTR) or ()) if on}
+    """The vertices an earlier export in place marked as ones an edit added, and those whose
+    stamps an edit averaged, whose corners can have several UVs and normals as well."""
+    return {vi for vi, on in enumerate(_point_ints(me, export_mod.ADDED_ATTR) or ())
+            if on} | vertices_with_averaged_tags(me).keys()
 
 
 def settled_normals(me, stash, take_normal=True):

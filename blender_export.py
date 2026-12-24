@@ -3352,6 +3352,16 @@ def _mesh_sharers(obj):
             if o.type == "MESH" and o != obj and _scene_mesh(o) == me]
 
 
+def _has_sharer_numbered_otherwise(obj):
+    """True when another object on `obj`'s mesh, which holds one set of tags, came from another
+    file or model, or has the file's vertices at other places."""
+    def numbering(o):
+        return o.get(DIGEST_KEY), o.get("vtmb_index"), list(o.get("vtmb_orig_co") or ())
+    own = numbering(obj)
+    return any(numbering(o) != own for o in _mesh_sharers(obj)
+               if o.get("vtmb_orig_co") is not None)
+
+
 def _unwritten_twins(obj, objs):
     """The linked duplicates of `obj` that claim its model and are not in `objs`, those the
     export writes."""
@@ -3699,9 +3709,10 @@ def number_joined_vertices(m, source):
         me, mo = obj.data, models[key]
         tags, home = scratch_mod.stamped_tags(me), list(obj.get("vtmb_orig_co") or ())
         spec, moves = obj.get("vtmb_meshes") or (), slot_moves(obj)[0]
-        if (-1 not in (tags or ()) or obj.get(DIGEST_KEY) != digest or _mesh_sharers(obj)
+        if (-1 not in (tags or ()) or obj.get(DIGEST_KEY) != digest
                 or me.library is not None or len(home) != 3 * mo.numvertices
-                or [int(n) for _s, n in spec] != [x.numvertices for x in mo.meshes]):
+                or [int(n) for _s, n in spec] != [x.numvertices for x in mo.meshes]
+                or _has_sharer_numbered_otherwise(obj)):
             continue
         _take_applied_transform(obj)
         home = list(obj["vtmb_orig_co"])
@@ -9056,7 +9067,8 @@ def cloth_flip_bits(obj, origins, nth=0):
     carrying neither the attribute nor the object key has said nothing and the file's own bit
     stands: `blender_scratch.flip_flags` answers True there, which is right for a sheet
     authored from nothing and would set every flip in the file on a donor. A vertex the import
-    found on no cloth has no bit of its own, so its value is None until the user sets one.
+    found on no cloth has no bit of its own, so its value is None until the user sets one, and
+    one merged from several has the average of theirs until `number_joined_vertices` stamps it.
     """
     from . import blender_scratch as scratch_mod
     name = cloth_mod.nth_cloth_name("vtmb_cloth_flip", nth)
@@ -9065,7 +9077,9 @@ def cloth_flip_bits(obj, origins, nth=0):
     flips, side = scratch_mod.flip_flags(obj, origins, nth), scratch_mod.cloth_sides(obj, nth)
     if side is None or isinstance(flips, bool):
         return flips
-    return [flip or (None if not side[vi] else False) for flip, vi in zip(flips, origins)]
+    merged = scratch_mod.file_vertices_merged(obj, obj.data)
+    return [None if vi in merged else flip or (None if not side[vi] else False)
+            for flip, vi in zip(flips, origins)]
 
 
 def cloth_flip_moves(cl, offsets, flips, col):
