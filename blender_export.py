@@ -5236,13 +5236,22 @@ def stale_stamps(m, source):
 WRITTEN_ANEW_KEY = "vtmb_written_without_donor"
 
 
-def _stale_stamps_text(stale, source, arm_obj):
+def _stale_stamps_text(m, stale, source, arm_obj):
     said = listed_by_reason(stale)
     if arm_obj.get(WRITTEN_ANEW_KEY):
         return ("%s on disk was written by an export without a donor, which numbers the vertices "
                 "and models anew, and this scene has the numbers of the file before it: %s. "
                 "Re-import the model, or go on exporting it without a donor"
                 % (os.path.basename(source), said))
+    digest = mdl_digest(m.d)
+    writers = {o.parent.name for o in bpy.data.objects if o.type == "MESH" and o.parent is not None
+               and o.parent != arm_obj and o.parent.type == "ARMATURE"
+               and o.get(DIGEST_KEY) == digest}
+    if writers:
+        return ("%s on disk is the file as %s has it, another import of the model in this scene, "
+                "and %s has the numbers of the file before it: %s. Export it without a donor to "
+                "another file to keep its edits, or re-import the model"
+                % (os.path.basename(source), listed(sorted(writers)), arm_obj.name, said))
     return ("%s on disk is not the file this scene's vertex numbering was taken from: %s. "
             "Ctrl+Z after an export leaves the file written, and a .blend saved before an "
             "export describes the file as it was. Re-import the model"
@@ -12521,14 +12530,15 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     stale = stale_stamps(m, source)
     stale_emptied = set()
     if stale and not rewrite:
-        ask("stale_stamps", None, _stale_stamps_text(stale, source, arm_obj),
+        ask("stale_stamps", None, _stale_stamps_text(m, stale, source, arm_obj),
             [("keep", "Keep the file's mesh",
               "The model of each object named is written as the file has it, and the rest "
               "as the scene has it")])
     elif stale:
         ask("stale_stamps_with_new_vtx", None,
-            _stale_stamps_text(stale, source, arm_obj) + ". A new .vtx is being written, which can "
-            "hold no triangle of the file's mesh for these objects' models",
+            _stale_stamps_text(m, stale, source, arm_obj)
+            + ". A new .vtx is being written, which can hold no triangle of the file's mesh for "
+            "these objects' models",
             [("empty", "Write each named object's model with no vertex",
               "The model of each object named is written with no mesh, vertex, shape key or "
               "eyeball, so the game draws nothing of it, and the rest is written as the scene "
