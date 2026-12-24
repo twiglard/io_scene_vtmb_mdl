@@ -8409,10 +8409,13 @@ def read_attachments(m, arm_obj, scale, file_records=None, kept_stray_empties=()
         if bi in ("keep", "leave"):
             continue
         local = record_space(obj, m, scale)
+        row = tuple(local[r][c] / (scale if c == 3 else 1.0) for r in range(3) for c in range(4))
+        # One added or removed attachment has the whole list written again, so the others
+        # keep the file's numbers.
+        if rec is not None and bi == rec[2] and _is_same_attachment(rec[3], row):
+            row = rec[3]
         out.append((str(obj.get("vtmb_attachment") or obj.name),
-                    int(obj.get("vtmb_attachment_type") or 0), bi,
-                    tuple(local[r][c] / (scale if c == 3 else 1.0)
-                          for r in range(3) for c in range(4))))
+                    int(obj.get("vtmb_attachment_type") or 0), bi, row))
         written.append(obj)
     return out
 
@@ -8516,6 +8519,12 @@ DIR_EPS = 1e-5
 
 def _same_dir(a, b):
     return abs(a - b) <= DIR_EPS
+
+
+def _is_same_attachment(a, b):
+    """True when two attachments' 12 numbers agree but for the rounding of a matrix."""
+    return all(_same(x, y) if k % 4 == 3 else _same_dir(x, y)
+               for k, (x, y) in enumerate(zip(a, b)))
 
 
 def _material_index(d, name, added=None):
@@ -10893,9 +10902,7 @@ def apply_accessories(d, m, arm_obj, scale, kept_stray_empties=(), written=None)
                 rec.name = name
                 changed += 1
             have = struct.unpack_from("<ii", rec.raw, 4) + struct.unpack_from("<12f", rec.raw, 12)
-            if (have[0], have[1]) != (kind, bone) or not all(
-                    _same(a, b) if k % 4 == 3 else _same_dir(a, b)
-                    for k, (a, b) in enumerate(zip(have[2:], local))):
+            if (have[0], have[1]) != (kind, bone) or not _is_same_attachment(have[2:], local):
                 struct.pack_into("<ii12f", rec.raw, 4, kind, bone, *local)
                 changed += 1
 
