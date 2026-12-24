@@ -130,6 +130,9 @@ COPY_ANIMS_KEY = "vtmb_copies_animations"
 OTHER_FILES_ANIMS_KEY = "vtmb_anims_of_other_files"
 # On the armature, {"action": the action} for each action that Remove sequence left with none.
 NO_SEQUENCE_KEY = "vtmb_actions_without_sequence"
+# On the armature, {"action", "key", "held", "value"} where the action's property `key` holds the
+# `held` of another armature's sequence: this one's has `value`, or none where that is left out.
+OWN_FIELDS_KEY = "vtmb_own_action_fields"
 # As COPY_BONES_KEY, but "names" has the "src" of the `vtmb_sequences` entry that each sequence
 # of the file has or will get, or "". The imported file has a row, and so has each that an
 # export in place wrote, for a backup of it.
@@ -2535,6 +2538,37 @@ def name_in_own_file(arm_obj, act):
         return act.get("vtmb_anim_name")
     return next((x["anim"] for x in arm_obj.get(OTHER_FILES_ANIMS_KEY) or ()
                  if x.get("action") == act), None)
+
+
+def own_field(arm_obj, act, key):
+    """The row of `OWN_FIELDS_KEY` for the action's property `key`, or None. Something else can
+    have set the property since, and the row counts no more then."""
+    return next((x for x in arm_obj.get(OWN_FIELDS_KEY) or ()
+                 if x.get("action") == act and x["key"] == key and x["held"] == act.get(key)), None)
+
+
+def action_field(arm_obj, act, key):
+    """The Activity or flags `act` gives its sequence on `arm_obj`, or None where it has none."""
+    row = own_field(arm_obj, act, key)
+    return act.get(key) if row is None else row.get("value")
+
+
+def set_action_field(arm_obj, act, key, value, others):
+    """Set the Activity or flags `act` gives its sequence on `arm_obj`, and on every other
+    armature but `others`, which keep what they have."""
+    was = {o: action_field(o, act, key) for o in others}
+    act[key] = value
+    for o in bpy.data.objects:
+        if o not in was and not o.get(OWN_FIELDS_KEY):
+            continue
+        rows = [x.to_dict() for x in o.get(OWN_FIELDS_KEY) or ()
+                if x.get("action") != act or x["key"] != key]
+        if o in was:
+            rows.append({"action": act, "key": key, "held": value,
+                         **({} if was[o] is None else {"value": was[o]})})
+        o.pop(OWN_FIELDS_KEY, None)
+        if rows:
+            o[OWN_FIELDS_KEY] = rows
 
 
 def has_sequence_removed(arm_obj, act):
@@ -12630,7 +12664,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     # the action, and the stash has just rewritten it.
     for k, acts in _first_citers(d, actions if field_actions is None
                                  else field_actions).items():
-        n += _apply_seq_action(d.seqs[k], acts)
+        n += _apply_seq_action(arm_obj, d.seqs[k], acts)
     # Last, off the grid the stash has just written: `_action_seq` reaches only the
     # earlier of two sequences playing one animation.
     moves["twice"] = [anim_names[a] if 0 <= a < len(anim_names) else "animation %d" % a
@@ -12899,7 +12933,7 @@ def _first_citers(d, actions):
     return out
 
 
-def _seq_action_value(rec, acts, key, have, conv):
+def _seq_action_value(arm_obj, rec, acts, key, have, conv):
     """The one value `acts` set `key` to where it differs from `have`, else `have`.
 
     Every action of one sequence was stamped with the same value, so the one that differs
@@ -12908,7 +12942,7 @@ def _seq_action_value(rec, acts, key, have, conv):
     """
     got = {}
     for act in acts:
-        v = act.get(key)
+        v = action_field(arm_obj, act, key)
         if v is not None and conv(v) != have:
             got.setdefault(conv(v), []).append(act.name)
     if len(got) > 1:
@@ -12928,7 +12962,7 @@ def _seq_action_value(rec, acts, key, have, conv):
     return next(iter(got), have)
 
 
-def _apply_seq_action(rec, acts):
+def _apply_seq_action(arm_obj, rec, acts):
     """The two sequence fields the panel puts on an Action, after the stash has had its
     say. Returns what moved.
 
@@ -12938,12 +12972,12 @@ def _apply_seq_action(rec, acts):
     """
     n = 0
     have = struct.unpack_from("<i", rec.raw, mdl_mod.SEQ_FLAGS)[0]
-    flags = _seq_action_value(rec, acts, "vtmb_seq_flags", have, int)
+    flags = _seq_action_value(arm_obj, rec, acts, "vtmb_seq_flags", have, int)
     if flags != have:
         struct.pack_into("<i", rec.raw, mdl_mod.SEQ_FLAGS, flags)
         n += 1
     have = rec.extra.get("activity")
-    activity = _seq_action_value(rec, acts, "vtmb_activity", have, str)
+    activity = _seq_action_value(arm_obj, rec, acts, "vtmb_activity", have, str)
     if activity != have:
         rec.extra["activity"], n = activity, n + 1
     return n

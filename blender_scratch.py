@@ -2625,7 +2625,7 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""
         export_mod._apply_params(rec, s.get("params"), pp, rec.name)
         export_mod._apply_seq_tail(rec, tail, labels, bones)
     for k, acts in export_mod._first_citers(d, actions).items():
-        export_mod._apply_seq_action(d.seqs[k], acts)
+        export_mod._apply_seq_action(arm_obj, d.seqs[k], acts)
     return out
 
 

@@ -81,11 +81,35 @@ def _mode_set(action, index):
         action[blender_export.MODE_ATTR] = MODE_ITEMS[index][0]
 
 
+def _shown_field(action, key):
+    """The action's Activity or flags as the armature that the panel shows it for has them."""
+    if any(o.get(blender_export.OWN_FIELDS_KEY) for o in bpy.data.objects):
+        arm_obj = _action_armature(bpy.context, action)
+        if arm_obj is not None:
+            return blender_export.action_field(arm_obj, action, key)
+    return action.get(key)
+
+
+def _set_shown_field(action, key, value):
+    """Set it for that armature and those that share the action, less each whose sequence of it
+    `_write_changed_order` made another one."""
+    arm_obj = _action_armature(bpy.context, action)
+    if arm_obj is None:
+        action[key] = value
+        return
+    seq = _first_sequences(arm_obj, arm_obj["vtmb_sequences"], (action,))[action]
+    has_own = blender_export.own_field(arm_obj, action, key) is not None
+    blender_export.set_action_field(arm_obj, action, key, value, [
+        o for o, is_same in _armatures_sharing_first(arm_obj, action, seq)
+        if not is_same and (has_own or blender_export.own_field(o, action, key) is not None)])
+
+
 def _seq_flags(action):
     """The action's own sequence flags, else those the export keeps for it: the flags of the
     first sequence that plays its animation."""
-    if action.get("vtmb_seq_flags") is not None:
-        return int(action["vtmb_seq_flags"])
+    flags = _shown_field(action, "vtmb_seq_flags")
+    if flags is not None:
+        return int(flags)
     arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and o.get("vtmb_sequences")]
     first = _action_armature(bpy.context, action)
     arms.sort(key=lambda o: (o != first, action not in blender_export.armature_actions(o)))
@@ -104,7 +128,7 @@ def _loops_get(action):
 
 def _loops_set(action, value):
     flags = _seq_flags(action)
-    action["vtmb_seq_flags"] = (flags | 1) if value else (flags & ~1)
+    _set_shown_field(action, "vtmb_seq_flags", (flags | 1) if value else (flags & ~1))
 
 
 # The sequence-flag bits some game code reads, beside Loops. Autoplay, 0x0008, is read too and
@@ -148,7 +172,7 @@ def _seq_bit_get(action, bit):
 
 def _seq_bit_set(action, bit, value):
     flags = _seq_flags(action)
-    action["vtmb_seq_flags"] = (flags | bit) if value else (flags & ~bit)
+    _set_shown_field(action, "vtmb_seq_flags", (flags | bit) if value else (flags & ~bit))
 
 
 def _seq_other_get(action):
@@ -157,7 +181,8 @@ def _seq_other_get(action):
 
 def _seq_other_set(action, value):
     flags = _seq_flags(action)
-    action["vtmb_seq_flags"] = (flags & SEQ_FLAGS_DRAWN) | (int(value) & ~SEQ_FLAGS_DRAWN)
+    _set_shown_field(action, "vtmb_seq_flags",
+                     (flags & SEQ_FLAGS_DRAWN) | (int(value) & ~SEQ_FLAGS_DRAWN))
 
 
 # What an absent key shows when no imported file can be read either, and what the no-donor
@@ -187,14 +212,14 @@ def _hdr_set(obj, key, value):
 
 
 def _activity_get(action):
-    return str(action.get("vtmb_activity") or "")
+    return str(_shown_field(action, "vtmb_activity") or "")
 
 
 def _activity_set(action, value):
     # Emptying the box stores the empty string rather than dropping the key: absent means
     # the scene never stated one and the sequence keeps whatever the file says, so
     # deleting it here would make clearing a donor's activity impossible.
-    action["vtmb_activity"] = str(value).strip()
+    _set_shown_field(action, "vtmb_activity", str(value).strip())
 
 
 def _activity_search(self, context, edit_text):
@@ -3225,7 +3250,7 @@ def draw_action_fields(lay, act, arm_obj=None):
         col.label(text="animation flags 0x%04x, carried as they are: no reachable game "
                        "code reads them" % int(act["vtmb_flags"]))
     col.prop(act, "vtmb_activity_text")
-    if act.get("vtmb_activity") is None:
+    if _shown_field(act, "vtmb_activity") is None:
         col.label(text="    → " + _activity_line(arm_obj, act))
 
     nmv = act.get("vtmb_movements")
@@ -3843,16 +3868,19 @@ def _sync_markers(act, event_lists):
             del act[MARKED_EVENTS]
 
 
+def _is_sharing(o, act):
+    """Whether `act` was imported with the armature `o` or made for it, or `o` plays it."""
+    return (act in blender_export.armature_actions(o)
+            or (o.get(blender_import.IMPORT) == act.get(blender_import.IMPORT)
+                and blender_export.same_file(o.get("vtmb_source"), act.get("vtmb_source")))
+            or any(seq.get("action") == act for seq in o.get("vtmb_sequences") or ()))
+
+
 def _sharing_armatures(act, arm_obj=None):
-    """`arm_obj`, and each armature that `act` was imported with or made for, or that plays
-    it, where a sequence of its own names the action. An edit of an event reaches them all."""
-    def is_sharing(o):
-        return (o == arm_obj or act in blender_export.armature_actions(o)
-                or (o.get(blender_import.IMPORT) == act.get(blender_import.IMPORT)
-                    and blender_export.same_file(o.get("vtmb_source"), act.get("vtmb_source")))
-                or any(seq.get("action") == act for seq in o.get("vtmb_sequences") or ()))
-    return [o for o in bpy.data.objects
-            if o.type == "ARMATURE" and is_sharing(o) and _action_seqs(o, act)]
+    """`arm_obj`, and each armature `_is_sharing` the action, where a sequence of its own names
+    it. An edit of an event reaches them all."""
+    return [o for o in bpy.data.objects if o.type == "ARMATURE"
+            and (o == arm_obj or _is_sharing(o, act)) and _action_seqs(o, act)]
 
 
 def _sync_events(arm_obj, act, outside=None):
@@ -4058,14 +4086,15 @@ def drop_new_copies_uids(_scene, depsgraph):
 @bpy.app.handlers.persistent
 def drop_unused_added_actions(*_args):
     """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY`,
-    `OTHER_FILES_ANIMS_KEY`, `NO_SEQUENCE_KEY` or `SRCS_OF_NEW_KEY` still uses, as it does one
-    that nothing uses."""
+    `OTHER_FILES_ANIMS_KEY`, `NO_SEQUENCE_KEY`, `SRCS_OF_NEW_KEY` or `OWN_FIELDS_KEY` still
+    uses, as it does one that nothing uses."""
     added = [x for obj in bpy.data.objects if obj.library is None
              for rows in (*(row.get("added") or ()
                             for row in obj.get(blender_export.COPY_ANIMS_KEY) or ()),
                           obj.get(blender_export.OTHER_FILES_ANIMS_KEY) or (),
                           obj.get(blender_export.NO_SEQUENCE_KEY) or (),
-                          obj.get(blender_export.SRCS_OF_NEW_KEY) or ())
+                          obj.get(blender_export.SRCS_OF_NEW_KEY) or (),
+                          obj.get(blender_export.OWN_FIELDS_KEY) or ())
              for x in rows if x.get("action")]
     num_uses = collections.Counter(x["action"] for x in added)
     for x in [x for x in added if x["action"].users <= num_uses[x["action"]]]:
@@ -4855,9 +4884,10 @@ def _write_stash(arm_obj, stash):
     arm_obj["vtmb_sequences"] = [dict(x) for x in stash]
 
 
-def _first_sequences(arm_obj, stash):
+def _first_sequences(arm_obj, stash, acts=None):
     """{action: the entry of `stash` whose flags and activity it holds, else None}: the first
-    that plays it as its first blend, else the first with it in the grid, as an export has it."""
+    that plays it as its first blend, else the first with it in the grid, as an export has it.
+    For all of the scene's own actions, or for `acts`."""
     of_action, of_name, of_index = {}, {}, {}
     for k, seq in enumerate(stash):
         names = [str(v) for col in seq.get("blends") or () for v in col]
@@ -4871,7 +4901,7 @@ def _first_sequences(arm_obj, stash):
             if cell < len(indices):
                 at = name, indices[cell]
                 of_index[at] = min(rank, of_index.get(at, rank))
-    acts = [act for act in bpy.data.actions if act.library is None]
+    acts = [act for act in bpy.data.actions if act.library is None] if acts is None else acts
     own = {act for act in acts
            if blender_export.same_file(arm_obj.get("vtmb_source"), act.get("vtmb_source"))}
     out = {}
@@ -4886,27 +4916,48 @@ def _first_sequences(arm_obj, stash):
     return out
 
 
+def _armatures_sharing_first(arm_obj, act, seq):
+    """[(another armature with a sequence of `act`, whether its first one is `seq`)]."""
+    out = []
+    for o in bpy.data.objects:
+        if o.type == "ARMATURE" and o != arm_obj and _is_sharing(o, act):
+            first = _first_sequences(o, o.get("vtmb_sequences") or (), (act,))[act]
+            if first is not None:
+                out.append((o, seq is not None and str(first.get("src")) == str(seq.get("src"))
+                            and o.get("vtmb_source") == arm_obj.get("vtmb_source")))
+    return out
+
+
 def _write_changed_order(arm_obj, stash, was_first):
     """Write `stash` after a sequence was moved, removed or given another animation.
     `was_first` is `_first_sequences` before that. An action whose sequence is another one now
     leaves its flags and activity with the old one and gets those of the new."""
+    def set_field(act, key, value):
+        blender_export.set_action_field(arm_obj, act, key, value, [
+            o for o, is_same in _armatures_sharing_first(arm_obj, act, is_first[act])
+            if not is_same])
+
     is_first = _first_sequences(arm_obj, stash)
     keys = (("vtmb_seq_flags", "flags"), ("vtmb_activity", "activity"))
     moved = [(act, was, is_first[act]) for act, was in was_first.items()
              if is_first[act] is not was]
     for act, was, _now in moved:
         for key, field in keys if was is not None else ():
-            had, has = was.get(field), act.get(key)
+            had, has = was.get(field), blender_export.action_field(arm_obj, act, key)
             if has is None or has == had:
                 continue
             was[field] = has
             for other, seq in is_first.items():
-                if seq is was and other.get(key) == had:
-                    other[key] = has
+                if seq is was and blender_export.action_field(arm_obj, other, key) == had:
+                    set_field(other, key, has)
     for act, _was, now in moved:
+        # An edit made for another armature with the same sequence is in the action alone.
+        same = [o for o, is_same in _armatures_sharing_first(arm_obj, act, now) if is_same]
         for key, field in keys if now is not None else ():
-            if now.get(field) is not None:
-                act[key] = now[field]
+            value = blender_export.action_field(same[0], act, key) if same else None
+            value = now.get(field) if value is None else value
+            if value is not None:
+                set_field(act, key, value)
     _write_stash(arm_obj, stash)
 
 
