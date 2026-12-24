@@ -336,7 +336,7 @@ def material_lines(context, obj, mat):
     if arm is None:
         return [("no armature owns this mesh, so no material directories apply", "INFO")]
     name = blender_export.materials_with_imported_name(
-        arm_meshes(context, arm), arm).get(mat, mat.name)
+        context, arm_meshes(context, arm), arm).get(mat, mat.name)
     stems = paths_mod.material_stems(name, blender_scratch.scene_cdtextures(arm))
     tried = [("    %s.vmt" % st, "NONE") for st in stems]
     content = _content(context, arm)
@@ -355,7 +355,7 @@ def scene_material_names(context, arm_obj):
     """Every material name an export writes for the meshes this armature owns, first-seen
     order."""
     out, meshes = [], arm_meshes(context, arm_obj)
-    imported = blender_export.materials_with_imported_name(meshes, arm_obj)
+    imported = blender_export.materials_with_imported_name(context, meshes, arm_obj)
     for o in meshes:
         for m in o.data.materials:
             if m is not None and imported.get(m, m.name) not in out:
@@ -385,13 +385,14 @@ def skin_slots(context, arm_obj):
 def sync_skin_names(context, arm_obj):
     """`blender_export.sync_skin_table` over this armature's meshes."""
     meshes = arm_meshes(context, arm_obj)
-    with blender_export.imported_material_names(meshes, arm_obj):
+    with blender_export.imported_material_names(context, meshes, arm_obj):
         return blender_export.sync_skin_table(arm_obj, meshes, bpy.data.materials)
 
 
 def show_skin_family(context, arm_obj, family):
     """Point every stamped slot at `family`'s material. (slots moved, [names not found])."""
-    with blender_export.imported_material_names(arm_meshes(context, arm_obj), arm_obj):
+    with blender_export.imported_material_names(context, arm_meshes(context, arm_obj),
+                                                arm_obj):
         return _show_skin_family(context, arm_obj, family)
 
 

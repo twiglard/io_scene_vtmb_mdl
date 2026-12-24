@@ -6892,10 +6892,52 @@ def slot_names_at_import(objs, mat):
     return out
 
 
-def materials_with_imported_name(objs, arm_obj):
+def _has_pixels_of(img, other):
+    """Whether two images with no unsaved painting show the same."""
+    if img == other:
+        return True
+    if tuple(img.size) != tuple(other.size) or img.channels != other.channels:
+        return False
+    if img.packed_file and other.packed_file:
+        return img.packed_file.data == other.packed_file.data
+    a, b = (array.array("f", [0.0]) * len(x.pixels) for x in (img, other))
+    img.pixels.foreach_get(a)
+    other.pixels.foreach_get(b)
+    return a == b
+
+
+def is_material_in_file(context, arm_obj, mat, name):
+    """Whether the game draws the imported material `mat` as the scene has it where a file of
+    `arm_obj` names `name`: `mat` shows the image it was imported with, and was imported with
+    the `.vmt` that the armature's material directories have under that name."""
+    from . import _base_image, _has_new_image, blender_panel
+    img, other = _base_image(mat), bpy.data.materials.get((name, None))
+    if _has_new_image(mat, img):
+        return False
+    shown = _base_image(other) if other is not None else None
+    if (img is not None and shown is not None and not shown.is_dirty and img.get("vtmb_source")
+            and img["vtmb_source"] == shown.get("vtmb_source")
+            and not _has_pixels_of(img, shown)):
+        return False
+    dirs = [paths_mod.engine_paths(x) for x in (mat["vtmb_search_paths"],
+                                                arm_obj.get("vtmb_cdtexture"))]
+    if [x.lower() for x in dirs[0]] == [x.lower() for x in dirs[1]]:
+        return True
+    content = blender_panel._content(context, arm_obj)
+    vmts = [None, None] if content is None else [
+        next((blob for blob in (content.read(stem + ".vmt")
+                                for stem in paths_mod.material_stems(name, x))
+              if blob is not None), None) for x in dirs]
+    if vmts == [None, None]:
+        return other is None or mat.get("vtmb_texture") == other.get("vtmb_texture")
+    return vmts[0] == vmts[1]
+
+
+def materials_with_imported_name(context, objs, arm_obj):
     """{material: name} for each imported material of `objs`, the meshes of `arm_obj`, that
     Blender numbered because the scene has one of that name already, as an appended mesh's are,
-    where no mesh of `objs` uses that one. It is written under the name without the number."""
+    where no mesh of `objs` uses that one and `is_material_in_file` holds. It is written under
+    the name without the number."""
     # A scene of an older import has the names on the armature and on each mesh object alone.
     in_file = [str(x) for x in arm_obj.get("vtmb_skin_was") or arm_obj.get("vtmb_skin_materials")
                or ()][:arm_obj.get("vtmb_skin_textures")]
@@ -6906,7 +6948,8 @@ def materials_with_imported_name(objs, arm_obj):
         name = unnumbered_name(mat.name)
         if (name and (name in imported or name in vmt_names(mat))
                 and name not in names and mat.name not in in_file
-                and mat.get("vtmb_search_paths") and mat.library is None):
+                and mat.get("vtmb_search_paths") and mat.library is None
+                and is_material_in_file(context, arm_obj, mat, name)):
             names.add(name)
             out[mat] = name
     return out
@@ -6923,12 +6966,12 @@ def _swap_names(mat, name):
 
 
 @contextlib.contextmanager
-def imported_material_names(objs, arm_obj):
+def imported_material_names(context, objs, arm_obj):
     """`materials_with_imported_name` under those names in the scene for one export, which
     finds materials by name throughout. Yields [(name in the scene, name in the file)]."""
     swapped = []
     try:
-        for mat, name in materials_with_imported_name(objs, arm_obj).items():
+        for mat, name in materials_with_imported_name(context, objs, arm_obj).items():
             swapped.append((mat, mat.name, name))
             _swap_names(mat, name)
         yield [(was, name) for _mat, was, name in swapped]

@@ -1380,7 +1380,7 @@ def _reads_edits(execute):
     def run(self, context):
         obj = _export_armature(context)
         names = (blender_export.imported_material_names(
-            blender_export.armature_meshes(context.scene, obj), obj)
+            context, blender_export.armature_meshes(context.scene, obj), obj)
             if obj else contextlib.nullcontext(()))
         with _edits_in_data(context), names as _renamed_materials[:]:
             got = execute(self, context)
