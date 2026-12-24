@@ -19,6 +19,7 @@ import copy
 import functools
 import hashlib
 import atexit
+import itertools
 import math
 import os
 import re
@@ -4219,29 +4220,29 @@ def _restamp_cloth(me, mo, nvert, nth, copies, only=None):
 
 def _stamp_added_slots(obj, added):
     """The stamped index of the slot of each (slot, skinref) in `added`, a slot the import
-    did not stamp getting the name, faces and skinref an import would stamp."""
+    did not stamp getting the name, faces and skinref an import would stamp. The skinref is
+    None where the slot has none yet."""
     moves = slot_moves(obj)[0]
     if moves is None:
         return [slot for slot, _ref in added]
     mats, now = obj.data.materials, _unmoved_slot_faces(obj)
     names = [str(x) for x in obj["vtmb_slot_mats"]]
     faces = [float(x) for x in obj.get("vtmb_slot_faces") or ()]
-    refs = [int(x) for x in obj.get("vtmb_skinrefs") or ()]
+    refs = dict(enumerate(int(x) for x in obj.get("vtmb_skinrefs") or ()))
     stamped = {at: k for k, at in moves.items() if at is not None}
     for slot, ref in added:
-        if slot in stamped:
-            if stamped[slot] < len(refs):
-                refs[stamped[slot]] = ref
-            continue
-        stamped[slot] = k = len(names)
-        names.append(mats[slot].name if slot < len(mats) and mats[slot] else "")
-        if len(faces) == 4 * k:
-            faces.extend(now[slot] if slot < len(now) else (0.0,) * 4)
-        if len(refs) == k:
-            refs.append(ref)
+        if slot not in stamped:
+            stamped[slot] = k = len(names)
+            names.append(mats[slot].name if slot < len(mats) and mats[slot] else "")
+            if len(faces) == 4 * k:
+                faces.extend(now[slot] if slot < len(now) else (0.0,) * 4)
+        if ref is not None:
+            refs[stamped[slot]] = ref
     if added:
         obj["vtmb_slot_mats"], obj["vtmb_slot_faces"] = names, faces
-        obj["vtmb_skinrefs"] = refs
+        # A slot's index is its place in the list, so the list ends at the first without one.
+        obj["vtmb_skinrefs"] = [refs[k] for k in itertools.takewhile(
+            refs.__contains__, itertools.count())]
     return [stamped[slot] for slot, _ref in added]
 
 
@@ -8978,15 +8979,75 @@ def resolve_eyeball_models(m, arm_obj, objs, source):
     return out
 
 
+def _eyeball_slots(obj):
+    """[(eyeball index, material slot)] for each `vtmb_eye_slots` entry of `obj` whose slot is
+    still there."""
+    moves = slot_moves(obj)[0]
+    rows = [(int(i), int(slot) if moves is None else moves.get(int(slot)))
+            for slot, i in obj.get("vtmb_eye_slots") or ()]
+    return [(i, slot) for i, slot in rows
+            if slot is not None and 0 <= slot < len(obj.data.materials)]
+
+
 def _draws_eyeball(obj, i):
     """Whether a `vtmb_eye_slots` entry of `obj` names eyeball `i` on a slot with faces."""
-    moves = slot_moves(obj)[0]
-    faces = collections.Counter(p.material_index for p in obj.data.polygons)
-    for slot, param in obj.get("vtmb_eye_slots") or ():
-        here = int(slot) if moves is None else moves.get(int(slot))
-        if int(param) == i and here is not None and faces[here]:
-            return True
-    return False
+    with_faces = {p.material_index for p in obj.data.polygons}
+    return any(k == i and slot in with_faces for k, slot in _eyeball_slots(obj))
+
+
+# On an eyeball empty, the material its eye mesh had at the last export.
+EYE_MESH_MATERIAL_KEY = "vtmb_eyeball_mesh_material"
+
+
+def attach_joined_eyes(arm_obj, models, num_eyeballs=None):
+    """Attaches each eyeball whose model draws it no more, as after its faces were joined to
+    another object, to the one object with faces on its eye mesh's material: the empty gets an
+    index of that object's model, and the object a `vtmb_eye_slots` entry. `models` is {mesh
+    object to write: its model's name}, `num_eyeballs` {model name: how many the donor has}."""
+    eyes = [o for objs in eyeball_objects(arm_obj).values() for o in objs if o.library is None]
+    if not eyes:
+        return
+    slots = {o: _eyeball_slots(o) for o in models}
+    with_faces = {o: {p.material_index for p in o.data.polygons} for o in models}
+    for eye in eyes:
+        model, i = str(eye.get("vtmb_eyeball_model") or ""), int(eye["vtmb_eyeball"])
+        own = [(o, slot) for o, name in models.items() if model in (name, o.get("vtmb_model"))
+               for k, slot in slots[o] if k == i]
+        drawn = [(o, slot) for o, slot in own if slot in with_faces[o]]
+        mats = {o.data.materials[slot] for o, slot in drawn or own} - {None}
+        if len(mats) == 1 and eye.get(EYE_MESH_MATERIAL_KEY) not in mats:
+            eye[EYE_MESH_MATERIAL_KEY] = min(mats, key=lambda x: x.name)
+        mat = eye.get(EYE_MESH_MATERIAL_KEY)
+        if drawn or mat is None or not model:
+            continue
+        found = [(o, slot) for o in models for slot, x in enumerate(o.data.materials)
+                 if x == mat and slot in with_faces[o] and slot not in {s for _k, s in slots[o]}]
+        if len(found) != 1:
+            continue
+        (obj, slot), = found
+        names = {models[obj], obj.get("vtmb_model")}
+        taken = [int(o["vtmb_eyeball"]) for o in eyes if o.get("vtmb_eyeball_model") in names]
+        taken += [int(k) for o, name in models.items() if name in names
+                  for _slot, k in o.get("vtmb_eye_slots") or ()]
+        index = max([(num_eyeballs or {}).get(models[obj], 0) - 1, *taken], default=-1) + 1
+        eye["vtmb_eyeball"], eye["vtmb_eyeball_model"] = index, models[obj]
+        stamped, = _stamp_added_slots(obj, [(slot, None)])
+        obj["vtmb_eye_slots"] = [
+            *([int(s), int(k)] for s, k in obj.get("vtmb_eye_slots") or ()), [stamped, index]]
+        slots[obj].append((index, slot))
+
+
+def mark_added_eye_meshes(d, obj, bi, mi, new, at):
+    """Each of `new`, `add_new_meshes`' for `obj`, on a slot that a `vtmb_eye_slots` entry names,
+    marked as the mesh of that entry's eyeball. `at` is {eyeball index: its record's position}.
+    Answers the positions."""
+    eyeball_of, out = {slot: i for i, slot in _eyeball_slots(obj)}, set()
+    for k, slot, *_rest in new:
+        pos = at.get(eyeball_of.get(slot))
+        if pos is not None:
+            struct.pack_into("<2i", d.bodyparts[bi].kids[mi].kids[k].raw, 0x18, 1, pos)
+            out.add(pos)
+    return out
 
 
 # The stamp each kind of accessory empty carries, and what the message calls it.
@@ -15486,6 +15547,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if got is not None:
             copies_of_picked[name] = got.name, _scene_mesh(got) == _scene_mesh(obj)
     kept_models |= set(already_written)
+    if not anim_only:
+        models = {o: m.bodyparts[bi].models[mi].name
+                  for (bi, mi), o in mesh_objects(m, source).items()}
+        models.update((o, str(o.get("vtmb_model") or o.name + ".smd")) for o in new_objs)
+        attach_joined_eyes(arm_obj, models, {
+            mo.name: len(mo.eyeballs) for bp in m.bodyparts for mo in bp.models})
     eye_models = resolve_eyeball_models(m, arm_obj, new_objs, source)
     # Before the first reader: `read_poses` and `read_bones` both walk the FILE's bone list
     # and refuse by name on one the armature does not have, so a bone deleted in Blender has
@@ -16018,6 +16085,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if on_cloth:
                 mesh["cloth_rigid"].append((obj.name, on_cloth, [
                     (NEW_MESH_WITHOUT_CLOTH % material, on_cloth)]))
+        marked = mark_added_eye_meshes(d, obj, bi, mi, new, face["eye_at"].get((bi, mi), {}))
+        scene["eye_meshes"] += len(marked)
+        scene["eyes_added"] = [
+            (name, model, i, k, meshed or k in marked
+             and face["eyes_added_at"].get(name) == (bi, mi))
+            for name, model, i, k, meshed in scene["eyes_added"]]
         for k in edits["without"]:
             mesh["left_out_meshes"].append((obj.name, k))
         if edits["num_past_limit"]:

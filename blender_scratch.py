@@ -2768,6 +2768,8 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
             "old_model_names": {}, "models_by_number": {}}
     for obj in mesh_objs:
         mark_vertices_with_cancelled_normals(obj)
+    export_mod.attach_joined_eyes(arm_obj, {
+        o: str(o.get("vtmb_model") or o.name + ".smd") for o in mesh_objs})
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
         d, arm_obj, mesh_objs, skin_index, scale, owners, face)
     odd_groups = [(dict(stray)[o.name], o) for o in mesh_objs if o.name in dict(stray)]
