@@ -11921,7 +11921,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     moves = {"added": [], "removed": [], "reordered": 0, "orphans": [],
              "autolayers_lost": [], "dangling": [], "missing": [], "twice": [],
              "scene_label": {}, "event_ranges": {}, "events_outside": [], "waiting": [],
-             "already_in_file": [], "src_of": None}
+             "already_in_file": [], "src_of": None, "without_animation": []}
     index = {**(renumbered or {}), **{n: k for k, n in enumerate(anim_names)}}
     seen, carried_twice = set(), set()
     for name in anim_names:
@@ -12039,6 +12039,14 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                                                   index, moves)
             unclaimed = [r for r in unclaimed if r is not recs[k]]
             is_any_new, n = is_any_new or is_new, n + is_new
+    if moves["without_animation"]:
+        names = listed([repr(label) for label in moves["without_animation"]])
+        them = "it" if len(moves["without_animation"]) == 1 else "them"
+        ask("sequence_animations_not_in_file", None,
+            "the scene's list of sequences has %s, and the file has neither %s nor an animation "
+            "for %s to play" % (names, them, them),
+            [("leave", "Leave %s out" % them,
+              "The file is written without %s, and the rest as the scene has it" % names)])
     pairs = [(r, x) for r, x in zip(recs, head) if r is not None] + added
     # An armature with no stash says nothing of the file's own sequences.
     if stash or removals:
@@ -12291,13 +12299,12 @@ def _sequence_for_entry(d, m, arm_obj, x, unclaimed, anim_names, index, moves):
     if lacking and all(_has_action(v) for v in lacking):
         moves["waiting"].append((label, lacking[0]))
         return None, False
+    if first not in index:
+        moves["without_animation"].append(label)
+        return None, False
     leave = ("leave", "Leave this sequence out",
              "The file is written without %r, and the rest as the scene has it" % label)
     said = "the scene's list of sequences has %r, which the file does not have" % label
-    if first not in index:
-        ask("sequence_not_in_file", label,
-            "%s, nor does it have the animation %r that it plays" % (said, first), [leave])
-        return None, False
     rec = next((r for r in unclaimed if _first_animation(r, anim_names) == first), None)
     if rec is not None or is_of_other_file(m, arm_obj):
         choices = [("add", "Add it to the file",
