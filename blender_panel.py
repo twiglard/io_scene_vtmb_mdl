@@ -86,7 +86,7 @@ def _mode_set(action, index):
 def _shown_field(action, key):
     """The action's Activity or flags as the armature that the panel shows it for has them."""
     if any(o.get(blender_export.OWN_FIELDS_KEY) for o in bpy.data.objects):
-        arm_obj = _action_armature(bpy.context, action)
+        arm_obj = _active_owner(bpy.context, action) or _action_armature(bpy.context, action)
         if arm_obj is not None:
             return blender_export.action_field(arm_obj, action, key)
     return action.get(key)
@@ -95,11 +95,11 @@ def _shown_field(action, key):
 def _set_shown_field(action, key, value):
     """Set it for that armature and those that share the action, less each whose sequence of it
     `_write_changed_order` made another one."""
-    arm_obj = _action_armature(bpy.context, action)
+    arm_obj = _active_owner(bpy.context, action) or _action_armature(bpy.context, action)
     if arm_obj is None:
         action[key] = value
         return
-    seq = _first_sequences(arm_obj, arm_obj["vtmb_sequences"], (action,))[action]
+    seq = _first_sequences(arm_obj, arm_obj.get("vtmb_sequences") or (), (action,))[action]
     has_own = blender_export.own_field(arm_obj, action, key) is not None
     blender_export.set_action_field(arm_obj, action, key, value, [
         o for o, is_same in _armatures_sharing_first(arm_obj, action, seq)
@@ -112,7 +112,9 @@ def _seq_flags(action):
     flags = _shown_field(action, "vtmb_seq_flags")
     if flags is not None:
         return int(flags)
-    arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and o.get("vtmb_sequences")]
+    owner = _active_owner(bpy.context, action)
+    arms = [o for o in ([owner] if owner is not None else bpy.data.objects)
+            if o.type == "ARMATURE" and o.get("vtmb_sequences")]
     first = _action_armature(bpy.context, action)
     arms.sort(key=lambda o: (o != first, action not in blender_export.armature_actions(o)))
     for arm_obj in arms:
@@ -3224,8 +3226,8 @@ def draw_action_fields(lay, act, arm_obj=None):
     field added here is a field both hosts get and the check counts.
 
     `arm_obj` is only what `_activity_line` resolves the sequence stash through. The Action
-    editor has no armature in its context and passes what `_action_armature` finds, which is
-    None where no armature's stash names the action.
+    editor has no armature in its context and passes what `_active_owner` or else
+    `_action_armature` finds, None where no armature has the action.
     """
     col = lay.column(align=True)
     col.prop(act, "vtmb_root_motion_choice", text="")
@@ -3454,7 +3456,8 @@ class VTMB_PT_action(bpy.types.Panel):
         lay = self.layout
         lay.use_property_split = False
         lay.label(text=act.name, icon="ACTION")
-        draw_action_fields(lay, act, _action_armature(context, act))
+        draw_action_fields(lay, act,
+                           _active_owner(context, act) or _action_armature(context, act))
 
 
 # Only the ids whose handler carries its own name: HandleAnimEvent's third arm, 4005,
@@ -3516,13 +3519,30 @@ def _action_seq(arm_obj, act):
     return (_action_seqs(arm_obj, act) or [(None, None)])[0]
 
 
+def _active_owner(context, act):
+    """The active armature, or that of the active mesh, where the action is one of its own,
+    with or without a sequence. Else None."""
+    obj = owning_armature(context.object)
+    return obj if can_have_new_sequence(obj, act) and (
+        _is_sharing(obj, act) or blender_export.has_sequence_removed(obj, act)) else None
+
+
 def _action_armature(context, act):
+    """The armature whose sequences of this action the panels show and edit: `_active_owner`,
+    or None where that has none, else `_armature_with_sequence`."""
+    obj = _active_owner(context, act)
+    if obj is not None:
+        return obj if _action_seqs(obj, act) else None
+    return _armature_with_sequence(context, act)
+
+
+def _armature_with_sequence(context, act):
     """The armature whose sequences name this action: the active one where it plays the
     action or was imported with it, else one imported with it, else any."""
     arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and _action_seqs(o, act)]
     own = [o for o in arms if o.get(blender_import.IMPORT) == act.get(blender_import.IMPORT)
            and blender_export.same_file(o.get("vtmb_source"), act.get("vtmb_source"))]
-    obj = context.object
+    obj = owning_armature(context.object)
     if obj in arms and (not own or obj in own or act in blender_export.armature_actions(obj)):
         return obj
     return (own or arms or [None])[0]
@@ -3990,7 +4010,8 @@ def sync_armature_events(arm_obj, with_new):
     for act in bpy.data.actions:
         if ((_markers(act) or names & {act.name, act.get("vtmb_anim_name")})
                 and _action_seqs(arm_obj, act)
-                and arm_obj in _sharing_armatures(act, _action_armature(bpy.context, act))):
+                and arm_obj in _sharing_armatures(
+                    act, _armature_with_sequence(bpy.context, act))):
             outside = []
             _sync_events(arm_obj, act, outside)
             _add_marker_events(arm_obj, act, outside)
@@ -4054,7 +4075,7 @@ def sync_edited_events(_scene, depsgraph):
         if (not (marks or stamp)
                 or (stamp[:2], list(zip(stamp[2::3], stamp[3::3]))) == (span, marks)):
             continue
-        arm_obj = _action_armature(bpy.context, act)
+        arm_obj = _armature_with_sequence(bpy.context, act)
         if arm_obj is not None:
             _sync_events(arm_obj, act)
 
@@ -4941,13 +4962,16 @@ def _first_sequences(arm_obj, stash, acts=None):
 
 
 def _armatures_sharing_first(arm_obj, act, seq):
-    """[(another armature with a sequence of `act`, whether its first one is `seq`)]."""
+    """[(another armature that has or had a sequence of `act`, whether its first is `seq`)]."""
     out = []
     for o in bpy.data.objects:
-        if o.type == "ARMATURE" and o != arm_obj and _is_sharing(o, act):
+        if o.type != "ARMATURE" or o == arm_obj:
+            continue
+        had = blender_export.has_sequence_removed(o, act)
+        if had or _is_sharing(o, act):
             first = _first_sequences(o, o.get("vtmb_sequences") or (), (act,))[act]
-            if first is not None:
-                out.append((o, seq is not None and str(first.get("src")) == str(seq.get("src"))
+            if had or first is not None:
+                out.append((o, None not in (seq, first) and str(first.get("src")) == str(seq.get("src"))
                             and o.get("vtmb_source") == arm_obj.get("vtmb_source")))
     return out
 
@@ -4955,7 +4979,8 @@ def _armatures_sharing_first(arm_obj, act, seq):
 def _write_changed_order(arm_obj, stash, was_first):
     """Write `stash` after a sequence was moved, removed or given another animation.
     `was_first` is `_first_sequences` before that. An action whose sequence is another one now
-    leaves its flags and activity with the old one and gets those of the new."""
+    leaves its flags and activity with the old one and gets those of the new. One that has none
+    now keeps them, apart from the other armatures'."""
     def set_field(act, key, value):
         blender_export.set_action_field(arm_obj, act, key, value, [
             o for o, is_same in _armatures_sharing_first(arm_obj, act, is_first[act])
@@ -4975,6 +5000,8 @@ def _write_changed_order(arm_obj, stash, was_first):
                 if seq is was and blender_export.action_field(arm_obj, other, key) == had:
                     set_field(other, key, has)
     for act, _was, now in moved:
+        for key, _field in keys if now is None else ():
+            set_field(act, key, blender_export.action_field(arm_obj, act, key))
         # An edit made for another armature with the same sequence is in the action alone.
         same = [o for o, is_same in _armatures_sharing_first(arm_obj, act, now) if is_same]
         for key, field in keys if now is not None else ():
@@ -5358,8 +5385,8 @@ def draw_action_sequence(lay, context, act):
                       "no sequence yet: an export that adds this action gives it one",
                       icon="INFO")
             lay.operator("vtmb.add_sequence", icon="ADD")
-        obj = context.object
-        if obj is not None and obj.type == "ARMATURE":
+        obj = owning_armature(context.object)
+        if obj is not None:
             _draw_tombstones(lay, obj)
         return
     k, seq = _action_seq(arm_obj, act)

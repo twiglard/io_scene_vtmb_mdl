@@ -138,7 +138,7 @@ OTHER_FILES_ANIMS_KEY = "vtmb_anims_of_other_files"
 # On the armature, {"action": the action} for each action that Remove sequence left with none.
 NO_SEQUENCE_KEY = "vtmb_actions_without_sequence"
 # On the armature, {"action", "key", "held", "value"} where the action's property `key` holds the
-# `held` of another armature's sequence: this one's has `value`, or none where that is left out.
+# `held` of another armature's sequence: this one's has `value`. Either is left out for none.
 OWN_FIELDS_KEY = "vtmb_own_action_fields"
 # As COPY_BONES_KEY, but "names" has the "src" of the `vtmb_sequences` entry that each sequence
 # of the file has or will get, or "". The imported file has a row, and so has each that an
@@ -2551,7 +2551,8 @@ def own_field(arm_obj, act, key):
     """The row of `OWN_FIELDS_KEY` for the action's property `key`, or None. Something else can
     have set the property since, and the row counts no more then."""
     return next((x for x in arm_obj.get(OWN_FIELDS_KEY) or ()
-                 if x.get("action") == act and x["key"] == key and x["held"] == act.get(key)), None)
+                 if x.get("action") == act and x["key"] == key
+                 and x.get("held") == act.get(key)), None)
 
 
 def action_field(arm_obj, act, key):
@@ -2562,17 +2563,20 @@ def action_field(arm_obj, act, key):
 
 def set_action_field(arm_obj, act, key, value, others):
     """Set the Activity or flags `act` gives its sequence on `arm_obj`, and on every other
-    armature but `others`, which keep what they have."""
+    armature but `others`, which keep what they have. A `value` of None leaves it none."""
     was = {o: action_field(o, act, key) for o in others}
-    act[key] = value
+    if value is not None:
+        act[key] = value
+    elif key in act:
+        del act[key]
     for o in bpy.data.objects:
         if o not in was and not o.get(OWN_FIELDS_KEY):
             continue
         rows = [x.to_dict() for x in o.get(OWN_FIELDS_KEY) or ()
                 if x.get("action") != act or x["key"] != key]
         if o in was:
-            rows.append({"action": act, "key": key, "held": value,
-                         **({} if was[o] is None else {"value": was[o]})})
+            rows.append({"action": act, "key": key, **{
+                k: x for k, x in (("held", value), ("value", was[o])) if x is not None}})
         o.pop(OWN_FIELDS_KEY, None)
         if rows:
             o[OWN_FIELDS_KEY] = rows
