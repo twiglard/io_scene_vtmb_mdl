@@ -5905,16 +5905,16 @@ def curve_checksum(data_path, index, co):
 
 
 def action_digest(action, total=None):
-    """A checksum of the keys, the length and the sequence values an export reads off the
-    action, but for the curves' handles and interpolation. `total` is the sum of the
-    `curve_checksum`s, for a caller that has the keys: reading them back is slow."""
+    """A checksum of the keys, the length and the values that only an export writing the
+    action's animation takes from it, but for the curves' handles and interpolation. Every
+    export writes Loops and the activity. `total` is the sum of the `curve_checksum`s, for a
+    caller that has the keys: reading them back is slow."""
     from . import blender_import
     for fc in blender_import.action_fcurves(action) if total is None else ():
         co = array.array("f", bytes(8 * len(fc.keyframe_points)))
         fc.keyframe_points.foreach_get("co", co)
         total = (total or 0) + curve_checksum(fc.data_path, fc.array_index, co)
-    values = [action.get(k) for k in ("vtmb_fps", "vtmb_flags", "vtmb_seq_flags",
-                                      "vtmb_activity", MODE_ATTR)]
+    values = [action.get(k) for k in ("vtmb_fps", "vtmb_flags", MODE_ATTR)]
     text = repr((action_frames(action), values))
     return "%08x" % (((total or 0) + zlib.crc32(text.encode())) & 0xffffffff)
 
