@@ -2917,6 +2917,18 @@ def _vertices_of_changed_faces(me, home, stash):
         bpy.data.meshes.remove(scratch)
 
 
+def _normals_at_angles(me, angles):
+    """`_corner_normals` of `me` as if its custom normals were stored as `angles`. An edit in Edit
+    Mode stores them anew at length 1, which changes the angles beside a face with no area."""
+    copied = me.copy()
+    try:
+        copied.attributes["custom_normal"].data.foreach_set("value", angles)
+        copied.update()
+        return _corner_normals(copied)
+    finally:
+        bpy.data.meshes.remove(copied)
+
+
 def _normals_not_set(obj, fields):
     """{vertex: the normal to write} for each vertex that shows another normal than the stashed
     one though none was set on it since `stash_corner_angles`.
@@ -2938,6 +2950,13 @@ def _normals_not_set(obj, fields):
     left_out.update(vi for e in me.edges if e.use_edge_sharp for vi in e.vertices)
     faces_of, corners_of = {}, {}
     normals, dead = _corner_normals(me), _dead_loops(me)
+    imported = normals if angles == stamped else _normals_at_angles(me, stamped)
+
+    def is_set(i):
+        return (angles[i * 2:i * 2 + 2] != stamped[i * 2:i * 2 + 2]
+                and any(abs(a - b) > NORMAL_NOISE for a, b in zip(
+                    *(mdl_mod.unit_normal(n[i * 3:i * 3 + 3]) for n in (normals, imported)))))
+
     for p in me.polygons:
         face = tuple(p.vertices)
         if p.use_smooth != is_smooth:
@@ -2946,7 +2965,7 @@ def _normals_not_set(obj, fields):
             faces_of.setdefault(vi, []).append(face)
             if i not in dead:
                 corners_of.setdefault(vi, []).append(normals[i * 3:i * 3 + 3])
-            if angles[i * 2:i * 2 + 2] != stamped[i * 2:i * 2 + 2]:
+            if is_set(i):
                 left_out.add(vi)
 
     def is_shown(vi, normal):
