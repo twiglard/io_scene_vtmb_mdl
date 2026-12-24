@@ -823,7 +823,7 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
             "bound": [(k, j, part_of[(k, j)], flip_of[(k, j)]) for k, j in promote]}
 
 
-def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
+def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=None):
     """The model's row-0 cloth object regenerated for the survivors of a geometry edit.
 
     Where nothing was deleted and no added vertex becomes a particle, the per-vertex arrays
@@ -846,7 +846,8 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
     one of them, or None to keep the bit the file carries, in the list too.  Bit 15 of +0x34 is a per-vertex
     authored fact the scene holds as an attribute, so a rebuild reading the donor's would
     discard an edit made in the same session as the geometry one.  `sources` is the scene
-    vertex each written one comes from, in the same order, or None.
+    vertex each written one comes from, in the same order, or None.  `cloth_tris` is each
+    mesh's triangles for the face list, where they differ from the drawn ones.
     """
     cl = mr.extra.get("cloth")
     if not cl:
@@ -914,7 +915,9 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
     pv_new = [newof[obj["pv"][p]] for p in keep]
     pos = [pos_all[v] for v in pv_new]
     index = {p: i for i, p in enumerate(keep)}
-    added = _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips,
+    for_faces = meshes if cloth_tris is None else [
+        (material, verts, tris) for (material, verts, _drawn), tris in zip(meshes, cloth_tris)]
+    added = _promoted_bind(cl, for_faces, promote, bound, keep, pos, newoff_of, flips,
                            [[index[p] for p in f[2:5]] for f in obj["faces"]
                             if index.keys() >= set(f[2:5])], sources) if promote else None
     try:
@@ -3523,7 +3526,8 @@ def set_model_name(d, bi, mi, name):
     r.raw[0:128] = b + b"\x00" * (128 - len(b))
 
 
-def cloth_rebuild_stop(d, bi, mi, meshes, carry=None, flips=None, sources=None):
+def cloth_rebuild_stop(d, bi, mi, meshes, carry=None, flips=None, sources=None,
+                       cloth_tris=None):
     """(site, text) for what stops `replace_model`'s cloth rebuild with these arguments, or
     None. The rebuild runs on a copy of the binding, so a caller can keep the file's mesh."""
     mr = d.bodyparts[bi].kids[mi]
@@ -3536,14 +3540,14 @@ def cloth_rebuild_stop(d, bi, mi, meshes, carry=None, flips=None, sources=None):
                                           slots=list(cl["slots"]))})
     was = [struct.unpack_from("<2i", x.raw, 0x08) for x in mr.kids]
     try:
-        _rebuild_cloth(probe, was, carry, meshes, flips, sources)
+        _rebuild_cloth(probe, was, carry, meshes, flips, sources, cloth_tris)
     except _ClothStop as e:
         return e.site, str(e)
     return None
 
 
 def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
-                  carry=None, flips=None, place=None, sources=None):
+                  carry=None, flips=None, place=None, sources=None, cloth_tris=None):
     """Rewrite one existing model's geometry, keeping everything else its records carry.
 
     `meshes` is `add_model`'s -- [(material, verts, faces), ...] -- one entry per mesh the
@@ -3562,7 +3566,7 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
     through the map, so a delete keeps the file's own numbering for every survivor.
 
     `flips` is the scene's cloth normal flip per written model-local vertex, passed through
-    to the cloth rebuild, as `sources` is; None keeps the bit the file carries.
+    to the cloth rebuild, as `sources` and `cloth_tris` are; None keeps the bit the file carries.
 
     `place` is the 4x4 `placed` baked into the object, which turns the donor's tangents
     under the ones the edit did not reach -- see `retangent_block` -- and its flex records.
@@ -3619,7 +3623,7 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
             flexempty += b
         offset += len(verts)
         faces.append(list(tris))
-    cloth = _rebuild_cloth(mr, was, carry, meshes, flips, sources)
+    cloth = _rebuild_cloth(mr, was, carry, meshes, flips, sources, cloth_tris)
     mr.extra["verts"] = bytes(vb)
     mr.extra["tangents"] = bytes(tb)
     # 44-byte records are filetype 0 whatever the donor was: 1 and 2 carry no weight or
