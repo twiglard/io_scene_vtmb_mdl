@@ -156,10 +156,11 @@ def cdtexture_list(value, default=MODELS_DIR + "/"):
     """A `;`-separated field or a sequence, as the list the file stores.
 
     Never empty: a model with no directory at all resolves no material, so the default
-    stands in for a field the user cleared.
+    stands in for a field the user cleared. Each ends with a slash, since the engine puts
+    the material name right after it.
     """
     out = engine_paths(value.split(";") if isinstance(value, str) else value)
-    return out or engine_paths([default])
+    return engine_paths(p if p.endswith("/") else p + "/" for p in out or [default])
 
 
 def split_list(text):
