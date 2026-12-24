@@ -5445,8 +5445,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     (what the model was written without, the question's text, whether its flexes went).
 
     `remake_cloth` takes out the cloth an export generated from this object, or an imported
-    one with faces on another slot, asking nothing, `edits["remake_cloth"]` telling the
-    caller to make it again from the edited mesh.
+    one with faces on another slot or with a pinned copy beside it, asking nothing,
+    `edits["remake_cloth"]` telling the caller to make it again from the edited mesh.
 
     Faces on a slot naming no file mesh come back in `edits["new_runs"]`, a run per slot for
     `add_new_meshes`. Only where the numbering is lost does that ask first.
@@ -5480,6 +5480,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                           and obj.get("vtmb_cloth")
                           and _has_cloth_copies_in_other_mesh(
                               obj, origins, carry, mr.extra["cloth"]["cols"]))
+    moved_copies = (_moved_cloth_copies(obj, mr.extra["cloth"]["cols"])
+                    if kept and mr.extra.get("cloth") and obj.get("vtmb_cloth", 1) else [])
     for k in meshes_from_file if kept else ():
         verts, faces = _file_mesh_run(d, bi, mi, k, donor_tris, place)
         runs[k] = (runs[k][0], verts, faces)
@@ -5489,6 +5491,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     # A cloth object `author_cloth` made from this mesh can be made from it again.
     remake = bool(remake_cloth and mr.extra.get("cloth") and obj.get("vtmb_cloth")
                   and (obj.get("vtmb_cloth_generated") or is_cloth_moved
+                       or any(has_pin for _vs, has_pin in moved_copies)
                        or scratch_mod.has_pinned_part_file_lacks(
                            obj, _num_particles(mr.extra["cloth"]))))
     cloth = None if remake else mr.extra.get("cloth")
@@ -5655,6 +5658,11 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     edits["rigid_copies"] = sum(
         k not in cl["meshes"] or cl["data"][cl["meshes"][k][0][0] + i] == 0xff
         for k, i in copies) if cl else 0
+    # A copy on another mesh's slot is in `rigid_copies`.
+    rigid = {origins[k][i] for k, ((own_at, _p34, _p38), n) in cl["meshes"].items()
+             for i in range(n) if cl["data"][own_at + i] == 0xff} if cl else set()
+    edits["rigid_moved_copies"] = collections.Counter(
+        has_pin for vs, has_pin in moved_copies for _vi in vs & rigid)
     edits["copied"] = scratch_mod.copied_vertices(obj, obj.data) if kept else {}
     if lost:
         edits["left_out"] = (lost, asked, drop_flexes)
@@ -5789,6 +5797,49 @@ def _has_cloth_copies_in_other_mesh(obj, origins, carry, cloths):
             for vi, o in zip(origins[k], was) if o is not None}
     return any(o is None and vi in on_cloth and home.get(vi) != k
                for k, was in enumerate(carry) for vi, o in zip(origins[k], was))
+
+
+def _moved_cloth_copies(obj, cloths):
+    """[(vertices, whether one is in a pin group or stands on a cloth vertex of the file)] of the
+    cloth faces in each connected part of the mesh that has none of the file's own vertices and
+    stands somewhere else than they do, as faces duplicated in Edit Mode do. A part that is
+    pinned everywhere is left out. `cloths` is the number of the model's cloth objects."""
+    from . import blender_scratch as scratch_mod
+    me, ident = obj.data, scratch_mod.identity_map(obj, obj.data)
+    att = me.attributes.get(FACE_ATTR)
+    if not ident or att is None or att.domain != "FACE" or len(ident) == len(me.vertices):
+        return []
+    place = [tuple(round(c, 4) for c in v.co) for v in me.vertices]
+    originals, parent = set(ident.values()), list(range(len(me.vertices)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = i = parent[parent[i]]
+        return i
+
+    at = {}
+    for vi in set(range(len(place))) - originals:
+        parent[root(vi)] = root(at.setdefault(place[vi], vi))
+    for p in me.polygons:
+        for vi in p.vertices[1:]:
+            parent[root(vi)] = root(p.vertices[0])
+    beside = {root(vi) for vi in originals}
+    stands_on = _find_by_position({place[vi]: vi for vi in originals})
+    groups = {vg.index for vg in map(obj.vertex_groups.get, (
+        str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
+            or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth))
+        for nth in range(cloths))) if vg is not None}
+    parts, on_cloth = {}, {}
+    for p, x in zip(me.polygons, att.data):
+        if x.value == 1 and root(p.vertices[0]) not in beside:
+            parts.setdefault(root(p.vertices[0]), set()).update(p.vertices)
+        elif x.value == 1:
+            on_cloth.update((place[vi], vi) for vi in originals.intersection(p.vertices))
+    pinned = {v.index for v in me.vertices if any(g.group in groups for g in v.groups)}
+    joins_cloth = _find_by_position(on_cloth)
+    return [(vs, any(vi in pinned or joins_cloth(place[vi]) is not None for vi in vs))
+            for vs in parts.values()
+            if vs - pinned and any(stands_on(place[vi]) is None for vi in vs)]
 
 
 def _cloth_copies_in_other_mesh(obj, mr, runs, origins, carry):
@@ -15871,6 +15922,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                     "the import of this scene did not record the cloth's vertices, which "
                     "importing the model again does" if write_cloth
                     else "Cloth from the scene is off"), edits["rigid_copies"])]))
+        for has_pin, n in edits["rigid_moved_copies"].items():
+            mesh["cloth_rigid"].append((obj.name, n, [
+                ("in a copy of the cloth, and Cloth from the scene is off" if has_pin else
+                 "in a copy of the cloth with no pin. Add one of them to the pin group to have "
+                 "the copy simulated", n)]))
         if ce and ce.get("promoted"):
             mesh["cloth_promoted"].append((obj.name, ce))
         elif ce and ce.get("carried"):
