@@ -2118,7 +2118,8 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     stored "keep" becomes "extract" -- there is no donor file here to keep blocks from.
 
     Every action becomes an animation; the sequences come after, out of
-    `scene_sequences`, and an action no imported sequence cites gets one of its own."""
+    `scene_sequences`, and an action no written sequence cites gets one of its own, unless
+    `_has_no_sequence_in_scene`."""
     moved, unfitted, unkeepable, written, spans = 0, [], [], [], {}
     names = export_mod.written_names(actions)
     with export_mod.ActionSampler(context, arm_obj) as sampler:
@@ -2159,7 +2160,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     for rec in d.seqs:
         cited.update(build_mod._seq_anims(rec.raw))
     for act, a in written:
-        if a in cited:
+        if a in cited or _has_no_sequence_in_scene(arm_obj, act, seqs["skipped"]):
             continue
         # `get(key, default)` and not `or`: an imported action carries "" where its
         # sequence claimed no activity, and that is a value, not a gap for the
@@ -2173,6 +2174,22 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
         build_mod.reorder_sequences(d, list(range(imported)) + sorted(
             range(imported, len(d.seqs)), key=lambda k: build_mod._seq_anims(d.seqs[k].raw)[0]))
     return len(written), moved, unfitted, unkeepable, seqs
+
+
+def _has_no_sequence_in_scene(arm_obj, act, labels_left_out):
+    """True when the action is an animation of the armature's import that no sequence of the
+    scene plays: the file had none, or Remove sequence took it. False for a new action, a copy,
+    one that a sequence of `labels_left_out` plays, and where the import kept no sequences."""
+    name = act.get("vtmb_anim_name")
+    if (name is None or arm_obj.get("vtmb_sequences") is None
+            or not export_mod.same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source"))):
+        return False
+    alike = [a for a in bpy.data.actions if a == act or export_mod.is_copy_of(a, act)]
+    if export_mod.first_of_copies(alike, str(name)) != act:
+        return False
+    return not any({act.name, str(name)} & {str(v) for col in s.get("blends") or () for v in col}
+                   for s in arm_obj["vtmb_sequences"]
+                   if str(s.get("label") or "") in labels_left_out)
 
 
 def add_poseparams(d, arm_obj):
@@ -2252,7 +2269,7 @@ _KNOCKBACK_NAMES = tuple(0x78 + t * 4 for t in range(16))
 def _leave_sequence_out_choice(label):
     return ("leave", "Leave this sequence out",
             "Sequence %r is left out, and each action it cites that no other sequence cites "
-            "gets a sequence of its own, as with any action no sequence cites" % label)
+            "gets a sequence of its own" % label)
 
 
 def plan_sequences(arm_obj, written):
