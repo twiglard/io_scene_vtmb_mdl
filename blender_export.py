@@ -1639,6 +1639,25 @@ class ActionSampler:
                 setattr(pb, f, v)
 
 
+def _file_poses(m, names, anim, frame):
+    """{index in `m`: (pos, quat)} of the bones `names` on a frame of the file's `anim`, or at
+    rest without one, each in the parent that `m` has for it."""
+    file = m
+    while isinstance(file, _EditedBones):
+        file = file._m
+    pose = (file.local_pose(anim, min(max(frame, 0), anim.numframes - 1))
+            if anim is not None else [(list(b.pos), list(b.quat)) for b in file.bones])
+    at, world = {b.name: k for k, b in enumerate(file.bones)}, file.world_matrices(pose)
+    rest = mdl_mod.mat_from_quat_pos((0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0))
+    local = write_mod.local_from_world(m, [world[at[b.name]] if b.name in at else rest
+                                           for b in m.bones])
+
+    def parent_name(bones, k):
+        return bones[bones[k].parent].name if bones[k].parent >= 0 else None
+    return {i: pose[at[b.name]] if parent_name(m.bones, i) == parent_name(file.bones, at[b.name])
+            else local[i] for i, b in enumerate(m.bones) if b.name in names}
+
+
 def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_keys=False,
                keep_missing=False, object_motion=False, movements=None, bmap=None):
     """Local (pos, quat) per bone per frame, inverting everything the importer applied.
@@ -1675,15 +1694,9 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
             if to_start is None:
                 to_start = arm_obj.matrix_world.inverted_safe()
             moved = _without_scale(to_start @ arm_obj.matrix_world)
-        own = None
-        if missing:
-            own = (m.local_pose(anim, min(max(f - frames[0], 0), anim.numframes - 1))
-                   if anim is not None else [(list(b.pos), list(b.quat)) for b in m.bones])
-            own_world = m.world_matrices(own)
-            if object_motion:
-                own_world = [mdl_mod.mat_mul(_rows(moved, scale), w) for w in own_world]
+        own = _file_poses(m, missing, anim, f - frames[0]) if missing else {}
         world = [_rows(moved @ pb.matrix if object_motion else pb.matrix, scale)
-                 if pb is not None else own_world[i] for i, pb in enumerate(pbs)]
+                 if pb is not None else None for pb in pbs]
         bad = unwritable_scale([pb for pb in pbs if pb is not None],
                                [w for pb, w in zip(pbs, world) if pb is not None], f,
                                without_scale)
@@ -1702,13 +1715,20 @@ def read_poses(context, arm_obj, m, frames, scale, anim=None, root_motion_in_key
         if without_scale:
             world = [_rows(moved @ _without_scale(pb.matrix), scale) if pb is not None else w
                      for pb, w in zip(pbs, world)]
+        for i, (pos, quat) in own.items():
+            parent = m.bones[i].parent
+            on = world[parent] if parent >= 0 else _rows(moved, scale)
+            turn = mdl_mod.mat_from_quat_pos(quat, pos)
+            world[i] = mdl_mod.mat_mul(on, turn)
+            if parent >= 0 and m.bones[i].flags & mdl_mod.BONE_ROTATION_FROM_ROOT:
+                world[i] = [turn[r][0:3] + [world[i][r][3]] for r in range(3)]
         if root_motion_in_keys and carried.movements:
             off = mdl_mod.mat_inverse(mdl_mod.root_motion_matrix(carried, f - frames[0]))
             world = [mdl_mod.mat_mul(off, w) for w in world]
         local = write_mod.local_from_world(m, world)
-        for i, pb in enumerate(pbs if own is not None else ()):
-            if pb is None and not (object_motion and m.bones[i].parent < 0):
-                local[i] = own[i]
+        for i, pose in own.items():
+            if not (object_motion and m.bones[i].parent < 0):
+                local[i] = pose
         out.append(local)
         k += 1
     return write_mod.unwind_signs(out)
