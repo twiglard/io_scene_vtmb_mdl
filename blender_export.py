@@ -248,7 +248,7 @@ def plain_text(text, is_file_name=False):
 
 def in_file_letters(what, text, was=None, taken=(), is_file_name=False, leave=None):
     """`text`, or, where it has `letters_outside`, what the user picks: the plain letters,
-    `was`, the text in the file, or None for `leave`, a (label, description)."""
+    `was`, the text in the file, or None for `leave`, a (value, label, description)."""
     letters = letters_outside(text, is_file_name)
     if not letters or text == was:
         return text
@@ -264,10 +264,10 @@ def in_file_letters(what, text, was=None, taken=(), is_file_name=False, leave=No
         choices.append(("leave", "Keep the old %r" % was,
                         "The change of this name is not written, and the rest is"))
     elif was is None and leave is not None:
-        choices.append(("leave", *leave))
+        choices.append(leave)
     if not choices:
         raise SceneRefused(said + ". Give it another name")
-    if ask("letters_outside_file", "%s/%s" % (what, text), said, choices) == "leave":
+    if ask("letters_outside_file", "%s/%s" % (what, text), said, choices) != "plain":
         return was
     _plain_texts[text] = plain
     return plain
@@ -362,7 +362,7 @@ def names_in_file_letters(op, arm_obj, objs, dirs_in_file=()):
     for x in dirs:
         got = x if paths_mod.cdtexture_list(x)[0] in known else in_file_letters(
             "material directory", x, is_file_name=True, leave=(
-                "Leave it out", "The file's list has no such directory")
+                "leave_directory", "Leave it out", "The file's list has no such directory")
             if len(dirs) > 1 else None)
         new_dirs += [got] if got else []
     if new_dirs != dirs:
@@ -12546,7 +12546,8 @@ def _events_within_field(events, label, in_file=()):
                 "sequence %r: event %d's options" % (label, event), new,
                 was[k][1] if len(was) == len(events) and was[k][0] == event else None,
                 is_file_name=event in EVENTS_NAMING_A_FILE,
-                leave=("Leave the event out", "The sequence is written without the event"))
+                leave=("leave_event", "Leave the event out",
+                       "The sequence is written without the event"))
         if new is None:
             continue
         if new != text:
