@@ -395,7 +395,7 @@ def _write_changed_images(op, context, arm_obj, dirs, names, told):
             continue
         if left_out[:2] != [name, now]:
             mat["vtmb_unwritten_image"] = [name, now, there]
-        if name in told or op.write_tth and not is_usable and not has_own_vmt:
+        if name in told:
             continue
         ticks = "Write .tth/.ttz" if has_own_vmt else "Write .vmt and Write .tth/.ttz"
         rename = ("rename the material to a name that no .vmt has, and export with Write .vmt "
@@ -407,13 +407,15 @@ def _write_changed_images(op, context, arm_obj, dirs, names, told):
                       "whether it shows this image. If it does not, delete it and its .ttz, and "
                       "export with Write .tth/.ttz ticked" % at)
         elif not (is_free and (has_own_vmt or vmt is None)):
-            advice = "An export writes images of new material names alone: " + rename
+            advice = "An export writes images of new material names alone: " + (
+                "" if is_usable else "resize the image, ") + rename
         elif not is_usable:
-            advice = ("The game loads no texture whose sides are not powers of two, and these "
-                      "are %d and %d: resize the image, and export with %s ticked"
-                      % (*px[:2], ticks))
+            advice = "Resize the image, and export with %s ticked" % ticks
         else:
             advice = "Tick %s, or put the image at %s.tth" % (ticks, stems[0])
+        if not is_usable:
+            advice = ("The game loads no texture whose sides are not powers of two, and these "
+                      "are %d and %d. %s" % (*px[:2], advice))
         op.report({"WARNING"}, "material %r shows %s, and this export did not write it%s. %s"
                   % (name, "an image whose .tth is gone" if is_same else
                      "another image than the one written for it" if was_written else
