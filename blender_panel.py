@@ -913,7 +913,9 @@ def draw_cloth(lay, obj):
         else:
             sub = row.row()
             sub.enabled = False
-            sub.label(text="%s  %g" % (label, numbers[i]))
+            sub.label(text="%s  per edge, whatever the preset" % label
+                      if k == "sigma" and sigmas is not None
+                      else "%s  %g" % (label, numbers[i]))
     group = str(obj.get("vtmb_cloth_pin_group") or blender_scratch.PIN_GROUP)
     pins = cloth_pins(obj)
     if pins is None:
@@ -2098,6 +2100,7 @@ def draw_eyeball(lay, obj):
             lay.prop(obj, '["%s"]' % k, text=label)
     lay.label(text="a material name this file has not got is added to it, and the export "
                    "says so", icon="INFO")
+    lay.label(text="an empty one keeps the file's, and the game reads neither", icon="INFO")
     lay.prop(obj, "vtmb_eyeball_lids", text="Lid flexes")
     lids = [str(x) for x in (obj.get("vtmb_eyeball_lidflexes") or ())]
     if not lids:
@@ -4654,8 +4657,8 @@ class VTMB_PT_bone_flags(bpy.types.Panel):
             col.label(text="hit group by name, from the bone's own name", icon="INFO")
         else:
             col.prop(pb, '["vtmb_hitgroup"]', text="Hit group")
-            col.label(text="stashed on the pose bone, where a scratch export reads it. "
-                           "Nothing else does -- a re-export carries the file's own",
+            col.label(text="only an export without a donor reads it, for Fit hitboxes, and "
+                           "only with no hitbox in the scene: edit the hitboxes instead",
                       icon="INFO")
 
 
