@@ -2753,6 +2753,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             stamps.enter_context(blender_export.scene_stamps(src, obj, self.filepath))
             matched, unwritten, addable = blender_export.match_actions(m, src, obj)
             adds = _new_animations(self, obj, addable) if self.add_new else []
+            of_others = []
             content = blender_import.Content(paths.roots(src, *_prefs(context)))
             skipped = blender_export.skipped_actions(obj, src, m) if target != NONE else []
             edits = blender_export.include_edits(obj, skipped, content)
@@ -2803,13 +2804,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         self.report({"WARNING"},
                                     blender_export.describe_unwritten(rest))
                     others = blender_export.other_imports_actions(obj)
-                    new_of_others = (blender_export.actions_made_here(obj)[2]
-                                     if self.add_new else [])
-                    _report_other_characters(self, new_of_others + [
+                    of_others = [
                         a for a in blender_export.named_for_another_file(
                             [x.name for x in m.anims], src, obj)
-                        if a in others or not blender_export.is_imported_for(a, obj)],
-                        donor=True)
+                        if a in others or not blender_export.is_imported_for(a, obj)]
             else:
                 if _appends_active(self, act, adds) \
                         or blender_export.is_left_out(act, src, m):
@@ -2833,6 +2831,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     actions = {blender_export.resolve_target(
                         m, act, "" if target == ACTIVE else target): act}
                     adds = [a for a in adds if a is not act]
+            if target in (ALL, NONE):
+                # Copy into this model is offered on an action of another file alone.
+                can_copy = [a for a in of_others if blender_export.from_another_file(
+                    a, obj.get("vtmb_source"))]
+                _report_other_characters(
+                    self, (blender_export.actions_made_here(obj)[2] if self.add_new else [])
+                    + [a for a in of_others if a not in can_copy])
+                _report_other_characters(self, can_copy, donor=True)
             if adds and not self.add_new:
                 _report_synced_events(self, blender_panel.sync_armature_events(
                     obj, with_new=True))
