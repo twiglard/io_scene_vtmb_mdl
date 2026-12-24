@@ -5653,8 +5653,8 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
     so the file's partition has to be recoverable before a key can be written at all --
     `original_runs` is what recovers it, and its members are in file order, member k of
     run r being mesh r's vertex k. `origins` is a rebuild's, the Blender vertex of every
-    written one per mesh, which places a vertex the edit added and each copy of an
-    original. Without it an added vertex's delta is counted as skipped.
+    written one per mesh, which with `carry` places every vertex of the rebuilt model.
+    Without it an added vertex's delta is counted as skipped.
 
     The file's own flexes go first. A key that still moves every vertex by what its
     records say is unedited, and those records go back byte for byte, normal deltas and
@@ -5690,10 +5690,13 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
     if runs is None:
         return 0, 0, 0, (why[0] if why else "the file's partition was not recoverable"), two
     me.calc_loop_triangles()
-    local = {}
-    for k, (_slot, members) in enumerate(runs):
-        for j, vi in enumerate(members):
-            local[vi] = (k, j)
+    if any(carry):
+        # `_in_file_order` puts a copy that has a record in the file between these.
+        local = {vi: (k, j) for k, (run, was) in enumerate(zip(origins, carry))
+                 for j, vi in enumerate(run) if vi is not None and was and was[j] is not None}
+    else:
+        local = {vi: (k, j) for k, (_slot, members) in enumerate(runs)
+                 for j, vi in enumerate(members)}
     copies = {}
     for k, run in enumerate(origins):
         for j, vi in enumerate(run):
