@@ -1712,6 +1712,7 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
     if context.object and context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
 
+    export_mod.stamp_import_ids()
     arm_obj = build_armature(context, m, name, scale, root_motion)
     # The exporter has to undo whatever the import did, and a .blend reopened months later
     # is the only record of which options produced it.

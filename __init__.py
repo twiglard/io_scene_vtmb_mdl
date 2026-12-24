@@ -599,7 +599,7 @@ def _report_unclear_owner(op, arm_obj):
                   "not written, since several armatures have the bones keyed there and none plays "
                   "it: %s. To write one, assign it to %s or add it as an NLA strip there%s"
                   % (blender_export.listed(a.name for a in acts), arm_obj.name,
-                     "" if op.add_new else ", and tick Add the rest as new"))
+                     "" if getattr(op, "add_new", True) else ", and tick Add the rest as new"))
 
 
 def _report_restored_normals(op, objs):
@@ -3778,7 +3778,8 @@ def _expression_key_warnings(context, arm_obj, filepath):
 
 def _scratch_actions(arm_obj=None):
     """Every action keying a bone this armature has, or played by it, so nothing needs
-    marking up first, but for `other_characters_actions`.
+    marking up first, but for `other_characters_actions` and those made in Blender that
+    `actions_made_here` does not give this armature.
 
     Matched on the bone names rather than on `pose.bones` alone: a second rig's actions
     live in the same `bpy.data.actions`, and `sample_action` would assign one to this
@@ -3787,7 +3788,9 @@ def _scratch_actions(arm_obj=None):
     """
     have = None if arm_obj is None else {b.name for b in arm_obj.data.bones}
     out = []
-    others = [] if arm_obj is None else blender_export.other_characters_actions(arm_obj)
+    others = [] if arm_obj is None else [
+        *blender_export.other_characters_actions(arm_obj),
+        *(a for acts in blender_export.actions_made_here(arm_obj)[1:] for a in acts)]
     played = blender_export.armature_actions(arm_obj)
     for a in [a for a in bpy.data.actions if a not in others]:
         if a in played or blender_export.is_keying_bones(a, have):
@@ -4159,7 +4162,9 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
-        _report_other_characters(self, blender_export.other_characters_actions(obj))
+        _report_other_characters(self, blender_export.actions_made_here(obj)[2]
+                                 + blender_export.other_characters_actions(obj))
+        _report_unclear_owner(self, obj)
         _report_ignored_strips(self, obj, scene_actions)
         blender_export.stamp_file_digests(obj, scene_actions, self.filepath)
         _report_include_markers(self, obj)

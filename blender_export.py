@@ -5703,35 +5703,79 @@ def is_keying_bones(action, bones):
     return False
 
 
+def _slot_owners(act, arms):
+    """The armatures of `arms` that Blender could have named a slot of `act` after. One renamed
+    since its import could have had the name of its file, with a number or without."""
+    def bare(name):
+        return re.sub(r"\.\d{3,}$", "", name)
+
+    names = {slot.identifier[2:] for slot in getattr(act, "slots", ())
+             if slot.identifier.startswith("OB")}
+    stems, out = {bare(n) for n in names}, []
+    for o in arms:
+        stem = os.path.splitext(os.path.basename(str(o.get("vtmb_source") or "")))[0]
+        was = stem if stem and bare(o.name) != bare(stem) else ""
+        if o.name in names or bare(was) in stems or not stem and o.data.name in names:
+            out.append(o)
+    return out
+
+
 def actions_made_here(arm_obj):
     """([the actions made in Blender for `arm_obj`], [those that another armature with the bones
-    they key could own as well]). An action belongs to the armatures that play it, whose
-    sequence list has it or after which Blender named its slot, else to one with its bones."""
+    they key could own as well], [those of another armature that key its bones]). An action
+    belongs to the armatures that play it or whose sequence list has it, else to the one whose
+    import id it has, else to the only one with its bones or that its slot could be named after."""
+    from . import blender_import
     if arm_obj is None:
-        return [], []
+        return [], [], []
     played = armature_actions(arm_obj)
     mine = {b.name for b in arm_obj.data.bones}
     others = [o for o in bpy.data.objects
               if o.type == "ARMATURE" and o != arm_obj and o.users_scene]
 
     def is_owner(o, act):
-        return (act in armature_actions(o) or "OB" + o.name in slots
+        return (act in armature_actions(o)
                 or any(seq.get("action") == act for seq in o.get("vtmb_sequences") or ()))
 
-    own, unclear = [], []
+    own, unclear, foreign = [], [], []
     for act in bpy.data.actions:
         if act in played:
             own.append(act)
             continue
         if act.get("vtmb_source") or not is_keying_bones(act, mine):
             continue
-        slots = {slot.identifier for slot in getattr(act, "slots", ())}
         if is_owner(arm_obj, act):
             own.append(act)
-        elif not any(is_owner(o, act) for o in others):
-            shared = any(is_keying_bones(act, {b.name for b in o.data.bones}) for o in others)
-            (unclear if shared else own).append(act)
-    return own, unclear
+            continue
+        if any(is_owner(o, act) for o in others):
+            foreign.append(act)
+            continue
+        import_id = act.get(blender_import.IMPORT)
+        could = [o for o in [arm_obj, *others]
+                 if import_id and o.get(blender_import.IMPORT) == import_id]
+        if len(could) != 1:
+            could = [arm_obj] + [o for o in others
+                                 if is_keying_bones(act, {b.name for b in o.data.bones})]
+        if len(could) > 1:
+            named = _slot_owners(act, could)
+            could = named if len(named) == 1 else could
+        (unclear if len(could) > 1 else own if could == [arm_obj] else foreign).append(act)
+    return own, unclear, foreign
+
+
+def stamp_import_ids():
+    """Give each action made in Blender the import id of the one armature it belongs to. Before
+    an import, since the new armature can take the name that the action's slot has."""
+    from . import blender_import
+    arms = {o: o.get(blender_import.IMPORT) for o in bpy.data.objects if o.type == "ARMATURE"}
+    owners = {}
+    for o in arms:
+        for act in actions_made_here(o)[0]:
+            owners.setdefault(act, []).append(o)
+    for act, own in owners.items():
+        if (len(own) == 1 and arms[own[0]] and not act.get("vtmb_source")
+                and act.get(blender_import.IMPORT) not in arms.values()):
+            act[blender_import.IMPORT] = arms[own[0]]
 
 
 def skipped_actions(arm_obj, source):
