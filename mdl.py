@@ -241,6 +241,8 @@ BONE_POSETOBONE = 0x58
 BONE_FLAGS = 0x88
 BONE_SURFACEPROPIDX = 0x98
 
+# Valve's is 0x4. Here 0x1 is set exactly where proctype is not 0.
+BONE_ALWAYS_PROCEDURAL = 0x1
 # Troika's meaning. Valve's studio.h calls 0x2 BONE_PHYSICS_PROCEDURAL, which it is not here.
 BONE_ROTATION_FROM_ROOT = 0x2
 

@@ -4379,9 +4379,7 @@ class VTMB_PT_poseparams(bpy.types.Panel):
 
 FLAGS_ATTR = "vtmb_bone_flags"
 
-# Not Valve's BONE_ALWAYS_PROCEDURAL, which is 0x4; here 0x1 equals proctype != 0
-# exactly. ref/2531/studio-verified.h:814-842.
-BONE_ALWAYS_PROCEDURAL = 0x1
+BONE_ALWAYS_PROCEDURAL = mdl_mod.BONE_ALWAYS_PROCEDURAL
 USED_BY_MASK = 0xFFFC
 
 

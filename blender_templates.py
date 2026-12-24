@@ -14,6 +14,7 @@ from . import blender_dialogs
 from . import blender_import as import_mod
 from . import bone_templates as tpl_mod
 from . import mdl as mdl_mod
+from . import mdl_build as build_mod
 
 # Blender keeps no reference to the strings an EnumProperty callback returns, so a
 # freshly-built list is garbage-collected out from under the UI. Cache it.
@@ -341,12 +342,16 @@ def merge_skeleton(context, arm_obj, m):
     for b in added:
         pb = arm_obj.pose.bones[target[b.index]]
         import_mod.stamp_bone(pb, b, dbs, target[b.parent] if b.parent >= 0 else None)
+        # The rule that turns the bone with another one stays in the file it came from.
+        pb["vtmb_bone_flags"] = b.flags & ~mdl_mod.BONE_ALWAYS_PROCEDURAL
         if b.index in groups:
             pb["vtmb_hitgroup"] = int(groups[b.index])
     new = {b.index for b in added}
     return {"added": [target[b.index] for b in added], "matched": len(matched),
             "loose": loose, "reparented": reparented,
-            "springs": sum(1 for s in m.springbones if s.bone in new)}
+            "springs": sum(1 for s in m.springbones if s.bone in new),
+            "procedural": [target[b.index] for b in added
+                           if b.flags & mdl_mod.BONE_ALWAYS_PROCEDURAL]}
 
 
 class OBJECT_OT_vtmb_merge_skeleton(bpy.types.Operator, ImportHelper):
@@ -398,6 +403,10 @@ class OBJECT_OT_vtmb_merge_skeleton(bpy.types.Operator, ImportHelper):
         if r["springs"]:
             self.report({"WARNING"}, "%d spring bone chain(s) of %s start on an added "
                                      "bone and are not added" % (r["springs"], name))
+        if r["procedural"]:
+            self.report({"WARNING"}, "the game turns %s of %s with another bone. That rule is "
+                                     "not added, so each moves only with keys of its own"
+                        % (build_mod.listed(r["procedural"]), name))
         return {"FINISHED"}
 
 
