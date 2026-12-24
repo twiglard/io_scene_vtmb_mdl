@@ -1127,8 +1127,9 @@ def from_bytes(b):
 
     for k in range(i(272)):
         o = i(276) + k * 764
-        r = Rec(_z(b[o:o + 764], 0x000, 0x004, 0x018, 0x298, 0x2c0, 0x2c8,
-                   0x2dc, 0x2e4, 0x2e8, 0x2ec), s(o + i(o)))
+        has_knockbacks = i(o + 0x2c4) > 0
+        r = Rec(_z(b[o:o + 764], 0x000, 0x004, 0x018, 0x298, 0x2c8, 0x2dc, 0x2e4, 0x2e8, 0x2ec,
+                   *((0x2bc, 0x2c0) if has_knockbacks else ())), s(o + i(o)))
         r.extra["activity"] = s(o + i(o + 4)) if i(o + 4) else None
         ev = o + i(o + 0x18)
         r.extra["events"] = [bytes(b[ev + j * 76:ev + (j + 1) * 76])
@@ -1136,9 +1137,9 @@ def from_bytes(b):
         na = i(o + 0x294)
         r.extra["autolayers"] = ([i(o + i(o + 0x298) + j * 4) for j in range(na)]
                                  if 0 < na < 64 else [])
-        # vampire.dll 103ea982 skips the sequence unless numknockbacks >= 1, so the 7 props
-        # whose +0x2bc/+0x2c0 both hold studiomdl's 768-byte write cursor carry no table.
-        r.extra["hitvolumes"] = _sized(b, o, 0x2bc, 0x2c0, 24) if i(o + 0x2c4) > 0 else b""
+        # vampire.dll 103ea982 skips a sequence with no knockbacks. Its two words hold no table
+        # but studiomdl's write cursor, and stay as they are in `raw`.
+        r.extra["hitvolumes"] = _sized(b, o, 0x2bc, 0x2c0, 24) if has_knockbacks else b""
         kbs = []
         kb = o + i(o + 0x2c8)
         for j in range(max(0, i(o + 0x2c4))):
@@ -1493,11 +1494,12 @@ def emit(d, checksum=None, drop=False):
                 o.add("al%d" % k, struct.pack("<%di" % len(al), *al))
                 o.patch(("seqdescs", k * 764 + 0x298), ("al%d" % k, 0), base)
             hv = r.extra.get("hitvolumes") or b""
-            struct.pack_into("<i", buf, k * 764 + 0x2bc, len(hv) // 24)
+            kbs = r.extra.get("knockbacks") or []
+            if hv or kbs:
+                struct.pack_into("<2i", buf, k * 764 + 0x2bc, len(hv) // 24, 0)
             if hv:
                 o.add("hv%d" % k, hv)
                 o.patch(("seqdescs", k * 764 + 0x2c0), ("hv%d" % k, 0), base)
-            kbs = r.extra.get("knockbacks") or []
             struct.pack_into("<i", buf, k * 764 + 0x2c4, len(kbs))
             if kbs:
                 o.add("kb%d" % k, b"".join(bytes(x.raw) for x in kbs))
