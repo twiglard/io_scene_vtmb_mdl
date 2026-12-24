@@ -2804,14 +2804,46 @@ def _keep_stamps_of_copy(arm_obj, before, after, name, written):
         **rows[arm_obj], "path": written["path"], "gone_bones": written["gone_bones"]}}
 
 
+def _show_joined_stamps_of_copy(me, name, before):
+    """Gives the vertices of the objects joined to that of `me` since the copy `name` was written
+    the stamps they had for it. `before` is `me`'s own attributes, read before it was given the
+    copy's. A join drops what says which of them a joined object had otherwise in the copy, and
+    leaves 0 on all its vertices in each one that it had not."""
+    joined, numbers = {}, me.attributes.get("%s@%s" % (MODEL_ATTR, name))
+    for vi, x in enumerate(numbers.data if numbers is not None else ()):
+        if x.value not in (0, me.get(MODEL_ATTR)):
+            joined.setdefault(x.value, []).append(vi)
+    if not joined:
+        return
+    in_copy = {att.name.partition("@")[0]: _read_attribute(att) for att in me.attributes
+               if att.name.endswith("@" + name) and att.domain == "POINT"}
+    for k in in_copy.keys() | before.keys():
+        att, was = me.attributes.get(k), before.get(k) or in_copy[k]
+        got = in_copy.get(k, was)
+        if was[1] != "POINT" or got[:2] != was[:2] or k not in in_copy and att is not None:
+            continue
+        width = _ATTRIBUTE_FIELDS[was[0]][2]
+        now = (_read_attribute(att)[2] if att is not None
+               else array.array(was[2].typecode, [-1 if k == "vtmb_orig" else 0]) * len(was[2]))
+        for vis in joined.values():
+            is_in_copy = any(any(got[2][vi * width:(vi + 1) * width]) for vi in vis)
+            values = got[2] if is_in_copy or k not in before else was[2]
+            for vi in vis:
+                now[vi * width:(vi + 1) * width] = values[vi * width:(vi + 1) * width]
+        _write_attribute(me, k, (*was[:2], now))
+
+
 def _show_stamps_of_copy(arm_obj, objs, name):
     """Gives the scene the stamps it had for the copy `name` when that was written."""
     rows = [(arm_obj, (arm_obj.get(COPIES_KEY) or {}).get(name))]
     rows += [(x, (x.get(IN_COPIES_KEY) or {}).get(name)) for x in (*objs, *_stamped_meshes(objs))]
     for x, row in rows:
-        if row is None:
-            continue
-        row = _plain(row)
+        # A mesh without stamps for the copy can have vertices of one with them joined to it.
+        row = {"set": {}, "gone": (), "was": {}} if row is None else _plain(row)
+        before = {} if not isinstance(x, bpy.types.Mesh) else {
+            att.name: _read_attribute(att) for att in x.attributes
+            if att.name.startswith("vtmb_") and "@" not in att.name
+            and att.data_type in _ATTRIBUTE_FIELDS}
 
         def is_as_it_was(k):
             # This one says who unticked the box, so it goes where the box does.
@@ -2833,6 +2865,8 @@ def _show_stamps_of_copy(arm_obj, objs, name):
         for k in row.get("attributes_gone", ()):
             if x.attributes.get(k) is not None:
                 x.attributes.remove(x.attributes[k])
+        if before:
+            _show_joined_stamps_of_copy(x, name, before)
 
 
 def forget_copies(arm_obj, names=None):
@@ -4081,6 +4115,102 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     return None
 
 
+def _slots_of_meshes(m, obj, mo, own):
+    """The material slot of `obj` each mesh of `mo` is on: that of its faces, `own` being {vertex:
+    its number in `mo`}, or that of its material where no face has it, else one past the last."""
+    of_vertex = [k for k, x in enumerate(mo.meshes) for _ in range(x.numvertices)]
+    counts = [collections.Counter() for _ in mo.meshes]
+    for p in obj.data.polygons:
+        ks = {of_vertex[own[vi]] if vi in own else None for vi in p.vertices}
+        if len(ks) == 1 and None not in ks:
+            counts[ks.pop()][p.material_index] += 1
+    here = [mat.name if mat else None for mat in obj.data.materials]
+    names = list(m.exported_armature.get("vtmb_skin_materials") or ())
+    out = []
+    for x, count in zip(mo.meshes, counts):
+        ref = m.skins[0][x.material] if m.skins and x.material < len(m.skins[0]) else x.material
+        name = names[ref] if 0 <= ref < len(names) else ""
+        out.append(count.most_common(1)[0][0] if count
+                   else here.index(name) if name in here else len(here))
+    return out
+
+
+def _stamp_as_model(m, obj, gi, own):
+    """Gives `obj` the stamps an import of `m` puts on the object of its model at flat index
+    `gi`. `own` is {vertex: its number in that model} for the vertices that were on that object."""
+    from . import blender_import
+    _bi, _mi, bp, mo = mesh_mod.models_of(m)[gi]
+    me, arm_obj, digest = obj.data, m.exported_armature, mdl_digest(m.d)
+    unit, verts = float(arm_obj.get("vtmb_scale", 1.0) or 1.0), m.vertices(mo)
+    slots, moves = _slots_of_meshes(m, obj, mo, own), slot_moves(obj)[0]
+    refs = {k if moves is None else moves.get(k): int(x)
+            for k, x in enumerate(obj.get("vtmb_skinrefs") or ())}
+    refs.update(zip(slots, (x.material for x in mo.meshes)))
+    eyes = [[slot, x.materialparam] for slot, x in zip(slots, mo.meshes) if x.materialtype == 1]
+    for key in ["vtmb_appended", "vtmb_eye_slots", "vtmb_skinrefs", PLACEMENT_KEY,
+                *(k for k in obj.keys() if k.startswith(HOME_PARTICLE_KEY))]:
+        obj.pop(key, None)
+    obj["vtmb_index"], obj["vtmb_filetype"], obj[DIGEST_KEY] = gi, mo.filetype, digest
+    obj["vtmb_bodypart"], obj["vtmb_model"] = bp.name, mo.name
+    obj["vtmb_meshes"] = [[slot, x.numvertices] for slot, x in zip(slots, mo.meshes)]
+    if eyes:
+        obj["vtmb_eye_slots"] = eyes
+    if all(slot in refs for slot in range(len(me.materials))):
+        obj["vtmb_skinrefs"] = [refs[slot] for slot in range(len(me.materials))]
+    stamp_slots(obj)
+    home, rel = [c * unit for v in verts for c in v.pos], placement_on(arm_obj, obj)
+    if rel is not None and rel.determinant():
+        home = _moved_points(rel.inverted(), home)
+        obj[PLACEMENT_KEY] = [c for row in rel for c in row]
+    obj["vtmb_orig_co"] = home
+    obj[HOME_UV_KEY] = [c for v in verts for c in (v.uv[0], 1.0 - v.uv[1])]
+    if has_shape_keys(obj) and "vtmb_flex_descs" not in obj:
+        blender_import.stamp_joined_flex_keys(obj, mo)
+    cloths = [c for c in mo.cloths if c.row == 0]
+    if cloths:
+        obj.pop("vtmb_cloth_generated", None)
+    for nth, c in enumerate(cloths):
+        blender_import.stamp_cloth_settings(obj, c, verts, nth)
+        obj[cloth_mod.nth_cloth_name(HOME_PARTICLE_KEY, nth)] = (
+            blender_import.cloth_particle_stamps(mo, len(verts), nth))
+    layer = uv_layer_of(obj)[0]
+    if layer is not None and "vtmb_uv_layer" not in obj:
+        obj["vtmb_uv_layer"] = layer.name
+    if "vtmb_addon_version" not in obj:
+        # Every addon that numbers vertices per model writes the pin group as this one does.
+        obj["vtmb_addon_version"] = blender_import._addon_version()
+    me["vtmb_model_name"], me["vtmb_model_label"] = mo.name, me.name
+    me[MODEL_ATTR], me[SMOOTH_KEY] = model_number(digest, gi), True
+
+
+def take_over_joined_models(m, source):
+    """An object that no file holds, or whose model an export appended, becomes the object of the
+    model whose object was joined into it, as if the join had been made the other way round. A
+    join keeps the other object's numbers on its vertices and drops the rest of its stamps."""
+    from . import blender_scratch as scratch_mod
+    arm_obj = getattr(m, "exported_armature", None)
+    pieces = [] if arm_obj is None else [
+        o for o in owned_meshes(arm_obj)
+        if (o.get("vtmb_appended") or o.get("vtmb_index") is None) and o.data.library is None
+        and not _mesh_sharers(o) and scratch_mod.vertices_of_other_models(o.data)]
+    if not pieces:
+        return
+    digest, claimed = mdl_digest(m.d), _model_claims(m, source)
+    without_object = {model_number(digest, gi): gi for gi, (bi, mi, _bp, mo) in enumerate(
+        mesh_mod.models_of(m)) if (bi, mi) not in claimed and mo.numvertices}
+    for obj in sorted(pieces, key=lambda o: o.name):
+        me, found = obj.data, {}
+        tags, checks = (scratch_mod._point_ints(me, "vtmb_orig"),
+                        scratch_mod._point_vectors(me, TAG_CHECK_ATTR, 3))
+        numbers = scratch_mod._point_ints(me, MODEL_ATTR) if tags and checks else ()
+        for vi, number in enumerate(numbers):
+            if number in without_object and round(checks[vi][0]) == tag_check(tags[vi]):
+                found.setdefault(number, {})[vi] = tags[vi]
+        if found:
+            number = max(found, key=lambda x: len(found[x]))
+            _stamp_as_model(m, obj, without_object.pop(number), found[number])
+
+
 def number_joined_vertices(m, source):
     """A piece separated, exported as a model of its own and joined back has that model's tags,
     so its vertices would be written as new ones. Each one still standing where the file holds a
@@ -4089,6 +4219,7 @@ def number_joined_vertices(m, source):
     A vertex merged from several at one place gets the tag of the first of them. It counts as
     added where they had several UVs or normals, since its corners then still have these."""
     from . import blender_scratch as scratch_mod
+    take_over_joined_models(m, source)
     digest, models = mdl_digest(m.d), {(b, i): mo for b, i, _bp, mo in mesh_mod.models_of(m)}
     for key, obj in mesh_objects(m, source).items():
         me, mo = obj.data, models[key]

@@ -2,6 +2,7 @@
 """Blender side of the VTMB MDL importer: armature, meshes, materials, actions."""
 
 import array
+import collections
 import hashlib
 import math
 import os
@@ -695,6 +696,34 @@ def _flex_key(f):
     return f.flexdesc, tuple(f.target)
 
 
+def _flex_keys(model):
+    """{`_flex_key`: (its flexdesc's name, its four targets)} in the file's order."""
+    out = {}
+    for mesh in model.meshes:
+        for f in mesh.flexes:
+            out.setdefault(_flex_key(f), (f.name or "flex_%d" % f.flexdesc, f.target))
+    return out
+
+
+def _stamp_flex_keys(obj, keys, names):
+    # -11.0 .. 11.0 over the corpus, read by nothing this addon writes, and there is no
+    # Blender field for it -- kept so a rebuild can put back what the file said.
+    obj["vtmb_flex_targets"] = [[float(c) for c in target] for _name, target in keys.values()]
+    obj["vtmb_flex_names"] = names
+    obj["vtmb_flex_descs"] = [name for name, _target in keys.values()]
+
+
+def stamp_joined_flex_keys(obj, model):
+    """Puts on `obj`, that an object with the shape keys of `model` was joined into, what
+    `build_shape_keys` puts there. A join keeps the names of the keys."""
+    keys, seen, names = _flex_keys(model), collections.Counter(), []
+    for name, _target in keys.values():
+        names.append("%s.%03d" % (name, seen[name]) if seen[name] else name)
+        seen[name] += 1
+    if keys:
+        _stamp_flex_keys(obj, keys, names)
+
+
 def build_shape_keys(obj, model, scale):
     """One shape key per flexdesc and target the model's meshes name. (keys, records, dropped).
 
@@ -712,20 +741,14 @@ def build_shape_keys(obj, model, scale):
     flexes = [(mesh, f) for mesh in model.meshes for f in mesh.flexes]
     if not flexes:
         return 0, 0, 0
-    order, names, targets = [], {}, {}
-    for _mesh, f in flexes:
-        key = _flex_key(f)
-        if key not in names:
-            order.append(key)
-            names[key] = f.name or "flex_%d" % f.flexdesc
-            targets[key] = f.target
+    keys = _flex_keys(model)
     nverts = len(obj.data.vertices)
     # Blender 5.2's shape_key_add hands back a key at value 1.0, so without this every
     # flex arrives fully applied and the face is the sum of all of them at once.
     obj.shape_key_add(name="Basis", from_mix=False).value = 0.0
     nrec = dropped = 0
-    for key in order:
-        kb = obj.shape_key_add(name=names[key], from_mix=False)
+    for key, (name, _target) in keys.items():
+        kb = obj.shape_key_add(name=name, from_mix=False)
         kb.value = 0.0
         kb.slider_min, kb.slider_max = 0.0, 1.0
         data = kb.data
@@ -743,13 +766,8 @@ def build_shape_keys(obj, model, scale):
                 co[0] += d[0][0] * scale
                 co[1] += d[0][1] * scale
                 co[2] += d[0][2] * scale
-    # -11.0 .. 11.0 over the corpus, read by nothing this addon writes, and there is no
-    # Blender field for it -- kept so a rebuild can put back what the file said.
-    obj["vtmb_flex_targets"] = [[float(c) for c in targets[key]] for key in order]
-    obj["vtmb_flex_names"] = [obj.data.shape_keys.key_blocks[i + 1].name
-                              for i in range(len(order))]
-    obj["vtmb_flex_descs"] = [names[key] for key in order]
-    return len(order), nrec, dropped
+    _stamp_flex_keys(obj, keys, [kb.name for kb in obj.data.shape_keys.key_blocks[1:]])
+    return len(keys), nrec, dropped
 
 
 def _accessory_collection(context, arm_obj, name):
@@ -1409,6 +1427,31 @@ def cloth_side_stamps(me, particles, faces, flips):
             for v, p in enumerate(particles)]
 
 
+def stamp_cloth_settings(obj, c, verts, nth=0):
+    """Puts on the mesh object what the panel shows of `c`, its model's `nth` cloth object of row
+    0. Answers `cloth.recover`'s."""
+    def named(name):
+        return cloth_mod.nth_cloth_name(name, nth)
+
+    for key in ("preset", "scale", "slack", "bend_sigma"):
+        obj.pop(named("vtmb_cloth_" + key), None)
+    obj["vtmb_cloth"] = 1
+    pos = [verts[v].pos if v < len(verts) else (0.0, 0.0, 0.0) for v in c.pv]
+    r = cloth_mod.recover(c.scale, c.springs, c.ns0, pos if c.pv else None)
+    if r.preset is not None:
+        obj[named("vtmb_cloth_preset")] = r.preset
+    else:
+        obj[named("vtmb_cloth_scale")] = c.scale
+        if r.slack is not None:
+            obj[named("vtmb_cloth_slack")] = r.slack
+    # No mesh edge carries a bend spring, and all 27 008 shipped ones have 1.0.
+    bend = max([(s[2] - s[3]) / 2.0 for s in c.springs[c.ns0:]] or [1.0])
+    if abs(bend - 1.0) > export_mod.CLOTH_TOL:
+        obj[named("vtmb_cloth_bend_sigma")] = bend
+    obj[named("vtmb_cloth_pin_group")] = named(PIN_GROUP)
+    return r
+
+
 def _stamp_cloth(obj, model, verts, nth=0):
     """The model's row-0 cloth objects from the `nth` on put on the mesh object, each under
     `cloth.nth_cloth_name`'s names, and what would not fit.
@@ -1434,19 +1477,7 @@ def _stamp_cloth(obj, model, verts, nth=0):
 
     out = []
     c = row0[nth]
-    obj["vtmb_cloth"] = 1
-    pos = [verts[v].pos if v < len(verts) else (0.0, 0.0, 0.0) for v in c.pv]
-    r = cloth_mod.recover(c.scale, c.springs, c.ns0, pos if c.pv else None)
-    if r.preset is not None:
-        obj[named("vtmb_cloth_preset")] = r.preset
-    else:
-        obj[named("vtmb_cloth_scale")] = c.scale
-        if r.slack is not None:
-            obj[named("vtmb_cloth_slack")] = r.slack
-    # No mesh edge carries a bend spring, and all 27 008 shipped ones have 1.0.
-    bend = max([(s[2] - s[3]) / 2.0 for s in c.springs[c.ns0:]] or [1.0])
-    if abs(bend - 1.0) > export_mod.CLOTH_TOL:
-        obj[named("vtmb_cloth_bend_sigma")] = bend
+    r = stamp_cloth_settings(obj, c, verts, nth)
     if r.sigma is not None:
         # Every mesh edge gets a value, so the attribute alone describes the object and a
         # spring an edit adds has a number to take. The object key of the same name stays
@@ -1480,7 +1511,6 @@ def _stamp_cloth(obj, model, verts, nth=0):
     nvert = len(obj.data.vertices)
     pinned = set(v for v in c.pv[:c.numfixed] if v < nvert)
     over = sum(1 for v in c.pv[:c.numfixed] if v >= nvert)
-    obj[named("vtmb_cloth_pin_group")] = named(PIN_GROUP)
     vg = obj.vertex_groups.new(name=named(PIN_GROUP))
     if pinned:
         vg.add(sorted(pinned), 1.0, "REPLACE")
