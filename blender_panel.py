@@ -788,31 +788,43 @@ def _cloth_preset_items(self, context):
     return _PRESET_ITEMS
 
 
+def _cloth_name(obj, name):
+    """`name`, a key, attribute or vertex group of the cloth the panel shows of `obj`."""
+    return blender_scratch.cloth_mod.nth_cloth_name(
+        name, blender_scratch.first_cloth_number(obj))
+
+
+def _cloth_pin_group(obj):
+    return str(obj.get(_cloth_name(obj, "vtmb_cloth_pin_group"))
+               or _cloth_name(obj, blender_scratch.PIN_GROUP))
+
+
 def _preset_get(obj):
     names = _preset_names()
-    v = str(obj.get("vtmb_cloth_preset") or "")
+    v = str(obj.get(_cloth_name(obj, "vtmb_cloth_preset")) or "")
     return names.index(v) if v in names else 0
 
 
 def _preset_set(obj, value):
     names = _preset_names()
     v = names[value] if 0 <= value < len(names) else ""
+    key = _cloth_name(obj, "vtmb_cloth_preset")
     if v:
-        obj["vtmb_cloth_preset"] = v
-    elif "vtmb_cloth_preset" in obj:
-        del obj["vtmb_cloth_preset"]
+        obj[key] = v
+    elif key in obj:
+        del obj[key]
 
 
-def _cloth_text(obj, key, value):
-    value = value.strip()
-    if value and value != blender_scratch.PIN_GROUP:
+def _cloth_pin_group_set(obj, value):
+    value, key = value.strip(), _cloth_name(obj, "vtmb_cloth_pin_group")
+    if value and value != _cloth_name(obj, blender_scratch.PIN_GROUP):
         obj[key] = value
     elif key in obj:
         del obj[key]
 
 
 def _cloth_num_on(obj, k, value):
-    key = "vtmb_cloth_%s" % k
+    key = _cloth_name(obj, "vtmb_cloth_%s" % k)
     if not value:
         if key in obj:
             del obj[key]
@@ -829,12 +841,12 @@ def _cloth_num_on(obj, k, value):
 def cloth_numbers(obj):
     """(sigma, slack, scale) as the export will resolve them, and which of the three are
     overridden on this object."""
-    over = tuple("vtmb_cloth_%s" % k in obj for k, _l, _lo, _hi, _d in CLOTH_NUMBERS)
-    preset = str(obj.get("vtmb_cloth_preset") or "") or None
+    keys = [_cloth_name(obj, "vtmb_cloth_%s" % k) for k, _l, _lo, _hi, _d in CLOTH_NUMBERS]
+    over = tuple(key in obj for key in keys)
+    preset = str(obj.get(_cloth_name(obj, "vtmb_cloth_preset")) or "") or None
     if preset is not None and preset not in blender_scratch.cloth_mod.PRESETS:
         return None, over
-    got = [obj.get("vtmb_cloth_%s" % k) for k, _l, _lo, _hi, _d in CLOTH_NUMBERS]
-    return blender_scratch.cloth_mod.resolve(preset, *got), over
+    return blender_scratch.cloth_mod.resolve(preset, *map(obj.get, keys)), over
 
 
 def cloth_flips(obj):
@@ -843,7 +855,7 @@ def cloth_flips(obj):
     shipped meshes set it on some vertices and not others, so the import stamps it per
     vertex; Blender's own attribute editing is what edits one."""
     me = obj.data
-    att = me.attributes.get("vtmb_cloth_flip")
+    att = me.attributes.get(_cloth_name(obj, "vtmb_cloth_flip"))
     if att is None or len(att.data) != len(me.vertices):
         return None
     buf = [0] * len(me.vertices)
@@ -857,7 +869,7 @@ def cloth_sigmas(obj):
     group 0 is the face list's edge set, so the import stamps one float per edge; the
     number below is the whole-object override and writing it flattens them."""
     me = obj.data
-    att = me.attributes.get("vtmb_cloth_sigma")
+    att = me.attributes.get(_cloth_name(obj, "vtmb_cloth_sigma"))
     if (att is None or att.domain != "EDGE" or len(att.data) != len(me.edges)
             or not len(me.edges)):
         return None
@@ -870,8 +882,7 @@ def cloth_pins(obj):
     """(pinned, total) for the object's pin group, (None, total) on a mesh over CLOTH_CAP,
     or None where the object has no such group."""
     me = obj.data
-    vg = obj.vertex_groups.get(str(obj.get("vtmb_cloth_pin_group") or
-                                   blender_scratch.PIN_GROUP))
+    vg = obj.vertex_groups.get(_cloth_pin_group(obj))
     if vg is None:
         return None
     if len(me.vertices) > CLOTH_CAP:
@@ -893,18 +904,19 @@ def draw_cloth(lay, obj):
         lay.prop(obj, "vtmb_cloth_flip_on")
     else:
         lay.label(text="Flip normals: %d of %d vertices" % flips)
-        lay.label(text="edited per vertex, in the vtmb_cloth_flip attribute")
+        lay.label(text="edited per vertex, in the %s attribute"
+                       % _cloth_name(obj, "vtmb_cloth_flip"))
     numbers, over = cloth_numbers(obj)
     if numbers is None:
         lay.label(text="preset %r is not one of the %d"
-                       % (str(obj.get("vtmb_cloth_preset")),
+                       % (str(obj.get(_cloth_name(obj, "vtmb_cloth_preset"))),
                           len(blender_scratch.cloth_mod.PRESETS)), icon="ERROR")
         return
     sigmas = cloth_sigmas(obj)
     if sigmas is not None:
         lay.label(text="Sigma: %g to %g over %d edges" % sigmas)
-        lay.label(text="edited per edge, in the vtmb_cloth_sigma attribute; the number "
-                       "below overrides all of them")
+        lay.label(text="edited per edge, in the %s attribute; the number "
+                       "below overrides all of them" % _cloth_name(obj, "vtmb_cloth_sigma"))
     for i, (k, label, _lo, _hi, _desc) in enumerate(CLOTH_NUMBERS):
         row = lay.row(align=True)
         row.prop(obj, "vtmb_cloth_%s_on" % k, text="")
@@ -916,7 +928,7 @@ def draw_cloth(lay, obj):
             sub.label(text="%s  per edge, whatever the preset" % label
                       if k == "sigma" and sigmas is not None
                       else "%s  %g" % (label, numbers[i]))
-    group = str(obj.get("vtmb_cloth_pin_group") or blender_scratch.PIN_GROUP)
+    group = _cloth_pin_group(obj)
     pins = cloth_pins(obj)
     if pins is None:
         lay.label(text="no vertex group %r" % group, icon="ERROR")
@@ -5571,18 +5583,19 @@ def register_props():
                                       "format takes the pin set as a COUNT and the array "
                                       "is ordered pinned-first, so the export reorders "
                                       "the mesh's vertices and nothing else marks a pin",
-        get=lambda self: str(self.get("vtmb_cloth_pin_group") or blender_scratch.PIN_GROUP),
-        set=lambda self, v: _cloth_text(self, "vtmb_cloth_pin_group", v))
+        get=_cloth_pin_group,
+        set=_cloth_pin_group_set)
     for _k, _label, _lo, _hi, _desc in CLOTH_NUMBERS:
         setattr(bpy.types.Object, "vtmb_cloth_%s_on" % _k, bpy.props.BoolProperty(
             name=_label, description="Override the preset's %s" % _k,
-            get=(lambda k: lambda self: "vtmb_cloth_%s" % k in self)(_k),
+            get=(lambda k: lambda self: _cloth_name(self, "vtmb_cloth_%s" % k) in self)(_k),
             set=(lambda k: lambda self, v: _cloth_num_on(self, k, v))(_k)))
         setattr(bpy.types.Object, "vtmb_cloth_%s_num" % _k, bpy.props.FloatProperty(
             name=_label, description=_desc, min=_lo, max=_hi,
-            get=(lambda k: lambda self: float(self.get("vtmb_cloth_%s" % k) or 0.0))(_k),
-            set=(lambda k: lambda self, v: self.__setitem__("vtmb_cloth_%s" % k,
-                                                            float(v)))(_k)))
+            get=(lambda k: lambda self: float(
+                self.get(_cloth_name(self, "vtmb_cloth_%s" % k)) or 0.0))(_k),
+            set=(lambda k: lambda self, v: self.__setitem__(
+                _cloth_name(self, "vtmb_cloth_%s" % k), float(v)))(_k)))
     bpy.types.Object.vtmb_mouth_bone = bpy.props.StringProperty(
         name="Bone", description="The bone the mouth's forward vector turns with",
         get=_mouth_get("bone"), set=_mouth_set("bone"))

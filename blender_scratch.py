@@ -26,6 +26,7 @@ import re
 import struct
 import types
 
+import bmesh
 import bpy  # noqa: F401
 import mathutils
 
@@ -1066,6 +1067,24 @@ def numbers_of_file_cloths(obj, num, joined=None):
         if len(found) == num:
             return found
     return list(range(num))
+
+
+def first_cloth_number(obj):
+    """The `nth` of `cloth.nth_cloth_name` of the first cloth that a vertex of `obj` is on, and 0
+    where none is. A piece separated from a mesh with two cloths can have the second alone."""
+    me, nth = obj.data, 0
+    if cloth_mod.nth_cloth_name("vtmb_cloth_particle", 1) not in me.attributes:
+        return 0
+    while (name := cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth)) in me.attributes:
+        if obj.mode == "EDIT":
+            bm = bmesh.from_edit_mesh(me)
+            layer = bm.verts.layers.int.get(name)
+            if layer is not None and any(v[layer] for v in bm.verts):
+                return nth
+        elif any(_point_ints(me, name) or ()):
+            return nth
+        nth += 1
+    return 0
 
 
 def cloth_parts(obj, stamps):
