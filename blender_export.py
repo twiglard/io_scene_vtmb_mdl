@@ -2417,6 +2417,11 @@ def is_own_copy(m):
         for o in arm.children_recursive)
 
 
+def is_own_file_or_copy(m, arm_obj):
+    """Whether `m`, a `read_donor`, is the file the armature came from or a copy of it."""
+    return same_file(arm_obj.get("vtmb_source"), m.path) or is_own_copy(m)
+
+
 def read_donor(source, arm_obj):
     """The `Mdl` at `source` for an export of `arm_obj`. A copy it wrote says which bones that
     export took out, since the scene still has their groups and empties."""
@@ -6963,7 +6968,7 @@ def edited_meshes(arm_obj, scale, content):
 def ask_about_other_donor(m, arm_obj, scale, content, fields):
     """Where `m` is neither the file the armature came from nor a copy it wrote, asks whether to
     add its meshes to the models of `m`. Returns the names of the edited ones left out."""
-    if same_file(arm_obj.get("vtmb_source"), m.path) or is_own_copy(m):
+    if is_own_file_or_copy(m, arm_obj):
         return []
     names = edited_meshes(arm_obj, scale, content)
     if not names or not fields or not any(
@@ -7433,12 +7438,50 @@ def is_included(act, arm_obj):
                             for o in bpy.data.objects)))
 
 
-def include_edits(arm_obj, actions, content):
+def chain_to_write(arm_obj, m):
+    """The chained models the export dialog writes into `m`, or None to keep the file's. An
+    empty list says nothing about another model's file, as with Material dirs."""
+    if arm_obj is None or arm_obj.get("vtmb_includes") is None:
+        return None
+    chain = paths_mod.engine_paths(arm_obj["vtmb_includes"])
+    return chain if chain or is_own_file_or_copy(m, arm_obj) else None
+
+
+def _chain_test(arm_obj, content):
+    """is_in_chain(act): whether the armature's Animation chain, or a model it reaches, is the
+    file the action came from. False where only a model on no content root could reach it."""
+    from . import blender_import
+    if arm_obj.get("vtmb_includes") is None:
+        return lambda act: True
+    top = types.SimpleNamespace(path=arm_obj.get("vtmb_source") or "",
+                                includes=paths_mod.engine_paths(arm_obj["vtmb_includes"]))
+    # Read only as far as the actions asked about need: the models are large.
+    found, models = set(), blender_import.chain(top, content)
+
+    def is_in_chain(act):
+        got = act["vtmb_source"]
+        rel = (got.split("!", 1)[1] if "!" in got
+               else paths_mod.relative(got, content.roots))
+        # A file on no content root any more still has its game path at its end.
+        rel = (rel or got[got.replace("\\", "/").lower().rfind("/models/") + 1:])
+        rel = rel.replace("\\", "/").lower()
+        while rel not in found:
+            name, _sub = next(models, (None, None))
+            if name is None:
+                return False
+            found.add(name.replace("\\", "/").strip().lower())
+        return True
+
+    return is_in_chain
+
+
+def include_edits(arm_obj, actions, content, out_of_chain=None):
     """Those of `actions` to write into the included models they came from: the edited ones, any
     played one that an earlier version of the addon imported, since nothing says whether it was
     edited, and any written before into a file that was put back since. Another would replace
-    what an export of another character wrote into the file."""
-    digests = {}
+    what an export of another character wrote into the file. One whose model the Animation chain
+    no longer has goes to the list `out_of_chain` instead."""
+    digests, is_in_chain = {}, _chain_test(arm_obj, content)
 
     def is_put_back(act):
         inc, had = act["vtmb_source"], act.get(INCLUDE_DIGEST)
@@ -7449,8 +7492,12 @@ def include_edits(arm_obj, actions, content):
                 digests[inc] = None
         return had is not None and digests[inc] == had
 
-    return [a for a in actions if is_included(a, arm_obj)
-            and (a.get(FILE_DIGEST) is None or is_edited(a) or is_put_back(a))]
+    edits = [a for a in actions if is_included(a, arm_obj)
+             and (a.get(FILE_DIGEST) is None or is_edited(a) or is_put_back(a))]
+    chained = [a for a in edits if is_in_chain(a)]
+    if out_of_chain is not None:
+        out_of_chain += [a for a in edits if a not in chained]
+    return chained
 
 
 def _read_include(inc, content):
@@ -15655,7 +15702,8 @@ def unflexed_records(source, data, flavours=("dx80",), drop=None):
 def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                    frame_start=None, frame_end=None, fps=None, root_motion_in_keys=True,
                    root_motion="keep", mesh_fields=(), verify=True, add=(), drop="",
-                   model_name="", hull=None, cdtexture=None, write_flexes=False,
+                   model_name="", hull=None, cdtexture=None, includes=None,
+                   write_flexes=False,
                    write_cloth=True, vtx_flavours=("dx80",), placed=None,
                    before_write=None, content=None, mismatched_vtx="stop",
                    mismatched_dx7="stop", missing_vtx="keep"):
@@ -15692,6 +15740,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     living in the .vtx alone and no field naming one. A rebuild writes the scene's
     positions and skinning as well, an original keeping what was imported only for the
     fields `mesh_fields` leaves out.
+
+    `includes` is the chained models to write. None writes the armature's Animation chain into
+    its own file or a copy of it, and keeps the chain of another model's file.
 
     `before_write(d, added)` runs on the finished model before the `.vtx` or the `.mdl` is
     written, so a caller that refuses over what the edit produced leaves nothing on disk.
@@ -15764,7 +15815,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                  or fault_answer == "animations_only")
     if anim_only:
         mesh_fields, write_flexes, write_cloth = (), False, False
-        model_name, hull, cdtexture = "", None, None
+        model_name, hull, cdtexture, includes = "", None, None, None
     if dx7 and mismatched_dx7 == "remake" and missing:
         mismatched_dx7 = ask(
             "dx7_remake_without_dx80", None,
@@ -15933,6 +15984,17 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         want = paths_mod.cdtexture_list(cdtexture)
         if paths_mod.engine_paths(want) != paths_mod.engine_paths(d.cdtextures):
             cdtex = (list(d.cdtextures), build_mod.set_cdtextures(d, want))
+    chain, chain_left_out = None, None
+    if not anim_only:
+        want, file_chain = includes, [r.name for r in d.includes]
+        if want is None:
+            want = chain_to_write(arm_obj, m)
+            if want is not None and not is_own_file_or_copy(m, arm_obj):
+                want, chain_left_out = None, want
+        if want is not None and not paths_mod.is_same_chain(want, file_chain):
+            chain = (file_chain, build_mod.set_includes(d, want))
+        if chain_left_out and paths_mod.is_same_chain(chain_left_out, file_chain):
+            chain_left_out = None
 
     blind_bones = []
     rests = read_bones(m, arm_obj, scale, blind_bones)
@@ -16874,7 +16936,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "requant_bones": d.requant_bones, "requant_carried": d.requant_carried,
             "remodelled": sorted(models_named_anew),
             "rebodied": sorted((v, k) for k, v in rebodied.items()),
-            "includes": [r.name for r in d.includes],
+            "includes": [r.name for r in d.includes], "chain": chain,
+            "chain_left_out": chain_left_out,
             # `drops` with the rest: a model or eye mesh written with no mesh moves every
             # flavour's tree, so a .vtx this pass did not rewrite no longer matches.
             "foreign_beside": foreign_beside,

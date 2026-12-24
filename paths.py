@@ -152,6 +152,12 @@ def engine_paths(seq):
     return out
 
 
+def is_same_chain(a, b):
+    """Whether the engine, which ignores case, opens the same files in the same order."""
+    a, b = (list(dict.fromkeys(p.lower() for p in engine_paths(x))) for x in (a, b))
+    return a == b
+
+
 def cdtexture_list(value, default=MODELS_DIR + "/"):
     """A `;`-separated field or a sequence, as the list the file stores.
 

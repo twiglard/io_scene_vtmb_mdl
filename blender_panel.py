@@ -41,7 +41,8 @@ def _text(obj, key):
 
 def _store(obj, key, value):
     out = paths_mod.engine_paths(str(value).split(";"))
-    if out:
+    # An emptied Animation chain is an edit, and without the key an export keeps the file's.
+    if out or key == INCLUDES:
         obj[key] = out
     elif obj.get(key) is not None:
         del obj[key]

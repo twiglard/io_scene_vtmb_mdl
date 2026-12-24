@@ -808,6 +808,38 @@ def _report_skipped(op, acts, src):
                  blender_export.listed(a.name for a in acts)))
 
 
+def _report_out_of_chain(op, acts):
+    if acts:
+        op.report({"WARNING"},
+                  "not written, since the Animation chain, as far as its models are found, has "
+                  "no model they came from: %s. Put the model back into the chain, or the "
+                  "missing one on a content root, to write them into it, or use Copy into this "
+                  "model, in Object Data > VTMB animations"
+                  % blender_export.listed(
+                      "%s (%s)" % (a.name, os.path.basename(a["vtmb_source"].split("!")[-1]))
+                      for a in acts))
+
+
+def _report_chain(op, r, src, content):
+    """The written file's chained models, and what the export changed about them."""
+    now = blender_export.listed(r["includes"]) or "no model"
+    if r["chain"]:
+        was = r["chain"][0]
+        op.report({"INFO"}, "the animation chain is now %s, where the file had %s"
+                  % (now, blender_export.listed(was) or "no model"))
+        bad = blender_import.missing_paths(
+            content, [p for p in r["includes"] if p not in was])["includes"]
+        if bad:
+            op.report({"WARNING"}, "added to the animation chain and found on no content root, "
+                                   "so nothing plays from it: %s" % blender_export.listed(bad))
+    elif r["includes"]:
+        op.report({"INFO"}, "this model chains its animations to %s" % now)
+    if r["chain_left_out"]:
+        op.report({"WARNING"}, "the armature's animation chain, %s, is not written: %s is another "
+                               "model's file and keeps its own, %s"
+                  % (blender_export.listed(r["chain_left_out"]), os.path.basename(src), now))
+
+
 def _report_unedited(op, acts):
     if acts:
         op.report({"INFO"},
@@ -2584,6 +2616,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                           ";".join(was[:2]) + (" and %d more" % (len(was) - 2)
                                                if len(was) > 2 else "")
                           if was else "nothing", icon="ERROR")
+                donor = _cached_donor(base, _export_armature(context))
+                chain = donor and blender_export.chain_to_write(
+                    _export_armature(context), donor)
+                if chain is not None and not paths.is_same_chain(chain, donor.includes):
+                    _pair(box, "chained models", blender_export.listed(chain) or "none")
+                    _pair(box, "the file says", blender_export.listed(donor.includes) or "none",
+                          icon="ERROR")
                 extra = _surplus_bones(self, context, base)
                 if extra:
                     _pair(box, "bones not in the file",
@@ -2792,7 +2831,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             of_others = []
             content = blender_import.Content(paths.roots(src, *_prefs(context)))
             skipped = blender_export.skipped_actions(obj, src, m) if target != NONE else []
-            edits = blender_export.include_edits(obj, skipped, content)
+            out_of_chain = []
+            edits = blender_export.include_edits(obj, skipped, content, out_of_chain)
             ad = obj.animation_data
             act = ad.action if ad else None
             if target not in (ALL, NONE) and act is None:
@@ -2959,6 +2999,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                 (blender_scratch.embedded_name(self.filepath)
                                  if self.options.is_invoke else "")),
                     cdtexture=self.cdtexture or None,
+                    includes=(blender_export.chain_to_write(obj, m) if self.options.is_invoke
+                              else None),
                     hull=(blender_scratch.fit_hull(objs, arm_scale) if self.fit_hull
                           else None),
                     frame_start=context.scene.frame_start if self.use_range and one else None,
@@ -3017,7 +3059,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 _report_includes(self, blender_export.write_include_actions(
                     context, obj, src, arm_scale, emitted=included))
                 written |= set(into_includes)
-        left = [a for a in skipped if a not in written and (a in played or a in edits)]
+        _report_out_of_chain(self, out_of_chain)
+        left = [a for a in skipped if a not in written and a not in out_of_chain
+                and (a in played or a in edits)]
         unedited = [a for a in left if chained_actions == "write" and a not in edits
                     and blender_export.is_included(a, obj)]
         _report_unedited(self, unedited)
@@ -3708,10 +3752,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "cloth volumes were drawn, or one names a bone it has not got, so the "
                         "file keeps its own volumes. Import the file again to edit them"
                         % (vol, "y" if vol == 1 else "ies"))
-        if r.get("includes"):
-            self.report({"INFO"},
-                        "this model chains its animations to %s"
-                        % blender_export.listed(r["includes"]))
+        _report_chain(self, r, src, content)
         renamed = r.get("renamed") or []
         if renamed:
             self.report({"INFO"},

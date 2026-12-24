@@ -40,6 +40,9 @@ this one to edit a shipped model.
   can be added, renamed, moved, reparented and deleted.
 - Animations are written from the actions. *Add the rest as new* appends the actions the file
   has no animation for, and *Delete* removes one animation from the file.
+- The *Animation chain*, the list of included models in *Object Data > VTMB*, is written where
+  you changed it. An edited action of a model you took off the list is written nowhere, and the
+  report names it.
 - *Positions*, *Normals*, *UVs* and *Weights* are off by default, and so is *Shape keys as
   flexes*. Tick what you edited; the report after the export warns about edits whose option was
   off. A changed set of triangles is always written, so vertex and face counts may change.

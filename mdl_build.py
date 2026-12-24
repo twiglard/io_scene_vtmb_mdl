@@ -2642,6 +2642,24 @@ def add_include(d, name):
     return len(d.includes) - 1
 
 
+def set_includes(d, paths):
+    """The chained models, in the order the engine looks through them. A path the file has
+    already keeps its record and its spelling."""
+    def key(p):
+        return str(p or "").replace("\\", "/").strip().lower()
+
+    had, d.includes = d.includes, []
+    for p in paths:
+        if key(p) in {key(r.name) for r in d.includes}:
+            continue
+        rec = next((r for r in had if key(r.name) == key(p)), None)
+        if rec is None:
+            add_include(d, str(p).replace("\\", "/").strip())
+        else:
+            d.includes.append(rec)
+    return [r.name for r in d.includes]
+
+
 def set_cdtextures(d, paths):
     """The directories under `materials/` a name is tried against, in order.
 
