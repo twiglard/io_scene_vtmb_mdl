@@ -2005,9 +2005,10 @@ def rebase_carried(d, old):
     # no bind edit invalidates one.  Turning a parentless bone's bind does rotate every
     # frame under a travel direction the block still states unrotated, and that is a
     # consequence to name rather than a value to derive.
+    # A bone that lost its parent in this export turns nothing but its own chain.
     if any(r.extra.get("movements") for r in d.anims):
         report["root_turned"] = [k for k in turned
-                                 if struct.unpack_from("<i", d.bones[k].raw, 0x04)[0] < 0
+                                 if old.bones[k].parent < 0 and new.bones[k].parent < 0
                                  and _is_turned(old.bones[k].quat, new.bones[k].quat)]
     carried = [r for r in d.anims if r.extra.get("block")]
     if not carried:
