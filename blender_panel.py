@@ -767,9 +767,13 @@ def _cloth_get(obj, key):
 
 def _cloth_on_set(obj, value):
     """Stores 0 rather than deleting the key: absent is a scene imported before the import
-    stamped it, which the export refuses, and 0 is the box unticked, which removes it."""
+    stamped it, which the export refuses, and 0 is the box unticked, which removes it.
+    Ticking also takes off the attribute an export marked the unticked cloth's vertices with."""
     obj[CLOTH] = 1 if value else 0
     obj.pop(blender_export.CLOTH_UNTICKED_KEY, None)
+    me, name = obj.data, blender_export.BOX_OFF_ATTR
+    if value and obj.type == "MESH" and me.library is None and name in me.attributes:
+        me.attributes.remove(me.attributes[name])
 
 
 _PRESET_ITEMS = []              # Blender frees a dynamic items list it does not own
