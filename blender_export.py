@@ -1954,7 +1954,8 @@ def read_bones(m, arm_obj, scale, blind=None):
             # turned, the file's record of a bone that moved with it no longer fits.
             moved = (any(abs(local[i][j] - base[i][j]) > REST_EPS
                          for i in range(4) for j in range(4))
-                     or pk not in at_file_rest and not parent_turned and was_drawn_turned(pk))
+                     or pk not in at_file_rest and not parent_turned and was_drawn_turned(pk)
+                     and is_turned(compose(above, b.pos, b.quat), _rows(now, scale)))
         if not moved and parent is None:
             # Blender's own pos and quat are the file's to within the bound above, and
             # writing them for new flags alone hands `rebase_carried` a bone that reads as
