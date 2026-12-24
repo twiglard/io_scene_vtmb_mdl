@@ -14584,6 +14584,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
     added, new_actions = [], {}
     renumbered = {act.name: i for act, i in (slots or {}).items()}
+    # The name an export in place gave it, by which the stash of that file's sequences has it.
+    renumbered.update({act["vtmb_anim_name"]: i for act, i in (slots or {}).items()
+                       if act.get("vtmb_anim_name")})
     added_names = appended_names(anim_names, [p[0] for p in pending])
     for action, poses, movements, nframes, span in pending:
         rate = float(fps or stored_rate(action) or scene_rate(context.scene))
