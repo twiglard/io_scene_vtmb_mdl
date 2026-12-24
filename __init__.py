@@ -3294,23 +3294,24 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             what = blender_export.listed("%s -> %s" % (a, b) for a, b in ren)
             self.report({"INFO"}, "renamed %d animation%s: %s"
                         % (len(ren), "" if len(ren) == 1 else "s", what))
-        # The stamp is what makes the next export replace this animation rather than
-        # append it a second time. `vtmb_source` stays as it is where the action has one or
-        # the export wrote to another path than it read: the next export reads the same
-        # file, which does not hold this animation, so it has to append it again.
+        # The stamp is what makes the next export replace this animation rather than append
+        # it a second time. An export to another path than the action's file makes none: that
+        # file does not hold this animation, so the next export has to append it again.
         for i, name, _nf, nmv in r["added"]:
             act = bpy.data.actions.get(r["added_from"].get(name, name))
             if act is None:
+                continue
+            # Its blocks were fitted from its keys, and are again when it replaces them.
+            if nmv and act.get(blender_export.MODE_ATTR, "keep") == "keep":
+                act[blender_export.MODE_ATTR] = "extract"
+            if not blender_export.same_file(self.filepath, act.get("vtmb_source") or src):
                 continue
             act["vtmb_anim_index"] = i
             # Without this the action's own name is the only thing saying what the record
             # is called, and `renamed_anims` cannot tell a later rename from Blender's
             # duplicate suffix.
             act["vtmb_anim_name"] = name
-            # Its blocks were fitted from its keys, and are again when it replaces them.
-            if nmv and act.get(blender_export.MODE_ATTR, "keep") == "keep":
-                act[blender_export.MODE_ATTR] = "extract"
-            if not act.get("vtmb_source") and blender_export.same_file(self.filepath, src):
+            if not act.get("vtmb_source"):
                 act["vtmb_source"] = self.filepath
                 if obj.get(blender_import.IMPORT):
                     act[blender_import.IMPORT] = obj[blender_import.IMPORT]
