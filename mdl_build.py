@@ -1746,6 +1746,8 @@ def write_many(m, edits, checksum=None):
     return emit(d, checksum=m.checksum if checksum is None else checksum)
 
 
+# Radians. Object > Apply > Scale leaves the bind of a parentless bone up to 1.3e-6 off.
+BIND_TURN_TOL = 1e-5
 FLT_MIN = 1.17549435e-38
 FLT_MAX = 3.40282347e+38
 
@@ -1962,6 +1964,12 @@ def set_bone_poses(d, poses):
     return rebase_carried(d, old)
 
 
+def _is_turned(quat, other):
+    """Whether two unit quaternions are rotations more than `BIND_TURN_TOL` apart."""
+    sign = math.copysign(1.0, sum(a * b for a, b in zip(quat, other)))
+    return 2 * math.dist(quat, [sign * b for b in other]) > BIND_TURN_TOL
+
+
 def rebase_carried(d, old):
     """Re-encode every carried animation against the bind `set_bone_poses` just wrote.
 
@@ -1990,7 +1998,8 @@ def rebase_carried(d, old):
     # consequence to name rather than a value to derive.
     if any(r.extra.get("movements") for r in d.anims):
         report["root_turned"] = [k for k in turned
-                                 if struct.unpack_from("<i", d.bones[k].raw, 0x04)[0] < 0]
+                                 if struct.unpack_from("<i", d.bones[k].raw, 0x04)[0] < 0
+                                 and _is_turned(old.bones[k].quat, new.bones[k].quat)]
     carried = [r for r in d.anims if r.extra.get("block")]
     if not carried:
         return report
