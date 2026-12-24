@@ -6062,12 +6062,12 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
             edited -= sum(normals[vi] is not None for vi in scratch_mod.unstamped_vertices(me))
             out.append(("Normals", edited, []))
         layer = uv_layer_of(obj)[0]
-        if "uvs" in left and layer is not None:
+        if "uvs" in left and (layer is not None or obj.get("vtmb_uv_layer") is not None):
             moved = set()
             for loop in me.loops:
                 vi = loop.vertex_index
                 if vi in file_vertex:
-                    u, w = layer.data[loop.index].uv
+                    u, w = layer.data[loop.index].uv if layer is not None else (0.0, 0.0)
                     if all(max(abs(u - x), abs(1.0 - w - y)) > UV_TOL * max(1.0, abs(x), abs(y))
                            for x, y in (donor[j].uv for j in merged.get(vi, [file_vertex[vi]]))):
                         moved.add(vi)
