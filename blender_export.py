@@ -7547,7 +7547,8 @@ def chain_to_write(arm_obj, m):
 def _chain_test(arm_obj, content):
     """is_in_chain(act): whether the armature's Animation chain, or a model it reaches, is the
     file the action came from. Where only a model on no content root could reach that file, it
-    is whether the chain is still the one of the armature's own file."""
+    is whether the chain is still the one of the armature's own file. True for a file outside
+    any `models` folder, since nothing says what a chain would call it."""
     from . import blender_import
     if arm_obj.get("vtmb_includes") is None:
         return lambda act: True
@@ -7569,8 +7570,12 @@ def _chain_test(arm_obj, content):
         got = act["vtmb_source"]
         rel = (got.split("!", 1)[1] if "!" in got
                else paths_mod.relative(got, content.roots))
-        # A file on no content root any more still has its game path at its end.
-        rel = (rel or got[got.replace("\\", "/").lower().rfind("/models/") + 1:])
+        if rel is None:
+            # A file on no content root any more still has its game path at its end.
+            at = got.replace("\\", "/").lower().rfind("/models/")
+            if at < 0:
+                return True
+            rel = got[at + 1:]
         rel = rel.replace("\\", "/").lower()
         while rel not in found:
             name, sub = next(models, (None, None))
