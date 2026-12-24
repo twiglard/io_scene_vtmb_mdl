@@ -131,8 +131,8 @@ OTHER_FILES_ANIMS_KEY = "vtmb_anims_of_other_files"
 # On the armature, {"action": the action} for each action that Remove sequence left with none.
 NO_SEQUENCE_KEY = "vtmb_actions_without_sequence"
 # As COPY_BONES_KEY, but "names" has the "src" of the `vtmb_sequences` entry that each sequence
-# of the file was written from, or "". The imported file has a row, and so has the armature's
-# own as an export last wrote it, with "own".
+# of the file was written from, or "". The imported file has a row, and so has each that an
+# export in place wrote, for a backup of it.
 COPY_SEQS_KEY = "vtmb_copies_sequences"
 # On the armature, {an entry's "src": the label its sequence has in the armature's own file}, in
 # the file's order. An older version of the addon stored the labels alone, which "src" numbered.
@@ -2564,17 +2564,14 @@ def stash_sequences(arm_obj, m, srcs, left=()):
         for s, src in zip(stash, srcs):
             s["src"] = was[src] if src in was else new_sequence_src()
     arm_obj["vtmb_sequences"] = stash + [{**s, "new": 1} for s in left]
-    stamp_file_sequences(arm_obj, m.d, [str(s["src"]) for s in stash], [s.label for s in m.seqs],
-                         **({} if srcs is None else {"own": 1}))
+    stamp_file_sequences(arm_obj, m.d, [str(s["src"]) for s in stash], [s.label for s in m.seqs])
 
 
-def stamp_file_sequences(arm_obj, data, srcs, labels, **own):
+def stamp_file_sequences(arm_obj, data, srcs, labels):
     """Record the sequences of the armature's own file, `data`, for `match_sequences` and
     `is_removal_pending`."""
     arm_obj[FILE_SEQS_KEY] = dict(zip(srcs, labels))
-    arm_obj[COPY_SEQS_KEY] = [row.to_dict() for row in arm_obj.get(COPY_SEQS_KEY) or ()
-                              if not row.get("own")]
-    _stamp_names_in_copy(arm_obj, COPY_SEQS_KEY, data, srcs, **own)
+    _stamp_names_in_copy(arm_obj, COPY_SEQS_KEY, data, srcs)
     removals = [{"label": label, "src": src} for label, src in seq_tombstones(arm_obj)
                 if src is not None]
     arm_obj.pop("vtmb_seqs_removed", None)

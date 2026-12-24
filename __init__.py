@@ -1266,7 +1266,7 @@ def _restamp_sequences(obj, written, src, added, dropped, seqlist=None):
     if not moved and (srcs is None or srcs == [str(s.get("src")) for s in stash]):
         if srcs is not None:
             with open(written, "rb") as f:
-                blender_export.stamp_file_sequences(obj, f.read(), srcs, sl["labels"], own=1)
+                blender_export.stamp_file_sequences(obj, f.read(), srcs, sl["labels"])
         return 0
     waiting = {label for label, _name in sl.get("waiting") or ()}
     blender_export.stash_sequences(obj, mdl.Mdl(written), srcs, [
