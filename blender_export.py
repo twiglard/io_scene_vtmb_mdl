@@ -11064,6 +11064,9 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
         if rec is not None:
             unclaimed.remove(rec)
             moves["already_in_file"].append(rec.name or "")
+            if build_mod._seq_anims(rec.raw) != [index.get(str(v)) for col in cells for v in col]:
+                # The box is the other animation's, and `emit` measures only an empty one.
+                struct.pack_into("<6f", rec.raw, mdl_mod.SEQ_BBMIN, *[0.0] * 6)
             added.append((rec, x))
             continue
         k = build_mod.add_sequence(d, label, index[first], str(x.get("activity") or ""),
