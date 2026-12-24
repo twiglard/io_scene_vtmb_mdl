@@ -2664,6 +2664,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "eye_materials": eye_materials(d, face["materials"]),
             "eye_mesh_materials": eye_mesh_materials(d),
             "flexes": face["flexes"], "flex_records": face["flex_records"],
+            "flex_undriven": build_mod.undriven_flexes(d),
             "flex_controllers": face["controllers"], "flex_rules": face["rules"],
             "eyeballs": face["eyeballs"], "mouths": face["mouth"],
             "eye_unmeshed": face["unmeshed"], "eye_empties": face["eye_empties"],

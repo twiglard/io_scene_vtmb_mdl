@@ -1779,6 +1779,15 @@ class VTMB_OT_mismatched_vtx(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _report_undriven_flexes(op, names):
+    if names:
+        op.report({"WARNING"},
+                  "%d flex%s written that no flex rule or eyeball names, so the game never "
+                  "draws %s: %s. Add a rule for each in VTMB flex controllers"
+                  % (len(names), "" if len(names) == 1 else "es",
+                     "it" if len(names) == 1 else "them", blender_export.listed(names)))
+
+
 def _report_flexed_cloth(op, r):
     for model, stuck, moved in r.get("cloth_flexed") or ():
         op.report({"WARNING"}, "model %s: %d of the %d vertices its shape keys move are drawn "
@@ -2895,14 +2904,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "%s has no shape key, so its %d flex record%s written as the file "
                         "had them: deleting every key does not remove a flex"
                         % (obj, n, " is" if n == 1 else "s are"))
-        undriven = mesh.get("flex_undriven") or ()
-        if undriven:
-            self.report({"WARNING"},
-                        "%d flex%s written that no flex rule or eyeball names, so the "
-                        "game never draws %s: %s. Add a rule for each in VTMB flex "
-                        "controllers"
-                        % (len(undriven), "" if len(undriven) == 1 else "es",
-                           "it" if len(undriven) == 1 else "them", blender_export.listed(undriven)))
+        _report_undriven_flexes(self, mesh.get("flex_undriven"))
         vtx = r.get("vtx")
         for x in ([vtx] if vtx is not None else []) + list(r.get("vtx_more") or ()):
             if x.get("replaced"):
@@ -4380,6 +4382,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                            r["flex_controllers"], "" if r["flex_controllers"] == 1 else "s",
                            r["flex_rules"], "" if r["flex_rules"] == 1 else "s",
                            r["eyeballs"], "" if r["eyeballs"] == 1 else "s", r["mouths"]))
+        _report_undriven_flexes(self, r["flex_undriven"])
         for name, (bi, mi) in r["remodelled"]:
             self.report({"INFO"}, "model %d.%d is now named %r in the file" % (bi, mi, name))
         for model, i in r.get("eye_unmeshed") or ():

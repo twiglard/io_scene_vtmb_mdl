@@ -3388,9 +3388,9 @@ def _remap_flexes(mesh, carry, new_n):
 
 
 def flexed_cloth_vertices(d, vtx):
-    """[(model name, flexed vertices `vtx` draws in a cloth strip group (0x04), flexed vertices
-    of those meshes)] for each model with one. A cloth group's flexes never show: no shipped one
-    is flagged for both or draws a flexed vertex."""
+    """[(model name, flexed vertices `vtx` draws in a cloth strip group (0x04), all its flexed
+    vertices)] for each model with one. A cloth group's flexes never show: no shipped one is
+    flagged for both or draws a flexed vertex."""
     models = [mr for bp in d.bodyparts for mr in bp.kids]
     drawn = {}
     for sg in vtx.groups:
@@ -3399,19 +3399,14 @@ def flexed_cloth_vertices(d, vtx):
             ids = vtx.orig_vert_ids(sg)
             drawn.setdefault((sg.model, sg.mesh), set()).update(
                 ids[x] for t in vtx.triangles(sg) for x in t)
-    counts = {}
-    for (gi, k), cloth in sorted(drawn.items()):
-        flexed = set()
-        for fx in models[gi].kids[k].kids:
-            w = 8 if struct.unpack_from("<i", fx.raw, 0x1c)[0] & 0xFFFF else 20
-            pay = fx.extra.get("payload") or b""
-            flexed.update(struct.unpack_from("<h", pay, at)[0]
-                          for at in range(0, len(pay) - w + 1, w))
-        n = counts.setdefault(gi, [0, 0])
-        n[0] += len(flexed & cloth)
-        n[1] += len(flexed)
-    return [(bytes(models[gi].raw[:128]).split(b"\0")[0].decode("latin1"), stuck, moved)
-            for gi, (stuck, moved) in counts.items() if stuck]
+    out = []
+    for gi in sorted({gi for gi, _k in drawn}):
+        flexed = [{v for fx in mesh.kids for v in flex_entries(fx)} for mesh in models[gi].kids]
+        stuck = sum(len(vs & drawn.get((gi, k), set())) for k, vs in enumerate(flexed))
+        if stuck:
+            out.append((bytes(models[gi].raw[:128]).split(b"\0")[0].decode("latin1"), stuck,
+                        sum(map(len, flexed))))
+    return out
 
 
 def mesh_flexes(mr, ks, place=None):
