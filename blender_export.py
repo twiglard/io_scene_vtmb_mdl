@@ -804,7 +804,8 @@ def bone_map(m, arm_obj):
                   % (copies, b.name))])
             continue
         stash[b.name] = got
-    out, taken = {}, set()
+    out = {k: name for k, name in getattr(m, "added_names", {}).items() if name in dbs}
+    taken = set(out.values())
     for b in m.bones:
         got = stash.get(b.name)
         if got is not None and got in dbs and got not in taken:
@@ -1998,9 +1999,12 @@ class _EditedBones(object):
     list to `mdl_write`, and `blender_scratch` already passes it where an `Mdl` is expected.
     """
 
-    def __init__(self, m, d, deleted_bones_kept=(), deleted_names=None, deleted_unnamed=None):
-        """`deleted_names` and `deleted_unnamed` are what `deleted_bone_names` answers."""
+    def __init__(self, m, d, deleted_bones_kept=(), deleted_names=None, deleted_unnamed=None,
+                 added_names=None):
+        """`deleted_names` and `deleted_unnamed` are what `deleted_bone_names` answers, and
+        `added_names` {the name `add_surplus_bones` gave a bone in `d`: the armature's}."""
         self._m = m
+        self.added_names = added_names or getattr(m, "added_names", {})
         self.deleted_names = (getattr(m, "deleted_names", {}) if deleted_names is None
                               else deleted_names)
         self.deleted_unnamed = (getattr(m, "deleted_unnamed", ()) if deleted_unnamed is None
@@ -2098,6 +2102,9 @@ def add_surplus_bones(d, m, arm_obj, scale):
     A new bone has no `vtmb_bone_flags` to read, so it takes `BONE_USED` -- 62439 of 62702
     corpus bones carry that bit, and a bone carrying no bit of the 0xfffc mask gets no bone
     matrix, so anything skinned to it draws nothing.
+
+    One called what a renamed bone is still called in the file gets another name in `d`, which
+    `renamed_bones` sets right with the rest. Its row has it as `name_in_file`.
     """
     dbs = arm_obj.data.bones
     have = bone_map(m, arm_obj)
@@ -2119,13 +2126,16 @@ def add_surplus_bones(d, m, arm_obj, scale):
                 local = par.matrix_local.inverted() @ local
             pos, quat = to_file(local, scale)
             flags = bone_flags(arm_obj, db.name)
-            i = build_mod.add_bone(d, db.name,
+            name_in_file = db.name
+            while name_in_file in have or name_in_file != db.name and name_in_file in dbs:
+                name_in_file += "+"
+            i = build_mod.add_bone(d, name_in_file,
                                    index[par.name] if par is not None else -1,
                                    pos, quat,
                                    build_mod.BONE_USED if flags is None else flags,
                                    d.surfaceprop)
             index[db.name] = i
-            out.append({"name": db.name, "index": i,
+            out.append({"name": db.name, "name_in_file": name_in_file, "index": i,
                         "parent": par.name if par is not None else None})
         if len(left) == len(todo):
             # Blender cannot hold a parent cycle, so this is a reader that stopped
@@ -14945,7 +14955,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # Blender name and `renamed_bones` has nothing to say about it.
     added_bones = add_surplus_bones(d, m, arm_obj, scale)
     if added_bones:
-        m = _EditedBones(m, d)
+        m = _EditedBones(m, d, added_names={x["name_in_file"]: x["name"] for x in added_bones})
     # After the removal, so an index is stated against the bone list that will be written.
     # `m.bones` keeps the file's own names, which is what every reader here resolves
     # through `bone_map`, so renaming the record does not move the scene out from under it.
@@ -14954,7 +14964,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         d.bones[k].name = name
     # Every bone, renamed or not: a `.phy` name follows the first bone it matches.
     bone_pairs = [(b.name, d.bones[k].name) for k, b in enumerate(m.bones)]
-    renamed = [(m.bones[k].name, name) for k, name in sorted(renamed.items())]
+    added_at = {x["index"] for x in added_bones}
+    renamed = [(m.bones[k].name, name) for k, name in sorted(renamed.items())
+               if k not in added_at]
 
     # Both names are `char name[128]` inline, so writing either moves nothing.
     remodelled = {} if anim_only else renamed_models(m, source)
