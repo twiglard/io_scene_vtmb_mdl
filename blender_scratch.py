@@ -1367,6 +1367,11 @@ class _FileBones(object):
             self.unread = "%s: %s" % (source, getattr(exc, "reason", exc))
             m = None
         bones = m.bones if m is not None else []
+        if m is not None:
+            # An export from another donor over the import leaves the stamps as they were.
+            stamps = export_mod.imported_bone_names(m, arm_obj)
+            for b in bones:
+                b.name = stamps[b.name] or b.name
         # A bone renamed to what the file calls another, deleted one is not that one.
         in_file, claims = {b.name for b in bones}, export_mod._stash_claims(arm_obj)
         for was in in_file & set(claims):
@@ -2587,6 +2592,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
         arm_obj.pop(export_mod.COPIES_KEY, None)
         if mesh_objs:
             arm_obj[export_mod.WRITTEN_ANEW_KEY] = export_mod.mdl_digest(data)
+    else:
+        export_mod.stamp_copy_bones(d, None, arm_obj, data)
     return {"bytes": len(data), "vtx_bytes": len(vtx),
             "renumbered": is_over_import and bool(mesh_objs),
             "deleted_names": d.file_bones.deleted_names, "deleted_groups": deleted_groups,

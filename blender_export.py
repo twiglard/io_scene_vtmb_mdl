@@ -104,6 +104,9 @@ DIGEST_KEY = "vtmb_mdl_sha256"
 # On the armature, the digest of each copy an export wrote elsewhere since the file it came from
 # was last written, where the copy has that file's models and meshes at their own indices.
 COPIES_KEY = "vtmb_copies_sha256"
+# On the armature, per file an export wrote other than in place, its bones whose names are not
+# those the scene's stamps have: {"sha256", "size", "names": [name, stamp's name, ...]}.
+COPY_BONES_KEY = "vtmb_copies_bones"
 # On a pose bone, the names such copies have for it other than its own.
 COPY_BONE_NAMES_KEY = "vtmb_bone_names_in_copies"
 # The 4x4, row by row, an in-place export wrote the object's model into the file through.
@@ -418,6 +421,36 @@ def set_bone_stamp(row, key, stamp):
         del row[key]
 
 
+def imported_bone_names(m, arm_obj):
+    """{`m`'s name of a bone, those this export removed too: the name the scene's stamps have
+    for it}. They differ in a copy that an export wrote after a rename (`COPY_BONES_KEY`). ""
+    for a bone added since the import under an imported bone's name."""
+    names, data = {}, getattr(m, "d", b"")
+    rows = [r for r in arm_obj.get(COPY_BONES_KEY) or () if r["size"] == len(data)]
+    if rows:
+        digest = mdl_digest(data)
+        for row in rows:
+            if row["sha256"] == digest:
+                pairs = [str(x) for x in row["names"]]
+                names = dict(zip(pairs[::2], pairs[1::2]))
+    taken = set(names.values())
+    return {name: names.get(name, "" if name in taken else name)
+            for name in (*(b.name for b in m.bones), *getattr(m, "gone", ()))}
+
+
+def stamped_bones_in_file(m, arm_obj):
+    """{the name a mouth, a spring bone chain's end or a knockback keeps of a bone: `m`'s name
+    of that bone}, by the bone's stamp, and for a deleted bone by `imported_bone_names`."""
+    out = {was: name for name, was in imported_bone_names(m, arm_obj).items() if was}
+    claims = _stash_claims(arm_obj)
+    for name, now in bone_map(m, arm_obj).items():
+        pb = arm_obj.pose.bones.get(now)
+        was = str(pb.get("vtmb_bone_name") or "") if pb is not None else ""
+        if was and _one_claimant(was, claims[was]) == now:
+            out[was] = name
+    return out
+
+
 def stashed_bone(arm_obj, name, stamp, record_bone=None):
     """(the pose bone that a spring bone chain's end or the mouth is on, or None where it was
     deleted, the name to look a deleted one up by).
@@ -476,13 +509,13 @@ def bone_map(m, arm_obj):
     names none, the export asks to append every claimant as a new bone.
     """
     dbs = arm_obj.data.bones
-    claims = _stash_claims(arm_obj)
+    claims, imported = _stash_claims(arm_obj), imported_bone_names(m, arm_obj)
     stash = {}
     for b in m.bones:
-        names = claims.get(b.name)
+        names = claims.get(imported[b.name])
         if not names:
             continue
-        got = _one_claimant(b.name, names)
+        got = _one_claimant(imported[b.name], names)
         if got is None:
             copies = listed(map(repr, sorted(names)))
             ask("bones_claim_one_file_bone", b.name,
@@ -602,13 +635,16 @@ def deleted_bone_names(m, arm_obj, deleted):
     if not deleted:
         return {}, []
     by_lower = {n.lower(): n for n in deleted}
+    in_file = {was: n for n, was in imported_bone_names(m, arm_obj).items() if was}
+    by_import = {was.lower(): n for was, n in in_file.items() if n in deleted}
     held, groups, votes = set(), set(), collections.Counter()
     for obj in arm_obj.children:
         if obj.parent_type != "BONE" or not obj.parent_bone or obj.parent_bone in dbs:
             continue
         held.add(obj.parent_bone)
-        was = obj.get("vtmb_phy_name") or (imported_record(m, obj) or ("",))[0]
-        was = by_lower.get(str(was).lower())
+        solid = obj.get("vtmb_phy_name")
+        was = (by_import.get(str(solid).lower()) if solid else
+               by_lower.get((imported_record(m, obj) or ("",))[0].lower()))
         if was is not None:
             votes[obj.parent_bone, was] += 1
     for obj in armature_meshes(bpy.context.scene, arm_obj):
@@ -627,6 +663,7 @@ def deleted_bone_names(m, arm_obj, deleted):
             (chain.get("vtmb_spring_end"), chain.get("vtmb_spring_end_stamp"))
             for pb in arm_obj.pose.bones for chain in bone_spring_chains(pb)]:
         was = stamped_name(name, stamp)
+        was = in_file.get(was, was)
         if was is None:
             typed.append(name)
         elif was in left and name not in dbs and name not in deleted:
@@ -708,7 +745,8 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
 
     A renamed bone's `vtmb_bone_names_earlier` holds its former names, which an include file
     of the same model still has."""
-    added, gone, renamed = getattr(m, "added", ()), getattr(m, "gone", ()), {}
+    imported, added, renamed = imported_bone_names(m, arm_obj), getattr(m, "added", ()), {}
+    gone = {imported[name] for name in getattr(m, "gone", ())}
     for was, now in zip(m.bones, d.bones):
         pb = arm_obj.pose.bones.get(now.name)
         stamp = None if pb is None else pb.get("vtmb_bone_name")
@@ -721,6 +759,11 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
                 *[str(x) for x in pb.get("vtmb_bone_names_earlier") or ()], str(stamp)]
             renamed[str(stamp)] = now.name
         pb["vtmb_bone_name"] = now.name
+    copies = [row.to_dict() for row in arm_obj.get(COPY_BONES_KEY) or ()]
+    if copies and renamed:
+        for row in copies:
+            row["names"][1::2] = [renamed.get(was, was) for was in row["names"][1::2]]
+        arm_obj[COPY_BONES_KEY] = copies
 
     def update_bone(row, k, key="bone", stamp_key=None):
         """Sets the bone of the stash `row`, whose record is on bone `k`. True where that
@@ -732,7 +775,7 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
         stamped = stamped_name(name, row.get(stamp_key)) if stamp_key else None
         was = stamped or name
         if anim_only and was not in gone and not (
-                0 <= k < len(m.bones) and m.bones[k].name == was):
+                0 <= k < len(m.bones) and imported[m.bones[k].name] == was):
             if stamped:
                 row[stamp_key] = [name, renamed.get(stamped, stamped)]
             return False
@@ -774,9 +817,10 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
                 kb["raw"] = raw[:0x18] + r.raw[0x0c:0x24].hex() + raw[0x48:]
 
 
-def knockback_bones(d, m):
-    """{the name the file gave a bone: its index now}. A bone the scene deleted answers (the
-    index of the bone above it that takes its records, or None, the 3x4 to that bone's space).
+def knockback_bones(d, m, arm_obj):
+    """{the name a stashed knockback has for a bone: its index now}. A bone the scene deleted
+    answers (the index of the bone above it that takes its records, or None, the 3x4 to that
+    bone's space).
 
     A knockback record is the only stash entry that names a bone, and it names it by the
     name the file carried at import. `d.bones` already carries the name the export is about
@@ -796,7 +840,8 @@ def knockback_bones(d, m):
     for name in (*getattr(m, "gone", ()), *getattr(m, "deleted_names", ())):
         left, rest = _passed_to(m, at, name)
         out.setdefault(name, (at.get(left), rest))
-    return out
+    return {**out, **{was: out[name]
+                      for was, name in stamped_bones_in_file(m, arm_obj).items()}}
 
 
 def renamed_bones(m, arm_obj, bmap=None):
@@ -1810,15 +1855,29 @@ def objects_that_name(m, source):
             if obj is not None}
 
 
-def stamp_copy(d, arm_obj, data, has_dropped_meshes):
-    """What finds the scene's names again in `data`, a copy of the file `arm_obj` came from."""
+def stamp_copy_bones(d, m, arm_obj, data):
+    """What finds the scene's bones again in `data`, a file written while the stamps still
+    describe another one. `m` is the donor, or None."""
+    imported = {} if m is None else imported_bone_names(m, arm_obj)
+    claims, names = _stash_claims(arm_obj), []
     for bone in d.bones:
         pb = arm_obj.pose.bones.get(bone.name)
-        if pb is not None and pb.get("vtmb_bone_name") not in (None, bone.name):
+        # A deleted bone kept in the file has the donor's name.
+        was = str(imported.get(bone.name) or "" if pb is None
+                  else pb.get("vtmb_bone_name") or "")
+        if was in ("", bone.name) or (
+                pb is not None and _one_claimant(was, claims[was]) != bone.name):
+            continue
+        names += [bone.name, was]
+        if pb is not None:
             pb[COPY_BONE_NAMES_KEY] = sorted(
                 {bone.name, *map(str, pb.get(COPY_BONE_NAMES_KEY) or ())})
-    if not has_dropped_meshes:
-        arm_obj[COPIES_KEY] = sorted({mdl_digest(data), *(arm_obj.get(COPIES_KEY) or ())})
+    if names:
+        digest = mdl_digest(data)
+        arm_obj[COPY_BONES_KEY] = [
+            *(row.to_dict() for row in arm_obj.get(COPY_BONES_KEY) or ()
+              if row["sha256"] != digest),
+            {"sha256": digest, "size": len(data), "names": names}]
 
 
 def ignored_stale_models(m, source):
@@ -6682,6 +6741,7 @@ def apply_springbones(d, m, arm_obj):
 
     bmap = bone_map(m, arm_obj)
     file_names = {v: k for k, v in bmap.items()}
+    imported, stamped = imported_bone_names(m, arm_obj), stamped_bones_in_file(m, arm_obj)
     for chain in add:
         for b in m.bones:
             if b.name == file_names.get(chain.name, chain.name):
@@ -6725,8 +6785,10 @@ def apply_springbones(d, m, arm_obj):
         elif end:
             # `m.bones` keeps the file's names, so the end resolves through `bone_map`.
             eb, was = stashed_bone(arm_obj, str(end), chain.get("vtmb_spring_end_stamp"),
-                                   m.bones[have].name if 0 <= have < len(m.bones) else None)
-            fname = was if eb is None else file_names.get(eb.name, eb.name)
+                                   imported[m.bones[have].name]
+                                   if 0 <= have < len(m.bones) else None)
+            fname = (stamped.get(was, was) if eb is None
+                     else file_names.get(eb.name, eb.name))
             if eb is not None and eb.name != end:
                 out["end_renamed"].append((k, str(end), eb.name))
             # +0x00 carries the start bone as -1-bone when the chain starts disabled, and
@@ -9282,6 +9344,7 @@ def _mouth_bone(m, arm_obj, mouth, record_bone=None):
     if pb is not None:
         name = {v: k for k, v in bmap.items()}.get(pb.name, pb.name)
     else:
+        was = stamped_bones_in_file(m, arm_obj).get(was, was)
         name, at = _passed_to(m, bmap, was)
         moved = at if name != was else None
     return next((b.index for b in m.bones if b.name == name), None), moved
@@ -9319,7 +9382,8 @@ def _apply_mouth(d, m, arm_obj, out):
     bone = str(mouth.get("bone") or "")
     bi, moved = have[0], None
     if bone:
-        bi, moved = _mouth_bone(m, arm_obj, mouth, file_bone)
+        bi, moved = _mouth_bone(m, arm_obj, mouth,
+                                imported_bone_names(m, arm_obj).get(file_bone))
         if bi is None:
             ask("mouth_bone_not_in_model", None,
                 "the mouth is on bone %r, which is not one this model carries" % bone,
@@ -10173,7 +10237,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
         labels.setdefault(s.get("label") or (rec.name or ""), at[id(rec)])
     for k, rec in enumerate(d.seqs):
         labels.setdefault(rec.name or "", k)
-    bones = knockback_bones(d, m)
+    bones = knockback_bones(d, m, arm_obj)
     out_of_range = []
     for rec, s in pairs:
         label = s.get("label")
@@ -10451,8 +10515,7 @@ def _apply_knockbacks(rec, kbs, bones):
     the file's is refused rather than half-written -- a new record would go out as zeroes
     and the engine walks it unconditionally.
 
-    `bones` is `knockback_bones`: keyed by the name the file gave each bone, since that is
-    what the stash holds.
+    `bones` is `knockback_bones`, keyed by the names the stash holds.
     """
     if kbs is None:
         return 0
@@ -13494,8 +13557,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         m, bone_map(m, arm_obj))
     if same_file(arm_obj.get("vtmb_source"), dest):
         arm_obj.pop(COPIES_KEY, None)
-    elif same_file(arm_obj.get("vtmb_source"), source) or is_own_copy(m):
-        stamp_copy(d, arm_obj, data, any(drops.values()))
+    elif (not any(drops.values())
+          and (same_file(arm_obj.get("vtmb_source"), source) or is_own_copy(m))):
+        arm_obj[COPIES_KEY] = sorted({mdl_digest(data), *(arm_obj.get(COPIES_KEY) or ())})
+    if not (same_file(source, dest) and same_file(arm_obj.get("vtmb_source"), dest)):
+        stamp_copy_bones(d, m, arm_obj, data)
     # A save-as leaves the armature describing the donor, which has no such model.
     hulls_dropped = []
     if same_file(source, dest):
