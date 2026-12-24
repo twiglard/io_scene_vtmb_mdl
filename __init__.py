@@ -837,8 +837,17 @@ def _report_chain(op, r, src, content):
         if bad:
             op.report({"WARNING"}, "added to the animation chain and found on no content root, "
                                    "so nothing plays from it: %s" % blender_export.listed(bad))
+    elif r["is_chain_taken"]:
+        op.report({"INFO"}, "the animation chain of %s is %s now, changed since the import or the "
+                            "last export, and so is the armature's, which nothing edited"
+                  % (os.path.basename(src), now))
     elif r["includes"]:
         op.report({"INFO"}, "this model chains its animations to %s" % now)
+    if r["chain_lost"]:
+        op.report({"WARNING"}, "the animation chain of %s loses %s, added to the file after this "
+                               "armature was imported or last exported. To keep what was added, "
+                               "put it into the armature's Animation chain and export again"
+                  % (os.path.basename(src), blender_export.listed(r["chain_lost"])))
     if r["chain_left_out"]:
         op.report({"WARNING"}, "the armature's animation chain, %s, is not written: %s is another "
                                "model's file and keeps its own, %s"

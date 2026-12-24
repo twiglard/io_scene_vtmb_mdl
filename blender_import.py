@@ -313,7 +313,7 @@ def build_armature(context, m, name, scale, root_motion=True):
     # The models with no mesh included, which become no object.
     arm_obj["vtmb_bodyparts"] = [{"name": bp.name, "models": [mo.name for mo in bp.models]}
                                  for bp in m.bodyparts]
-    arm_obj["vtmb_includes"] = list(m.includes)
+    arm_obj["vtmb_includes"] = arm_obj[export_mod.FILE_CHAIN] = list(m.includes)
     # Per-model and not per-material, so nothing else in the scene can carry it back out.
     arm_obj["vtmb_cdtexture"] = list(m.material_paths)
     arm_obj["vtmb_poseparams"] = [

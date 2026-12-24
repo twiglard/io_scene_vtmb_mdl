@@ -2711,8 +2711,8 @@ def _plain(value):
 # stamps. A copy's value of the latter counts only while the scene's is as it was then.
 _STAMPS_OF_ARMATURE = ("vtmb_skin_table", "vtmb_skin_refs", "vtmb_skin_materials",
                        "vtmb_skin_textures", "vtmb_bodyparts", "vtmb_phy_solids",
-                       "vtmb_written_without_donor")
-_EDITABLE_STAMPS = frozenset(_STAMPS_OF_ARMATURE[:-1] + (
+                       "vtmb_written_without_donor", "vtmb_file_includes")
+_EDITABLE_STAMPS = frozenset(_STAMPS_OF_ARMATURE[:-2] + (
     "vtmb_bodypart", "vtmb_cloth", "vtmb_eyeball_lidflexes", "vtmb_eyeball_uppertarget",
     "vtmb_eyeball_lowertarget", "vtmb_phy_left_out", "vtmb_phy_piece"))
 # {attribute type: (its `foreach_get` field, array type, numbers per element)}
@@ -7521,13 +7521,27 @@ def is_included(act, arm_obj):
                             for o in bpy.data.objects)))
 
 
+# On the armature: the chained models its file had when this scene read or wrote it last.
+FILE_CHAIN = "vtmb_file_includes"
+
+
+def is_chain_edited(arm_obj):
+    """Whether the armature's Animation chain is another one than its file had. True for an
+    armature that an earlier version of the addon imported, since nothing says what it had."""
+    had = arm_obj.get(FILE_CHAIN)
+    return had is None or not paths_mod.is_same_chain(had, arm_obj.get("vtmb_includes"))
+
+
 def chain_to_write(arm_obj, m):
     """The chained models the export dialog writes into `m`, or None to keep the file's. An
-    empty list says nothing about another model's file, as with Material dirs."""
+    empty list says nothing about another model's file, as with Material dirs. An unedited one
+    says nothing about the armature's own, which another scene can have changed since."""
     if arm_obj is None or arm_obj.get("vtmb_includes") is None:
         return None
     chain = paths_mod.engine_paths(arm_obj["vtmb_includes"])
-    return chain if chain or is_own_file_or_copy(m, arm_obj) else None
+    if is_own_file_or_copy(m, arm_obj):
+        return chain if is_chain_edited(arm_obj) else None
+    return chain or None
 
 
 def _chain_test(arm_obj, content):
@@ -7543,6 +7557,8 @@ def _chain_test(arm_obj, content):
     found, unread, models = set(), [], blender_import.chain(top, content)
 
     def is_unedited():
+        if FILE_CHAIN in arm_obj:
+            return not is_chain_edited(arm_obj)
         try:
             own = _read_include(top.path, content)
         except (mdl_mod.UnreadableFile, TypeError):
@@ -16328,7 +16344,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         want = paths_mod.cdtexture_list(cdtexture)
         if paths_mod.engine_paths(want) != paths_mod.engine_paths(d.cdtextures):
             cdtex = (list(d.cdtextures), build_mod.set_cdtextures(d, want))
-    chain, chain_left_out = None, None
+    chain, chain_left_out, chain_lost, is_chain_taken = None, None, [], False
     if not anim_only:
         want, file_chain = includes, [r.name for r in d.includes]
         if want is None:
@@ -16336,6 +16352,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if want is not None and not is_own_file_or_copy(m, arm_obj):
                 want, chain_left_out = None, want
         if want is not None and not paths_mod.is_same_chain(want, file_chain):
+            known = {p.lower() for p in paths_mod.engine_paths(
+                [*want, *arm_obj.get(FILE_CHAIN, file_chain)])}
+            if is_own_file_or_copy(m, arm_obj):
+                chain_lost = [p for p in paths_mod.engine_paths(file_chain)
+                              if p.lower() not in known]
             chain = (file_chain, build_mod.set_includes(d, want))
         if chain_left_out and paths_mod.is_same_chain(chain_left_out, file_chain):
             chain_left_out = None
@@ -17218,6 +17239,13 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if WRITTEN_ANEW_KEY in arm_obj:
                 arm_obj[WRITTEN_ANEW_KEY] = mdl_digest(data)
             if not anim_only:
+                now = [r.name for r in d.includes]
+                if (is_own_file and "vtmb_includes" in arm_obj and not chain_left_out
+                        and not is_chain_edited(arm_obj)):
+                    is_chain_taken = not paths_mod.is_same_chain(now, arm_obj["vtmb_includes"])
+                    arm_obj["vtmb_includes"] = now
+                if is_own_file or is_chain_edited(arm_obj):
+                    arm_obj[FILE_CHAIN] = now
                 restamp_model_names(d, m, arm_obj, source, remodelled)
         if _written_copy:
             names = {b.name: x.name for b, x in zip(m.bones, d.bones)}
@@ -17281,7 +17309,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "remodelled": sorted(models_named_anew),
             "rebodied": sorted((v, k) for k, v in rebodied.items()),
             "includes": [r.name for r in d.includes], "chain": chain,
-            "chain_left_out": chain_left_out,
+            "chain_left_out": chain_left_out, "chain_lost": chain_lost,
+            "is_chain_taken": is_chain_taken,
             # `drops` with the rest: a model or eye mesh written with no mesh moves every
             # flavour's tree, so a .vtx this pass did not rewrite no longer matches.
             "foreign_beside": foreign_beside,
