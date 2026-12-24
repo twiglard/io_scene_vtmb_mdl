@@ -779,6 +779,13 @@ def _report_unwritable(op, names):
         op.report({"WARNING"}, "not written: %s" % blender_export.unwritable_text(names))
 
 
+def _report_curves_of_renamed_bones(op, lost, unsure):
+    if lost:
+        op.report({"WARNING"}, blender_export.lost_curves_text(lost))
+    if unsure:
+        op.report({"WARNING"}, blender_export.unsure_curves_text(unsure))
+
+
 def _section(lay, idname, title, icon="NONE"):
     """A real collapsible header where Blender offers one, else a captioned box.
 
@@ -2567,8 +2574,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
         _report_unwritable(self, r.get("unwritable"))
+        lost = list(r.get("lost_curves") or ())
         if target == ALL or self.add_new and target == NONE:
             _report_unclear_owner(self, obj)
+            lost += _lost_curves_of_actions_left_out(obj)
+        _report_curves_of_renamed_bones(self, lost, r.get("unsure_curves"))
         if target == ACTIVE:
             _report_copy_over_original(self, m, actions, matched)
         written = set(actions.values()) | set(adds)
@@ -3842,7 +3852,7 @@ def _scratch_actions(arm_obj=None):
     armature and read a pose of nothing moving. `blender_scratch._ordered` then sorts by
     `vtmb_anim_index` where the importer left one and keeps collection order otherwise.
     """
-    have = None if arm_obj is None else {b.name for b in arm_obj.data.bones}
+    have = None if arm_obj is None else blender_export.known_bone_names(arm_obj)
     out = []
     others = [] if arm_obj is None else [
         *blender_export.other_characters_actions(arm_obj),
@@ -3851,6 +3861,25 @@ def _scratch_actions(arm_obj=None):
     for a in [a for a in bpy.data.actions if a not in others]:
         if a in played or blender_export.is_keying_bones(a, have):
             out.append(a)
+    return out
+
+
+def _lost_curves_of_actions_left_out(arm_obj):
+    """`ActionSampler.lost_curves`' rows for the actions `_scratch_actions` leaves out because
+    they key no bone of the scene's armatures. A deleted bone's are none."""
+    bones = blender_export.deleted_since_import(
+        arm_obj, blender_export.bone_name_history(arm_obj)).union(*(
+            blender_export.known_bone_names(o) for o in bpy.data.objects if o.type == "ARMATURE"))
+    skip = {*_scratch_actions(arm_obj), *blender_export.other_characters_actions(arm_obj)}
+    imports = None, arm_obj.get(blender_import.IMPORT)
+    out = []
+    for a in bpy.data.actions:
+        if a in skip or a.get(blender_import.IMPORT) not in imports:
+            continue
+        names = {blender_export.curve_bone(fc.data_path)
+                 for fc in blender_import.action_fcurves(a)} - {None}
+        if bones.isdisjoint(names):
+            out += [(a.name, name, blender_export.NO_BONE_OF_NAME) for name in sorted(names)]
     return out
 
 
@@ -4227,6 +4256,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
         _report_unwritable(self, r.get("unwritable"))
+        _report_curves_of_renamed_bones(
+            self, r["lost_curves"] + _lost_curves_of_actions_left_out(obj), r["unsure_curves"])
         _report_restored_normals(self, meshes)
         _report_placed(self, moved)
         _report_renamed_materials(self)

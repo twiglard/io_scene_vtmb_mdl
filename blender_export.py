@@ -111,6 +111,8 @@ COPY_BONES_KEY = "vtmb_copies_bones"
 COPY_ANIMS_KEY = "vtmb_copies_animations"
 # On a pose bone, the names such copies have for it other than its own.
 COPY_BONE_NAMES_KEY = "vtmb_bone_names_in_copies"
+# On the armature, the bones' names at the import, in the order `build_actions` keys them in.
+IMPORTED_BONES_KEY = "vtmb_imported_bones"
 # The 4x4, row by row, an in-place export wrote the object's model into the file through.
 PLACEMENT_KEY = "vtmb_placement"
 # `_restore_applied_normals`' counts, on a mesh whose restore no export has reported yet. An
@@ -916,6 +918,7 @@ def _without_scale(mat):
 _POSE_FIELDS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axis_angle",
                 "scale")
 _POSE_CHANNEL = re.compile(r'pose\.bones\["(?:[^"\\]|\\.)*"\]\.(?:%s)$' % "|".join(_POSE_FIELDS))
+_BONE_PATH = re.compile(r'pose\.bones\["((?:[^"\\]|\\.)*)"\]')
 _POSED_EPS = 1e-3
 
 
@@ -1071,6 +1074,125 @@ def unkeyed_pose_text(action_name, bones):
     return "the pose of %s, which %r does not key" % (listed(bones), action_name)
 
 
+def curve_bone(path):
+    """The bone name in an animated path, or None where the path is no bone's."""
+    hit = _BONE_PATH.match(path)
+    return None if hit is None else bpy.utils.unescape_identifier(hit.group(1))
+
+
+def bone_name_history(arm_obj):
+    """{bone: (its name at the import or None, {every name the scene has for it})}. A bone made
+    as a copy of another has its own name alone."""
+    claims, out = _stash_claims(arm_obj), {}
+    for pb in arm_obj.pose.bones:
+        was = str(pb.get("vtmb_bone_name") or "")
+        if not was or _one_claimant(was, claims[was]) != pb.name:
+            out[pb.name] = None, {pb.name}
+            continue
+        names = [*map(str, pb.get("vtmb_bone_names_earlier") or ()), was]
+        out[pb.name] = names[0], {pb.name, *names,
+                                  *map(str, pb.get(COPY_BONE_NAMES_KEY) or ())}
+    return out
+
+
+def known_bone_names(arm_obj):
+    """Every name the scene has for a bone of the armature, those before a rename included."""
+    if arm_obj.pose is None:
+        # Blender makes the pose when it first evaluates the object.
+        return {b.name for b in arm_obj.data.bones}
+    return set().union(*(names for _was, names in bone_name_history(arm_obj).values()))
+
+
+def deleted_since_import(arm_obj, history):
+    """The names at the import of the bones the armature has lost since."""
+    left = {bone if was is None else was for bone, (was, _names) in history.items()}
+    left.update(_stash_claims(arm_obj))
+    return {str(n) for n in arm_obj.get(IMPORTED_BONES_KEY) or ()} - left
+
+
+NO_BONE_OF_NAME = "no bone has that name, and nothing in the scene says which one had it"
+
+
+def bones_of_curves(arm_obj, action, names, history):
+    """({name: the bone its curves in `action` were made for, or None}, [(name, why its curves
+    move no bone)], [(name, why they may be another bone's)]) of the bone `names` in its curves.
+
+    Blender renames a bone in the curves of the actions the armature plays and in no other, so
+    an action has each bone's name as of the last rename it was played at. An imported action
+    keys every bone in the order of `IMPORTED_BONES_KEY`, which tells even two exchanged names
+    apart. In any other action, `history` tells a name that one bone alone has had."""
+    from . import blender_import
+    at = {bone: bone for bone, (was, _names) in history.items() if was is None}
+    at.update((was, bone) for bone, (was, _names) in history.items() if was is not None)
+    order = [str(n) for n in arm_obj.get(IMPORTED_BONES_KEY) or ()]
+    # An action made in Blender can have the import id too, but only an import stamps the length.
+    is_own = (action.get("vtmb_numframes") is not None
+              and action.get(blender_import.IMPORT) is not None
+              and action.get(blender_import.IMPORT) == arm_obj.get(blender_import.IMPORT))
+    deleted = deleted_since_import(arm_obj, history)
+    known = set(order).union(*(had for _was, had in history.values()))
+
+    def can_be(name, was):
+        return (name == was or name not in known
+                or was in at and name in history[at[was]][1])
+
+    if is_own and len(names) == len(order) and all(map(can_be, names, order)):
+        return ({name: at.get(was) for name, was in zip(names, order)},
+                [(name, "several bones are copies of the bone it was")
+                 for name, was in zip(names, order) if was not in at and was not in deleted], [])
+    former = {name: [bone for bone, (_was, had) in history.items()
+                     if bone != name and name in had] for name in names}
+    out = {}
+    for name in names:
+        if name in history:
+            out[name] = name
+        else:
+            only = former[name][0] if len(former[name]) == 1 else None
+            out[name] = None if only in names or sum(
+                only in former[n] for n in names if n not in history) > 1 else only
+    lost, unsure = [], []
+    for name in names:
+        if name in history:
+            others = [repr(bone) for bone in former[name]] + (
+                ["a deleted bone"] if name in deleted else [])
+            if others:
+                unsure.append((name, "%s had that name before" % listed(others)))
+        elif out[name] is None and former[name]:
+            lost.append((name, "%s had that name and %s" % (
+                listed(map(repr, former[name])),
+                "has other channels there" if len(former[name]) == 1
+                else "nothing says whose the channels are")))
+        elif out[name] is None and name not in deleted and not (
+                is_own and set(history) <= set(out.values())):
+            lost.append((name, NO_BONE_OF_NAME))
+    return out, lost, unsure
+
+
+def _by_bone_and_reason(rows):
+    out = {}
+    for action, name, why in rows:
+        out.setdefault((name, why), {})[action] = None
+    return out.items()
+
+
+def lost_curves_text(rows):
+    """What to say of `ActionSampler.lost_curves`."""
+    return ("not written: %s. Blender renames a bone only in the action the armature plays: "
+            "assign each action named, and with it assigned rename the bone to the name it has "
+            "there and back to have it written"
+            % "; ".join("the movement of %r in %s, since %s" % (name, listed(actions), why)
+                        for (name, why), actions in _by_bone_and_reason(rows)))
+
+
+def unsure_curves_text(rows):
+    """What to say of `ActionSampler.unsure_curves`."""
+    return ("%s. Blender renames a bone only in the action the armature plays: play each action "
+            "named to see whether it moves the right bone, since that is what was written"
+            % "; ".join("the movement of %r in %s is written on the bone called that now, but %s"
+                        % (name, listed(actions), why)
+                        for (name, why), actions in _by_bone_and_reason(rows)))
+
+
 class ActionSampler:
     """Assigns actions to an armature for `read_poses`, each from the rest pose with the NLA
     off, and on exit puts back what the sampling changed. A `with` block that assigns no
@@ -1084,6 +1206,8 @@ class ActionSampler:
     those whose object motion is written off a scaled object, and `unwritable` those `assign`
     returned False for. `file_travel` is (name, how far along the ground, does it travel
     itself) for each action made in Blender written with the file's movement blocks.
+    `lost_curves` and `unsure_curves` are [(action name, bone name in its curves, why)] of
+    `bones_of_curves`' last two.
     """
 
     def __init__(self, context, arm_obj):
@@ -1092,6 +1216,7 @@ class ActionSampler:
         self.others, self.moving_object, self.object_motion = {}, [], False
         self.scaling_object, self.scaled_motion, self.unwritable = [], [], []
         self.file_travel = []
+        self.lost_curves, self.unsure_curves, self.redirected = [], [], []
 
     def __enter__(self):
         return self
@@ -1100,6 +1225,7 @@ class ActionSampler:
         ad, arm = self.arm_obj.animation_data, self.arm_obj.data
         self.shown = ad.action if ad is not None else None
         self.posed = _posed_channels(self.arm_obj)
+        self.history = bone_name_history(self.arm_obj)
         # Assigning another action loses which slot of the first one the armature plays.
         self.slots = played_slots(ad)
         self.pose = [(pb, [tuple(getattr(pb, f)) for f in _POSE_FIELDS])
@@ -1123,6 +1249,7 @@ class ActionSampler:
         from . import blender_import
         if self.saved is None:
             self._save()
+        self._put_back_curves()
         self._put_back_others()
         ad = self.arm_obj.animation_data
         ad.action = action
@@ -1131,6 +1258,7 @@ class ActionSampler:
         else:
             blender_import._bind_slot(self.arm_obj, action)
         curves = _assigned_curves(ad)
+        self._redirect_curves(action, curves)
         keyed = {fc.data_path for fc in curves}
         moves, scales = is_moving_object(curves), is_scaling_object(curves)
         self.object_motion = moves and self._ask_about_object_motion(action.name, scales)
@@ -1164,6 +1292,30 @@ class ActionSampler:
         if action == self.shown:
             self.unkeyed_pose = None
         return False
+
+    def _redirect_curves(self, action, curves):
+        """Points the curves of a bone renamed since at its name now, and those of a deleted
+        bone at none where another bone has its name now, until `_put_back_curves`."""
+        names = list(dict.fromkeys(n for n in (curve_bone(fc.data_path) for fc in curves)
+                                   if n is not None))
+        bones, lost, unsure = bones_of_curves(self.arm_obj, action, names, self.history)
+        self.lost_curves += [(action.name, *row) for row in lost]
+        self.unsure_curves += [(action.name, *row) for row in unsure]
+        for fc in curves:
+            path = fc.data_path
+            name = curve_bone(path)
+            if name is None or bones[name] == name or (
+                    bones[name] is None and name not in self.history):
+                continue
+            self.redirected.append((fc, path))
+            fc.data_path = 'pose.bones["%s"]%s' % (
+                bpy.utils.escape_identifier(bones[name] or ""),
+                path[_BONE_PATH.match(path).end():])
+
+    def _put_back_curves(self):
+        for fc, path in self.redirected:
+            fc.data_path = path
+        self.redirected = []
 
     def _is_pose_path(self, path):
         """Whether a curve on `path` can move a bone: it is no transform of the object."""
@@ -1201,6 +1353,7 @@ class ActionSampler:
     def __exit__(self, *exc):
         if self.saved is None:
             return
+        self._put_back_curves()
         was, position, frame, subframe = self.saved
         ad = self.arm_obj.animation_data
         if was:
@@ -5781,7 +5934,7 @@ def actions_made_here(arm_obj):
     if arm_obj is None:
         return [], [], []
     played = armature_actions(arm_obj)
-    mine = {b.name for b in arm_obj.data.bones}
+    mine = known_bone_names(arm_obj)
     others = [o for o in bpy.data.objects
               if o.type == "ARMATURE" and o != arm_obj and o.users_scene]
 
@@ -5807,7 +5960,7 @@ def actions_made_here(arm_obj):
                  if import_id and o.get(blender_import.IMPORT) == import_id]
         if len(could) != 1:
             could = [arm_obj] + [o for o in others
-                                 if is_keying_bones(act, {b.name for b in o.data.bones})]
+                                 if is_keying_bones(act, known_bone_names(o))]
         if len(could) > 1:
             named = _slot_owners(act, could)
             could = named if len(named) == 1 else could
@@ -6123,6 +6276,12 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
             scaled = [a for _n, a in wrote if a in sampler.scaled_motion]
             if scaled:
                 why.append(scaled_motion_text(scaled))
+            tried = {a.name for a in acts}
+            for rows, text in ((sampler.lost_curves, lost_curves_text),
+                               (sampler.unsure_curves, unsure_curves_text)):
+                rows = [row for row in rows if row[0] in tried]
+                if rows:
+                    why.append(text(rows))
             out.append((dest, wrote, "; ".join(why) or None))
     return out, files
 
@@ -14314,6 +14473,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose,
             "moving_object": sampler.moving_object, "unwritable": sampler.unwritable,
             "scaling_object": sampler.scaling_object, "scaled_motion": sampler.scaled_motion,
+            "lost_curves": sampler.lost_curves, "unsure_curves": sampler.unsure_curves,
             "file_travel": sampler.file_travel, "bones": len(m.bones),
             "mesh": mesh, "scene": scene, "bytes": len(data), "was": len(m.d),
             "anims": len(m.anims), "sequences": len(d.seqs),

@@ -304,6 +304,7 @@ def build_armature(context, m, name, scale, root_motion=True):
     arm_obj["vtmb_checksum"] = m.checksum
     arm_obj["vtmb_source"] = m.path
     arm_obj[IMPORT] = uuid.uuid4().hex
+    arm_obj[export_mod.IMPORTED_BONES_KEY] = [b.name for b in m.bones]
     arm_obj["vtmb_surfaceprop"] = m.surfaceprop
     # The models with no mesh included, which become no object.
     arm_obj["vtmb_bodyparts"] = [{"name": bp.name, "models": [mo.name for mo in bp.models]}

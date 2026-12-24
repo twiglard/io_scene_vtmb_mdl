@@ -2096,6 +2096,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     d.unkeyed_pose, d.moving_object = sampler.unkeyed_pose, sampler.moving_object
     d.scaling_object, d.unwritable = sampler.scaling_object, sampler.unwritable
     d.scaled_motion = sampler.scaled_motion
+    d.lost_curves, d.unsure_curves = sampler.lost_curves, sampler.unsure_curves
     d.actions_written = written
     seqs = scene_sequences(d, arm_obj, written, bone_index or {}, spans, activity)
     cited = set()
@@ -2649,6 +2650,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "unkeepable": unkeepable, "unkeyed_pose": d.unkeyed_pose,
             "moving_object": d.moving_object, "unwritable": d.unwritable,
             "scaling_object": d.scaling_object, "scaled_motion": d.scaled_motion,
+            "lost_curves": d.lost_curves, "unsure_curves": d.unsure_curves,
             "bodyparts": len(d.bodyparts), "materials": len(d.textures),
             "remodelled": [(_model_name(d.bodyparts[bi].kids[mi]), (bi, mi))
                            for bi, mi in sorted(face["old_model_names"])],
