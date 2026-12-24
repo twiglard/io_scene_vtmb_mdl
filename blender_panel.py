@@ -3634,6 +3634,10 @@ MARKED_EVENTS = "vtmb_marked_events"
 # On an action that an earlier version of the addon saved, instead of the two above: its first
 # and last frame, then the frame of each event marker. It had none of the user's.
 EVENT_FRAMES = "vtmb_event_frames"
+# On an action: 1 once an armature had it assigned with the addon's markers on it.
+MARKERS_SHOWN = "vtmb_event_markers_shown"
+# On an armature: the events whose markers the user deleted, until an export names them.
+DELETED_EVENTS = "vtmb_deleted_events"
 
 
 def _markers(act):
@@ -3660,58 +3664,89 @@ def _event_stamp(act):
                          for x in (int(mk.name[6:]), frame, 1)]
 
 
+def _marker_distance(row, mk):
+    """0 to 3.6: how much a marker differs from a stamped one. `_stamped_markers` counts 2 for
+    a deleted marker and 2 for an added one."""
+    moved = min(900, abs(mk.frame - row[1])) / 10000.0
+    if int(mk.name[6:]) == row[0]:
+        return 1.1 + moved if moved else 0.0
+    return 3.5 + moved if moved else 1.2
+
+
 def _stamped_markers(act):
-    """([first, last], [(event id, frame, is the addon's, marker now or None)]) as last synced."""
+    """([first, last], [(event id, frame, is the addon's, marker now or None)]) as last synced.
+    A marker the user moved or renamed is still the same one."""
     stamp = _event_stamp(act)
     rows = [tuple(stamp[i:i + 3]) for i in range(2, len(stamp), 3)]
-    marks, now = _markers(act), {}
+    marks = _markers(act)
+    if [row[0] for row in rows] == [int(mk.name[6:]) for mk in marks]:
+        return stamp[:2], [row + (mk,) for row, mk in zip(rows, marks)]
     # Blender's Shift+D puts the copies before the other markers and M adds a marker after
-    # them. The stamped markers stay consecutive until one is deleted.
-    ids, was = [int(mk.name[6:]) for mk in marks], [row[0] for row in rows]
-    runs = [k for k in range(len(marks) - len(rows) + 1) if ids[k:k + len(rows)] == was]
-    if runs:
-        k = max(runs, key=lambda k: (sum(mk.frame == row[1]
-                                         for mk, row in zip(marks[k:], rows)), k))
-        return stamp[:2], [row + (mk,) for row, mk in zip(rows, marks[k:])]
-    for eid in {row[0] for row in rows}:
-        was = [n for n, row in enumerate(rows) if row[0] == eid]
-        left = [mk for mk in marks if int(mk.name[6:]) == eid]
-        if len(was) == len(left):
-            now.update(zip(was, left))
-            continue
-        # One was added, deleted or duplicated: the nearest are the same.
-        for _d, n, k in sorted((abs(mk.frame - rows[n][1]), n, k)
-                               for n in was for k, mk in enumerate(left)):
-            if n not in now and left[k] not in now.values():
-                now[n] = left[k]
-    return stamp[:2], [row + (now.get(n),) for n, row in enumerate(rows)]
+    # them, so the stamped ones stay in order. This is the edit distance of the two lists.
+    best = [[(2.0 * k, "added") for k in range(len(marks) + 1)]]
+    for n, row in enumerate(rows):
+        best.append([(2.0 * (n + 1), "deleted")])
+        for k, mk in enumerate(marks):
+            best[-1].append(min((best[n][k][0] + _marker_distance(row, mk), "same"),
+                                (best[n + 1][k][0] + 2.0, "added"),
+                                (best[n][k + 1][0] + 2.0, "deleted"), key=lambda x: x[0]))
+    now, n, k = [None] * len(rows), len(rows), len(marks)
+    while n and k:
+        change = best[n][k][1]
+        if change == "same":
+            now[n - 1] = marks[k - 1]
+        n -= change != "added"
+        k -= change != "deleted"
+    return stamp[:2], [row + (mk,) for row, mk in zip(rows, now)]
 
 
-def _event_cycles(act, events, outside=None):
-    """Each event's cycle. A marker the user moved moves its event. Every other event keeps
-    its share of the action's length when the keys are retimed. `outside` gets (event id,
-    frame) of each marker moved off the action's frames."""
-    cycles = [float(e.get("cycle") or 0.0) for e in events]
+def _is_shown(act):
+    """Whether an armature has the action assigned, or had with the addon's markers on it."""
+    return bool(act.get(MARKERS_SHOWN)) or any(
+        o.type == "ARMATURE" and o.animation_data and o.animation_data.action == act
+        for o in bpy.data.objects)
+
+
+def _stamp_shown(act):
+    if (act.library is None and act.get(EVENT_MARKERS) and not act.get(MARKERS_SHOWN)
+            and _is_shown(act)):
+        act[MARKERS_SHOWN] = 1
+
+
+def _marked_events(act, events, outside=None):
+    """Each event as its marker has it now, or None where the user deleted the marker. A moved
+    or renamed marker changes its event. Every other event keeps its share of the action's
+    length when the keys are retimed. `outside` gets (event id, frame) of each marker moved
+    off the action's frames."""
+    out = [dict(e) for e in events]
     span, rows = _stamped_markers(act)
     rows = [row for row in rows if row[2]]
     first, last = blender_export.action_frames(act)
     # Blender's Sync Markers retimes the markers too, up to a frame of rounding away.
     slack = 1 if span != [first, last] else 0
-    ats = [(int(e.get("event") or 0), blender_export.frame_at(span, cycle))
-           for e, cycle in zip(events, cycles)]
+    ats = [(int(e.get("event") or 0), blender_export.frame_at(span, float(e.get("cycle") or 0.0)))
+           for e in out]
     for k, at in enumerate(ats):
         same = [n for n, row in enumerate(rows) if row[:2] == at]
-        # A copied action can have more markers than events there: a moved one counts first.
+        # A copied action can have more markers than events there: a moved or renamed one
+        # counts first and a deleted one last.
         if len(same) > ats[k:].count(at):
-            same.sort(key=lambda n: rows[n][3] is None or rows[n][3].frame == at[1])
-        n = next(iter(same), None)
-        mk = rows.pop(n)[3] if n is not None else None
-        if (mk is not None and mk.frame != at[1]
-                and abs(mk.frame - blender_export.event_frame(act, cycles[k])) > slack):
-            cycles[k] = min(1.0, max(0.0, (mk.frame - first) / float(max(1, last - first))))
+            same.sort(key=lambda n: 2 if rows[n][3] is None
+                      else (int(rows[n][3].name[6:]), rows[n][3].frame) == at)
+        if not same:
+            continue
+        mk, e = rows.pop(same[0])[3], out[k]
+        if mk is None:
+            out[k] = None if _is_shown(act) else e
+            continue
+        if int(mk.name[6:]) != at[0]:
+            e["event"] = int(mk.name[6:])
+        if mk.frame != at[1] and slack < abs(
+                mk.frame - blender_export.event_frame(act, float(e.get("cycle") or 0.0))):
+            e["cycle"] = min(1.0, max(0.0, (mk.frame - first) / float(max(1, last - first))))
             if outside is not None and not first <= mk.frame <= last:
-                outside.append((at[0], mk.frame))
-    return cycles
+                outside.append((int(mk.name[6:]), mk.frame))
+    return out
 
 
 def _sync_markers(act, event_lists):
@@ -3762,6 +3797,7 @@ def _sync_markers(act, event_lists):
             act[EVENT_MARKERS] = stamp
         else:
             del act[EVENT_MARKERS]
+    _stamp_shown(act)
     if EVENT_FRAMES in act:
         del act[EVENT_FRAMES]
     if [dict(e) for e in act.get(MARKED_EVENTS) or ()] != marked:
@@ -3784,15 +3820,31 @@ def _sharing_armatures(act, arm_obj=None):
 
 
 def _sync_events(arm_obj, act, outside=None):
-    """Move the events whose marker the user moved, then every marker to its event's frame."""
-    lists = [[e for _k, seq in _action_seqs(o, act) for e in seq.get("events") or ()]
-             for o in _sharing_armatures(act, arm_obj)]
-    if not any(lists) and not _markers(act):
+    """Move, renumber and delete the events as the user did their markers, then put every
+    marker on its event's frame."""
+    owners = [(o, [(k, str(seq.get("label") or ""), e) for k, seq in _action_seqs(o, act)
+                   for e in seq.get("events") or ()]) for o in _sharing_armatures(act, arm_obj)]
+    if not any(rows for _o, rows in owners) and not _markers(act):
         return
-    for events in lists:
-        for e, cycle in zip(events, _event_cycles(act, events, outside)):
-            if float(e.get("cycle") or 0.0) != cycle:
-                e["cycle"] = cycle
+    lists = []
+    for o, rows in owners:
+        left, deleted = [], []
+        for (k, label, e), new in zip(rows, _marked_events(act, [row[2] for row in rows],
+                                                           outside)):
+            if new is None:
+                deleted.append((k, {"label": label, "event": int(e.get("event") or 0),
+                                    "options": str(e.get("options") or "")}))
+                continue
+            left.append((k, new))
+            for key in ("event", "cycle"):
+                if key in new and e.get(key) != new[key]:
+                    e[key] = new[key]
+        for index in dict.fromkeys(k for k, _e in deleted):
+            _write_events(o, index, [e for k, e in left if k == index])
+        if deleted:
+            o[DELETED_EVENTS] = [*(dict(e) for e in o.get(DELETED_EVENTS) or ()),
+                                 *(e for _k, e in deleted)]
+        lists.append([e for _k, e in left])
     _sync_markers(act, lists)
 
 
@@ -3847,7 +3899,7 @@ def _give_marked_actions_sequences(arm_obj, with_new):
     for act in [*blender_export.actions_made_here(arm_obj)[0],
                 *(a for a in bpy.data.actions if a.get("vtmb_source")
                   and a.get(blender_import.IMPORT) == own)]:
-        if (_markers(act) and not _action_seqs(arm_obj, act)
+        if ((_markers(act) or act.get(EVENT_MARKERS)) and not _action_seqs(arm_obj, act)
                 and can_have_new_sequence(arm_obj, act)
                 and (not _event_stamp(act)
                      if _stash_name(arm_obj, act) == act.get("vtmb_anim_name") else with_new)):
@@ -3906,9 +3958,11 @@ def sync_edited_events(_scene, depsgraph):
         elif isinstance(u.id, bpy.types.Object) and u.id.type == "ARMATURE":
             acts += blender_export.armature_actions(u.id.original)[:1]
     for act in dict.fromkeys(acts):
+        _stamp_shown(act)
         span, marks = _marker_state(act)
         stamp = list(act.get(EVENT_MARKERS) or ())
-        if not marks or (stamp[:2], list(zip(stamp[2::3], stamp[3::3]))) == (span, marks):
+        if (not (marks or stamp)
+                or (stamp[:2], list(zip(stamp[2::3], stamp[3::3]))) == (span, marks)):
             continue
         arm_obj = _action_armature(bpy.context, act)
         if arm_obj is not None:
@@ -4110,6 +4164,8 @@ def draw_action_events(lay, context, act):
                   "no sequence yet: the first event gives this action one", icon="INFO")
     events = [e for seq in seqs for e in seq.get("events") or ()]
     labels = [str(seq.get("label") or "") for seq in seqs for _e in seq.get("events") or ()]
+    events = [(e, label) for e, label in zip(_marked_events(act, events), labels)
+              if e is not None]
     first, last = blender_export.action_frames(act)
     was, now = act.get("vtmb_numframes"), last - first + 1
     if not events:
@@ -4118,16 +4174,17 @@ def draw_action_events(lay, context, act):
         lay.label(text="%d frames at import, %d now: each event keeps its share of the length"
                        % (int(was), now), icon="INFO")
     box = lay.box() if events else None
-    for i, (e, cycle) in enumerate(zip(events, _event_cycles(act, events))):
+    for i, (e, label) in enumerate(events):
         eid = int(e.get("event") or 0)
         row = box.row(align=True)
         named = EVENT_HANDLERS.get(eid)
         row.label(text="%d%s" % (eid, "  " + named if named else ""))
-        row.label(text="frame %d" % blender_export.event_frame(act, cycle))
+        row.label(text="frame %d" % blender_export.event_frame(
+            act, float(e.get("cycle") or 0.0)))
         opt = str(e.get("options") or "")
         row.label(text=opt if opt else "-")
         if len(set(labels)) > 1:
-            row.label(text=labels[i])
+            row.label(text=label)
         row.operator("vtmb.remove_event", text="", icon="X").index = i
     lay.operator("vtmb.add_event", icon="ADD")
 

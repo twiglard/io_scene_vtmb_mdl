@@ -868,6 +868,20 @@ def _report_synced_events(op, synced):
                       for first, last in [blender_export.action_frames(act)]))
 
 
+def _report_deleted_events(op, arm_obj):
+    """Name the events whose markers the user deleted, once."""
+    gone = arm_obj.get(blender_panel.DELETED_EVENTS)
+    if gone:
+        op.report({"WARNING"},
+                  "events taken out, since their markers were deleted or got a name other than "
+                  "event and a number: %s" % blender_export.listed(
+                      "event %d%s of %s" % (
+                          e["event"], " with options \"%s\"" % e["options"] if e["options"]
+                          else "", e["label"])
+                      for e in gone))
+        del arm_obj[blender_panel.DELETED_EVENTS]
+
+
 def _report_ignored_strips(op, arm_obj, actions):
     strips = blender_export.ignored_strips(arm_obj, actions)
     if strips:
@@ -2962,6 +2976,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     and blender_export.is_included(a, obj)]
         _report_unedited(self, unedited)
         _report_skipped(self, [a for a in left if a not in unedited], src)
+        _report_deleted_events(self, obj)
         _report_include_markers(self, obj, donor=True)
         mesh = r["mesh"]
         _report_restored_normals(self, objs)
@@ -4637,6 +4652,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_unclear_owner(self, obj)
         _report_ignored_strips(self, obj, scene_actions)
         blender_export.stamp_file_digests(obj, scene_actions, self.filepath)
+        _report_deleted_events(self, obj)
         _report_include_markers(self, obj)
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
