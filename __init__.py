@@ -837,6 +837,16 @@ def _report_include_markers(op, arm_obj, donor=False):
                  "that file" if donor else "again"))
 
 
+def _report_markers_without_sequence(op, arm_obj, with_new=True):
+    got = blender_panel.markers_without_sequence(arm_obj, with_new)
+    if got:
+        op.report({"WARNING"},
+                  "not written, event markers on actions whose sequence was removed: %s. An event "
+                  "belongs to a sequence. To write them, press Add sequence in the Dope Sheet's "
+                  "sidebar, VTMB tab, with the action shown there, and export again"
+                  % blender_export.listed("%d on %s" % (len(marks), a.name) for a, marks in got))
+
+
 def _report_other_characters(op, acts, donor=False):
     if acts:
         op.report({"WARNING"}, "not written, actions of another character: %s. %s"
@@ -3793,6 +3803,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (len(sl["orphans"]),
                            "" if len(sl["orphans"]) == 1 else "s",
                            blender_export.listed(sl["orphans"])))
+        _report_markers_without_sequence(self, obj, self.add_new or bool(r["added"]))
         if sl.get("autolayers_lost"):
             self.report({"WARNING"}, "auto-layer entries dropped with it: %s"
                         % blender_export.listed("%s lost %d" % (n, c)
@@ -4697,6 +4708,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         blender_export.stamp_file_digests(obj, scene_actions, self.filepath)
         _report_deleted_events(self, obj)
         _report_include_markers(self, obj)
+        _report_markers_without_sequence(self, obj)
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
         _report_scaled_armature(self, obj, r.get("scaling_object"))

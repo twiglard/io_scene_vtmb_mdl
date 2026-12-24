@@ -3978,6 +3978,27 @@ def include_event_markers(arm_obj):
             and not _action_seqs(arm_obj, a)]
 
 
+def markers_without_sequence(arm_obj, with_new):
+    """[(action, the event markers the user put there)] for the actions an export writes whose
+    sequence the user removed: with `with_new`, those made here too."""
+    own, out = arm_obj.get(blender_import.IMPORT), []
+    acts = blender_export.actions_made_here(arm_obj)[0] if with_new else []
+    acts += [a for a in bpy.data.actions if a not in acts and a.get("vtmb_source")
+             and a.get(blender_import.IMPORT) == own]
+    for act in acts:
+        if (not _markers(act) or _action_seqs(arm_obj, act)
+                or not can_have_new_sequence(arm_obj, act)):
+            continue
+        if _has_markers_of_0_2_52(act):
+            _stamp_markers_of_0_2_52(arm_obj, act)
+        imported = {row[3].as_pointer() for row in _stamped_markers(act)[1]
+                    if row[2] and row[3] is not None}
+        marks = [mk for mk in _markers(act) if mk.as_pointer() not in imported]
+        if marks:
+            out.append((act, marks))
+    return out
+
+
 @bpy.app.handlers.persistent
 def sync_edited_events(_scene, depsgraph):
     """Move the event markers of an action whose keys were edited, or that an object now
