@@ -9432,8 +9432,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
 
     {particles, pinned, rigid, meshes, flips}, `rigid` counting that part's vertices, `meshes`
     the bound ones and `flips` the bit per Blender vertex of a two-sided sheet, whose sides
-    take opposite ones whatever Flip normals says. None where the user answered to write an
-    ordinary mesh.
+    take opposite ones whatever Flip normals says. None for an object with no vertex of the
+    cloth left, or where the user answered to write an ordinary mesh.
     """
     from . import blender_scratch as scratch_mod
     params = scratch_mod.cloth_params(obj, nth)
@@ -9450,6 +9450,9 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     vg = obj.vertex_groups.get(group)
     members = set(v.index for v in obj.data.vertices
                   if vg is not None and any(g.group == vg.index for g in v.groups))
+    if stamps and not members and not any(stamp != 0 for stamp in stamps):
+        # The cloth's faces were separated or deleted, and the object kept its keys.
+        return None
     # On every shipped model the cloth binds each vertex at a free particle's place, but only
     # some of those at a pin's.
     pin_places = set(place[vi] for vi in members)
