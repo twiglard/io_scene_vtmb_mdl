@@ -217,6 +217,23 @@ def file_vertices_merged(obj, me):
     return {vi: js for vi, js in out.items() if js}
 
 
+def file_vertices_of_added(obj, me):
+    """{vertex: [its file vertex, the others at that one's place that no vertex has the tag of]}
+    for each vertex that a merge or an earlier export marked as added, where there are others:
+    those merged into it, or its own copies at a seam."""
+    home = list(obj.get("vtmb_orig_co") or ())
+    added = _marked_added(me) | vertices_with_averaged_tags(me).keys()
+    own = {vi: j for j, vi in (identity_map(obj, me) or {}).items()
+           if vi in added and j * 3 + 3 <= len(home)}
+    if not own:
+        return {}
+    home = [home[i:i + 3] for i in range(0, len(home), 3)]
+    tree, claimed = kdtree_of(home), set(stamped_tags(me))
+    out = {vi: [j] + [k for _co, k, _d in tree.find_range(home[j], HOME_TOL)
+                      if k != j and k not in claimed] for vi, j in own.items()}
+    return {vi: js for vi, js in out.items() if len(js) > 1}
+
+
 def stamped_tags(me):
     """The file vertex each vertex is tagged with, -1 for one the import stamped nothing on,
     whose tag numbers another model or is averaged. None for a mesh without tags."""
@@ -458,7 +475,7 @@ def _vertex_of_corner(written, n):
 
 
 def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None,
-               empty=(), place_by_slot=False, missing_uv=None):
+               empty=(), place_by_slot=False, missing_uv=None, merged_from=None):
     """([(material slot, verts, faces), ...], unskinned, kept, why, edits, origins).
 
     The format stores one normal, one UV and one skin per vertex, so a seam or a hard edge
@@ -495,6 +512,10 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
     with no original goes right after a run's originals and settles its normal as they do,
     so the export after it is stamped writes the same bytes. Without it a mesh no face is on
     is left out of the runs, `origins` and `carry`.
+
+    `merged_from` has the (normal, u, w) of the file's vertices that each one of
+    `file_vertices_of_added` stands for, that of its own number first. A field not in `fields`
+    is written from these.
     """
     me = obj.data
     if not me.polygons:
@@ -538,7 +559,7 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
         if runs is not None:
             out = _split_preserved(me, runs, stash, uvs, normals, uv_layer,
                                    rec, key_of, why, fields, place_by_slot,
-                                   set(identity_map(obj, me).values()))
+                                   set(identity_map(obj, me).values()), merged_from or {})
             if out is not None:
                 out[2]["deleted"] = sum(n - len(k) for n, k in spans)
                 spans.extend((0, []) for _run in out[0][len(spans):])
@@ -599,7 +620,7 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
 
 
 def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, fields,
-                     place_by_slot=False, originals=()):
+                     place_by_slot=False, originals=(), merged_from=types.MappingProxyType({})):
     """Every original vertex back in its own slot, then whatever an edit added after it.
 
     A vertex with no original of its own is placed in the run its triangle's material slot
@@ -644,8 +665,13 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
     unmoved, live_unmoved, rounded = export_mod._normals_before_move.get(
         me.as_pointer(), (stash, None, None))
 
+    face_normal = {li: p.normal for p in me.polygons for li in p.loop_indices
+                   } if merged_from else {}
+
     def averaged(vi):
         """`_settled_normal` of an original, and an added vertex's own average."""
+        if vi in merged_from and not take_normal:
+            return merged_from[vi][0][0], 0.0
         live = [li for li in corners_of.get(vi, ()) if li not in dead]
         if vi in added:
             return _mean_normal([normals[li].vector for li in live or corners_of[vi]]), 0.0
@@ -670,11 +696,22 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         edit moves the vertex instead of duplicating it. A corner on a face with no area
         reads no normal at all and resolves too -- BUGS 158. A UV is float32 on both sides
         and needs none of that.
+
+        A vertex merged from several of the file's takes a field that isn't written from the
+        one of these nearest in UV, and where a hard edge parts two, facing as the face does:
+        Blender turns the custom normals of the corners a merge joins.
         """
+        u, w = uv_layer.data[li].uv if take_uv or vi in added else uvs[vi]
+        if vi in merged_from and not (take_uv and take_normal):
+            own = min(merged_from[vi], key=lambda x: (
+                round(max(abs(x[1] - u), abs(x[2] - w)), 6),
+                -sum(a * b for a, b in zip(x[0], face_normal[li]))))
+            u, w = (u, w) if take_uv else own[1:]
+            if not take_normal:
+                return own[0], u, w
         base = decided[vi]
         n = (base if li in dead or not (take_normal or vi in added)
              else tuple(normals[li].vector))
-        u, w = uv_layer.data[li].uv if take_uv or vi in added else uvs[vi]
         if (base == (0.0, 0.0, 0.0) and vi not in added) or max(
                 abs(a - b) for a, b in zip(n, mdl_mod.unit_normal(base))) <= export_mod.NORMAL_EPS:
             n = base
@@ -691,7 +728,8 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         No corner at all is a vertex only a stripped lower LOD drew -- 3716 of
         blueblood_female's 9129 -- and it is written anyway, the .vtx still naming it.
         """
-        su, sw = uv_layer.data[corners_of[vi][0]].uv if vi in new else uvs[vi]
+        su, sw = (uv_layer.data[corners_of[vi][0]].uv if vi in new
+                  else merged_from[vi][0][1:] if vi in merged_from else uvs[vi])
         best = None
         for li in corners_of.get(vi, ()):
             n, u, w = corner(vi, li)

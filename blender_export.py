@@ -5047,6 +5047,16 @@ def _file_mesh_run(d, bi, mi, k, donor_tris, place):
                    if all(off <= i < off + n for i in t)]
 
 
+def _merged_from(d, obj, bi, mi, place):
+    """`split_mesh`'s `merged_from` for the object of one of the file's models."""
+    from . import blender_scratch as scratch_mod
+    own = scratch_mod.file_vertices_of_added(obj, obj.data)
+    verts = [(normal, u, 1.0 - v) for k in range(len(d.bodyparts[bi].kids[mi].kids))
+             for _co, normal, (u, v), _skin in _file_mesh_run(d, bi, mi, k, (), place)[0]
+             ] if own else ()
+    return {vi: [verts[j] for j in js] for vi, js in own.items()}
+
+
 def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                  donor_tris=None, place=None, empty=(), remake_cloth=False,
                  meshes_from_file=(), are_flexes_rewritten=False):
@@ -5103,10 +5113,10 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                [_keep_file_mesh_choice(obj.name),
                 scratch_mod.zero_uvs_choice(obj, "uvs" in fields)]) == "keep":
             return None
-    carry = []
+    carry, merged_from = [], _merged_from(d, obj, bi, mi, place)
     runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
         obj, bone_index, 1.0, fields, carry, empty, place_by_slot=True,
-        missing_uv=(0.0, 0.0))
+        missing_uv=(0.0, 0.0), merged_from=merged_from)
     mr = d.bodyparts[bi].kids[mi]
     count = len(mr.kids)
     without, gone = _meshes_without_faces(mr, obj, empty, donor_tris if kept else None)
@@ -5114,7 +5124,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         carry, empty = [], {*empty, *without}
         runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
             obj, bone_index, 1.0, fields, carry, empty, place_by_slot=True,
-            missing_uv=(0.0, 0.0))
+            missing_uv=(0.0, 0.0), merged_from=merged_from)
     is_cloth_moved = bool(kept and remake_cloth and mr.extra.get("cloth")
                           and obj.get("vtmb_cloth")
                           and _has_cloth_copies_in_other_mesh(
@@ -5872,8 +5882,9 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
     if is_rebuilt and runs is None:
         return []
     copied = scratch_mod.copied_vertices(obj, obj.data) if has_keys and runs else {}
-    file_vertex = {j: j for j in range(num)}
+    file_vertex, merged = {j: j for j in range(num)}, {}
     if is_rebuilt:
+        merged = scratch_mod.file_vertices_of_added(obj, obj.data)
         file_vertex = {vi: j for j, vi in scratch_mod.identity_map(obj, obj.data).items()
                        if j < len(donor)}
     out = []
@@ -5886,8 +5897,8 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
         if "normals" in left and (is_rebuilt or mesh_mod.supported(mo.filetype, left)[0]):
             # An added vertex is no edit. `_one_normal` keeps the zero normal given for one, but
             # counts each vertex the import did not stamp.
-            stash = [donor[file_vertex[vi]].normal if vi in file_vertex else (0.0, 0.0, 0.0)
-                     for vi in range(num)]
+            stash = [donor[file_vertex[vi]].normal if vi in file_vertex and vi not in merged
+                     else (0.0, 0.0, 0.0) for vi in range(num)]
             normals, edited, _blind = _one_normal(me, num, stash)
             edited -= sum(normals[vi] is not None for vi in scratch_mod.unstamped_vertices(me))
             out.append(("Normals", edited, []))
@@ -5895,11 +5906,12 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
         if "uvs" in left and layer is not None:
             moved = set()
             for loop in me.loops:
-                j = file_vertex.get(loop.vertex_index)
-                if j is not None:
-                    (u, w), (x, y) = layer.data[loop.index].uv, donor[j].uv
-                    if max(abs(u - x), abs(1.0 - w - y)) > UV_TOL * max(1.0, abs(x), abs(y)):
-                        moved.add(j)
+                vi = loop.vertex_index
+                if vi in file_vertex:
+                    u, w = layer.data[loop.index].uv
+                    if all(max(abs(u - x), abs(1.0 - w - y)) > UV_TOL * max(1.0, abs(x), abs(y))
+                           for x, y in (donor[j].uv for j in merged.get(vi, [file_vertex[vi]]))):
+                        moved.add(vi)
             out.append(("UVs", len(moved), []))
         if "weights" in left:
             out.append(("Weights", _num_reweighted(obj, mo, donor, m, arm_obj), []))
