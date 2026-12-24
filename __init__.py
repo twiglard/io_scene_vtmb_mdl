@@ -11,12 +11,12 @@ bl_info = {
                 "File > Export > VTMB Model, no donor (.mdl), Add > VTMB > Bone set",
     # bl_info has no "website"; doc_url is the key that becomes a button.
     "doc_url": "https://rpgcodex.net/",
-    "description": "Import Bloodlines skeletons, meshes, UVs, weights, textures and "
-                   "animations including the chained models. Export rebuilds a .mdl "
-                   "from its own decoded records: animations from Blender's poses, "
-                   "and optionally vertex positions, normals, UVs and weights. A "
-                   "second exporter authors a .mdl and both .vtx from the scene with "
-                   "no donor file at all",
+    "description": "Imports Bloodlines models: skeletons, meshes, materials, animations "
+                   "with their included models, flexes, eyeballs, hitboxes, spring bones, "
+                   "cloth, collision and ragdolls. Exporting onto the imported file "
+                   "writes what changed in the scene and carries the rest of the file "
+                   "over. Exporting without a donor writes the .mdl, both .vtx and the "
+                   ".phy from the scene alone",
     "version": (0, 2, 52),
     "warning": "Prerelease: no build is released, and 0.2.52 has not had its major test "
                "in Blender yet",
