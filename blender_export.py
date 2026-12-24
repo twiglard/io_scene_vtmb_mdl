@@ -101,6 +101,11 @@ MODEL_ATTR = "vtmb_orig_model"
 # vertex alone.
 HOME_UV_KEY = "vtmb_orig_uv"
 DIGEST_KEY = "vtmb_mdl_sha256"
+# On the armature, the digest of each copy an export wrote elsewhere since the file it came from
+# was last written, where the copy has that file's models and meshes at their own indices.
+COPIES_KEY = "vtmb_copies_sha256"
+# On a pose bone, the names such copies have for it other than its own.
+COPY_BONE_NAMES_KEY = "vtmb_bone_names_in_copies"
 # The 4x4, row by row, an in-place export wrote the object's model into the file through.
 PLACEMENT_KEY = "vtmb_placement"
 # `_restore_applied_normals`' counts, on a mesh whose restore no export has reported yet. An
@@ -503,8 +508,9 @@ def bone_map(m, arm_obj):
             taken.add(b.name)
     earlier = {}
     for pb in arm_obj.pose.bones:
-        for was in pb.get("vtmb_bone_names_earlier") or ():
-            earlier.setdefault(str(was), []).append(pb.name)
+        for was in {*map(str, pb.get("vtmb_bone_names_earlier") or ()),
+                    *map(str, pb.get(COPY_BONE_NAMES_KEY) or ())}:
+            earlier.setdefault(was, []).append(pb.name)
     for b in m.bones:
         names = [n for n in earlier.get(b.name, ()) if n not in taken]
         if b.name not in out and len(names) == 1:
@@ -1629,7 +1635,7 @@ def _is_model_owner(obj, m, source):
             and blender_panel.owning_armature(obj) == arm)
 
 
-def _model_claims(m, source):
+def _model_claims(m, source, is_owner=_is_model_owner):
     """{(bodypart index, model index): [objects]} -- every scene mesh saying it is that one.
 
     The importer stamps `vtmb_bodypart`/`vtmb_model` on each object and `vtmb_source` on
@@ -1642,7 +1648,7 @@ def _model_claims(m, source):
     out, others = {}, {}
     for obj in bpy.data.objects:
         gi = obj.get("vtmb_index") if obj.type == "MESH" else None
-        if gi is not None and 0 <= gi < len(flat) and _is_model_owner(obj, m, source):
+        if gi is not None and 0 <= gi < len(flat) and is_owner(obj, m, source):
             is_other = arm_obj is not None and is_of_other_import(obj, arm_obj)
             (others if is_other else out).setdefault(tuple(flat[gi][:2]), []).append(obj)
     digest = mdl_digest(m.d) if others.keys() - out.keys() else None
@@ -1783,6 +1789,36 @@ def mesh_objects(m, source):
                 and obj.as_pointer() not in _faceless_objects_left_out):
             out[key] = obj
     return out
+
+
+def is_own_copy(m):
+    """Whether `m` is a copy that an export wrote from `m.exported_armature` elsewhere."""
+    arm = getattr(m, "exported_armature", None)
+    copies = () if arm is None else arm.get(COPIES_KEY) or ()
+    return bool(copies) and mdl_digest(m.d) in copies
+
+
+def objects_that_name(m, source):
+    """`mesh_objects`, and where `m` is a copy, the objects of the file it was copied from. For
+    names alone: the vertex numbers the objects are stamped with are not the copy's."""
+    if not is_own_copy(m):
+        return mesh_objects(m, source)
+    from . import blender_panel
+    claims = _model_claims(m, source, lambda obj, m, _source: (
+        blender_panel.owning_armature(obj) == m.exported_armature))
+    return {key: obj for key, objs in claims.items() for obj in [_one_model(objs)]
+            if obj is not None}
+
+
+def stamp_copy(d, arm_obj, data, has_dropped_meshes):
+    """What finds the scene's names again in `data`, a copy of the file `arm_obj` came from."""
+    for bone in d.bones:
+        pb = arm_obj.pose.bones.get(bone.name)
+        if pb is not None and pb.get("vtmb_bone_name") not in (None, bone.name):
+            pb[COPY_BONE_NAMES_KEY] = sorted(
+                {bone.name, *map(str, pb.get(COPY_BONE_NAMES_KEY) or ())})
+    if not has_dropped_meshes:
+        arm_obj[COPIES_KEY] = sorted({mdl_digest(data), *(arm_obj.get(COPIES_KEY) or ())})
 
 
 def ignored_stale_models(m, source):
@@ -3039,9 +3075,18 @@ def renamed_model(obj):
 
 
 def renamed_models(m, source):
-    """{(bodypart, model): `renamed_model`} for the mesh datablocks renamed."""
-    return {key: name for key, obj in mesh_objects(m, source).items()
-            for name in [renamed_model(obj)] if name is not None}
+    """{(bodypart, model): `renamed_model`} for the mesh datablocks renamed. In a copy, a
+    datablock nobody renamed since gives its imported name where the copy has another."""
+    out, is_copy = {}, is_own_copy(m)
+    for (bi, mi), obj in objects_that_name(m, source).items():
+        name = renamed_model(obj)
+        if is_copy and name is None:
+            name = _scene_mesh(obj).get("vtmb_model_name")
+            if name == m.bodyparts[bi].models[mi].name:
+                continue
+        if name is not None:
+            out[bi, mi] = str(name)
+    return out
 
 
 def _model_name_within_field(name):
@@ -3068,7 +3113,7 @@ def renamed_bodyparts(m, source):
     new names cannot both be written.
     """
     got = {}
-    for (bi, _mi), obj in mesh_objects(m, source).items():
+    for (bi, _mi), obj in objects_that_name(m, source).items():
         name = obj.get("vtmb_bodypart")
         if name is None:
             continue
@@ -6046,16 +6091,20 @@ def resolve_skin_table(d, arm_obj):
     return out, added
 
 
-def skin_renames(d, arm_obj, reached):
+def skin_renames(d, arm_obj, reached, is_copy=False):
     """{record: name} for the records no slot reaches now that a slot renamed while another
     family was showing.
 
     `vtmb.set_skin_family` copies each shown slot's name into `vtmb_skin_materials` before
     it switches, and `vtmb_skin_was` keeps what the file called each record. A record
-    whose file name is no longer the donor's is another file's and is left alone.
+    whose file name is no longer the donor's is another file's and is left alone, unless the
+    donor is a copy of the scene's own file (`is_own_copy`).
     """
-    was = [str(x) for x in arm_obj.get("vtmb_skin_was") or ()]
     _rows, names, nfile = skin_table(arm_obj)
+    if is_copy:
+        return {k: names[k] for k in range(min(nfile, len(names), len(d.textures)))
+                if k not in reached and names[k] and names[k] != d.textures[k].name}
+    was = [str(x) for x in arm_obj.get("vtmb_skin_was") or ()]
     out = {}
     for k in range(min(nfile, len(was), len(names), len(d.textures))):
         if k in reached or not names[k] or names[k] == was[k]:
@@ -6310,7 +6359,7 @@ def read_materials(m, source, family=0, rows=None):
     `mstudiotexture_t` and there is no way to spell "no material" in the format.
     """
     out, moved, gone, refs_with_file_name = {}, 0, [], set()
-    for (bi, mi), obj in sorted(mesh_objects(m, source).items()):
+    for (bi, mi), obj in sorted(objects_that_name(m, source).items()):
         stash = obj.get("vtmb_meshes")
         if not stash:
             continue
@@ -6774,11 +6823,13 @@ def stray_eyeballs(m, arm_obj):
 
 
 def _renamed_model(m, name):
-    """The one model of `m` whose object still names it `name`, as an in-place export by an
-    older addon version left the object of a renamed model, else None."""
-    digest = mdl_digest(m.d)
-    got = [m.bodyparts[bi].models[mi].name for (bi, mi), obj in mesh_objects(m, m.path).items()
-           if obj.get("vtmb_model") == name and obj.get(DIGEST_KEY) == digest]
+    """The one model of `m` whose object still names it `name`, else None. An in-place export
+    by an older addon version left the object of a renamed model so, and a copy written under
+    another name does."""
+    digest, is_copy = mdl_digest(m.d), is_own_copy(m)
+    got = [m.bodyparts[bi].models[mi].name
+           for (bi, mi), obj in objects_that_name(m, m.path).items()
+           if obj.get("vtmb_model") == name and (is_copy or obj.get(DIGEST_KEY) == digest)]
     return got[0] if len(got) == 1 else None
 
 
@@ -12841,7 +12892,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             scene["added_materials"] += added
             named, scene["slots_moved"], scene["slots_gone"] = read_materials(
                 m, source, family, rows=d.skin)
-            named.update(skin_renames(d, arm_obj, set(named)))
+            named.update(skin_renames(d, arm_obj, set(named), is_own_copy(m)))
         elif skin_edited(arm_obj) or family is None:
             # The slots show a row of the armature's table. Read through the file's table,
             # their names would rename other records.
@@ -12849,7 +12900,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         else:
             named, scene["slots_moved"], scene["slots_gone"] = read_materials(
                 m, source, family)
-            named.update(skin_renames(d, arm_obj, set(named)))
+            named.update(skin_renames(d, arm_obj, set(named), is_own_copy(m)))
         for ref, name in sorted(named.items()):
             if 0 <= ref < len(d.textures) and d.textures[ref].name != name:
                 scene["renamed_materials"].append((d.textures[ref].name, name))
@@ -13434,6 +13485,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     deleted_groups = groups_of_deleted_bones(
         [scene_objs[k] for k in sorted(reskinned)] + [x["object"] for x in appended],
         m, bone_map(m, arm_obj))
+    if same_file(arm_obj.get("vtmb_source"), dest):
+        arm_obj.pop(COPIES_KEY, None)
+    elif same_file(arm_obj.get("vtmb_source"), source) or is_own_copy(m):
+        stamp_copy(d, arm_obj, data, any(drops.values()))
     # A save-as leaves the armature describing the donor, which has no such model.
     hulls_dropped = []
     if same_file(source, dest):

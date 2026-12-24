@@ -2584,6 +2584,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
         restamp_models_and_eyeballs(d, arm_obj, face)
         restamp_actions(d, arm_obj, path, data)
         export_mod.adopt_objects(arm_obj)
+        arm_obj.pop(export_mod.COPIES_KEY, None)
         if mesh_objs:
             arm_obj[export_mod.WRITTEN_ANEW_KEY] = export_mod.mdl_digest(data)
     return {"bytes": len(data), "vtx_bytes": len(vtx),
