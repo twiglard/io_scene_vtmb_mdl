@@ -1432,16 +1432,13 @@ def restamp_volume_models(d, arm_obj, face):
     """Each cloth volume left out because its mesh was not written names that mesh object, or
     none where it is deleted: the mesh's number is another model's in the file written, or that
     of `null`. A volume written with an imported mesh has the mesh's number again."""
-    from . import blender_panel
     key = export_mod.VOLUME_MESH_KEY
     written = {obj for _bi, _mi, obj in face["owners"] if obj.get("vtmb_index") is not None}
     for vol in arm_obj.children_recursive:
         if vol.get(key) in written:
             vol["vtmb_cloth_volume_model"] = vol[key]["vtmb_index"]
             del vol[key]
-    numbered = {o.get("vtmb_index"): o for o in bpy.data.objects
-                if o.type == "MESH" and o.users_scene
-                and blender_panel.owning_armature(o) in (arm_obj, None)}
+    numbered = export_mod.volume_model_meshes(arm_obj)[0]
     for vol in d.volumes_left_out:
         if key not in vol:
             vol[key] = numbered.get(vol["vtmb_cloth_volume_model"])
@@ -1632,7 +1629,8 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
     unnumbered = {obj.name: past + gi for gi, obj in written if obj.get("vtmb_index") is None}
     at.update((n, n - past) for n in unnumbered.values())
     caps, sphs = export_mod.cloth_volume_objects(arm_obj, {
-        obj.name: unnumbered.get(obj.name, obj.get("vtmb_index")) for _gi, obj in written})
+        obj.name: unnumbered.get(obj.name, obj.get("vtmb_index")) for _gi, obj in written},
+        deleted=export_mod.volume_model_meshes(arm_obj)[1] - set(at))
     export_mod.ask_to_leave_out_volumes(caps, sphs, at.__contains__,
                                         ", which this export does not write")
 

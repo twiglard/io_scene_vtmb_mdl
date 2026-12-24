@@ -9530,13 +9530,42 @@ def restamp_accessories(arm_obj, written, volumes):
 VOLUME_MESH_KEY = "vtmb_cloth_volume_mesh"
 
 
-def cloth_volume_objects(arm_obj, appended=None):
+def volume_model_meshes(arm_obj):
+    """({model number: the mesh object with it}, {the numbers of the imported file's models that
+    no mesh object has}). A mesh under no armature counts too."""
+    from . import blender_panel
+    meshes = {int(o["vtmb_index"]): o for o in bpy.data.objects
+              if o.type == "MESH" and o.users_scene and o.get("vtmb_index") is not None
+              and blender_panel.owning_armature(o) in (arm_obj, None)}
+    count = sum(len(row["models"]) for row in arm_obj.get("vtmb_bodyparts") or ())
+    return meshes, set(range(count)) - set(meshes)
+
+
+def _models_written_anew(m, arm_obj):
+    """{mesh object: flat index of its model in `m`, which an export without a donor wrote over
+    the armature's own file}, paired by name as `ask_about_models_written_anew` has it."""
+    from . import blender_panel
+    at = collections.defaultdict(list)
+    for gi, mo in enumerate(mo for bp in m.bodyparts for mo in bp.models):
+        at[mo.name].append(gi)
+    objs = [o for o in bpy.data.objects if o.type == "MESH" and o.users_scene
+            and blender_panel.owning_armature(o) == arm_obj]
+    out = {}
+    for o in sorted(objs, key=lambda o: (o.get("vtmb_index", len(objs)), o.name)):
+        left = at[str(o.get("vtmb_model") or o.name + ".smd")]
+        if left:
+            out[o] = left.pop(0)
+    return out
+
+
+def cloth_volume_objects(arm_obj, appended=None, renumbered=None, deleted=()):
     """({(model, capsule): {end: empty}}, {(model, sphere): empty}) off the import's stamps.
 
     The model is the flat index `vtmb_index` uses, since model names repeat and can be empty.
     A volume naming a mesh object has that object's index in `appended`,
-    {object name: flat index}, or a negative number where it has none. Where several empties
-    claim one end or one sphere, asks which one is written.
+    {object name: flat index}, or a negative number where it has none, as one of a model in
+    `deleted` has. `renumbered` is {model number in the scene: the file's}. Where several
+    empties claim one end or one sphere, asks which one is written.
     """
     cap_claims, sph_claims = {}, {}
     for obj in arm_obj.children_recursive:
@@ -9548,6 +9577,10 @@ def cloth_volume_objects(arm_obj, appended=None):
             gi = -1 - int(gi)
             if mesh is not None:
                 gi = (appended or {}).get(mesh.name, gi)
+        elif gi in deleted:
+            gi = -1 - int(gi)
+        else:
+            gi = (renumbered or {}).get(gi, gi)
         if obj.get("vtmb_cloth_capsule") is not None:
             key = (int(gi), int(obj["vtmb_cloth_capsule"]),
                    int(obj.get("vtmb_cloth_capsule_end") or 0))
@@ -9570,7 +9603,7 @@ def cloth_volume_objects(arm_obj, appended=None):
 
 def volume_model_text(gi, obj):
     if VOLUME_MESH_KEY not in obj:
-        return "model %d" % gi
+        return "model %d" % gi if gi >= 0 else "a deleted mesh object"
     mesh = obj[VOLUME_MESH_KEY]
     return ("a deleted mesh object" if mesh is None else
             "mesh object %r" % mesh.name if mesh.users_scene else
@@ -9728,20 +9761,30 @@ def _volume_blob(recs, was, fmt, nint):
     return b"".join(out), n
 
 
-def apply_cloth_volumes(d, m, arm_obj, scale):
+def apply_cloth_volumes(d, m, arm_obj, scale, deleted=()):
     """Every model's cloth collision capsules and spheres, rebuilt from the scene's empties.
 
-    Answers `{changed, unread, two_bone, written}`, the last (model, ordinal stamp, [its value
-    on the empties of each record written]). An armature without `vtmb_cloth_volumes` was
+    `deleted` holds the flat index of each model written with no vertex because its mesh object
+    is deleted. Its volumes are asked about.
+
+    Answers `{changed, unread, two_bone, written, deleted}`, `written` being (model, ordinal
+    stamp, [its value on the empties of each record written]) and `deleted` the scene's numbers
+    of the models whose volumes were left out. An armature without `vtmb_cloth_volumes` was
     imported before volumes were drawn or lacks a volume's bone, so its file keeps its own
     and any volume empty on it is `unread`. `two_bone` is every capsule written with its
     ends on two bones, `(model, capsule, bone name, bone name)`: 0x2c014a00 moves each end
     by its own bone, and none of the 227 shipped capsules does it.
     """
     # `append_models` names each bodypart it adds after its object.
-    caps, sphs = cloth_volume_objects(
-        arm_obj, {d.bodyparts[bi].name: _flat_index(d, bi)
-                  for bi in range(len(m.bodyparts), len(d.bodyparts))})
+    appended = {d.bodyparts[bi].name: _flat_index(d, bi)
+                for bi in range(len(m.bodyparts), len(d.bodyparts))}
+    renumbered = {}
+    if arm_obj.get(WRITTEN_ANEW_KEY) == mdl_digest(m.d):
+        at = _models_written_anew(m, arm_obj)
+        meshes, deleted = volume_model_meshes(arm_obj)
+        appended.update((o.name, gi) for o, gi in at.items() if o.get("vtmb_index") is None)
+        renumbered = {k: at[o] for k, o in meshes.items() if o in at}
+    caps, sphs = cloth_volume_objects(arm_obj, appended, renumbered, deleted)
     if not arm_obj.get("vtmb_cloth_volumes"):
         return {"changed": 0, "unread": sum(len(e) for e in caps.values()) + len(sphs),
                 "two_bone": []}
@@ -9822,7 +9865,9 @@ def apply_cloth_volumes(d, m, arm_obj, scale):
         if blob != old:
             mr.extra["clothsphere"] = blob
             changed += n
-    return {"changed": changed, "unread": 0, "two_bone": two, "written": written}
+    in_scene = {gi: k for k, gi in renumbered.items()}
+    return {"changed": changed, "unread": 0, "two_bone": two, "deleted": deleted,
+            "written": [(in_scene.get(gi, gi), *row) for gi, *row in written]}
 
 
 def _apply_params(rec, params, names, where):
@@ -12551,6 +12596,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         stale_emptied = ignored_stale_models(m, source)
     stray = stray_accessories(arm_obj)
     kept_stray_empties, accessories_written, volumes_written = [], {}, ()
+    volume_models_deleted = ()
     keepable = {k for k, _n in stray} <= {"attachment", "hitbox", "hitbox set"}
     if stray and ask("stray_accessories", None, stray_text(stray),
                      ([("keep", "Keep the file's records",
@@ -13147,10 +13193,13 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     revised.update(add_faces)
     if not anim_only:
         # After the append, so a volume can name an appended model.
-        vol = apply_cloth_volumes(d, m, arm_obj, scale)
+        vol = apply_cloth_volumes(d, m, arm_obj, scale, {
+            sum(len(bp.models) for bp in m.bodyparts[:bi]) + mi
+            for bi, mi, _name in blank or () if blanks and (bi, mi) not in kept_models})
         scene["cloth_volumes"], scene["cloth_volumes_unread"] = vol["changed"], vol["unread"]
         scene["cloth_two_bone"] = vol.get("two_bone") or []
         volumes_written = vol.get("written") or ()
+        volume_models_deleted = vol.get("deleted") or ()
     eyes = apply_appended_eyes(d, m, arm_obj, scale, appended, eye_models)
     if eyes["used"]:
         scene["eyes_added"] = scene["eyes_added"] + eyes["eyes_added"]
@@ -13423,6 +13472,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if same_file(arm_obj.get("vtmb_source"), dest):
             restamp_bones(d, m, arm_obj, scene, anim_only)
             restamp_accessories(arm_obj, accessories_written, volumes_written)
+            for o in arm_obj.children_recursive:
+                if (o.get("vtmb_cloth_volume_model") in volume_models_deleted
+                        and VOLUME_MESH_KEY not in o):
+                    o[VOLUME_MESH_KEY] = None
             adopt_objects(arm_obj)
             if WRITTEN_ANEW_KEY in arm_obj:
                 arm_obj[WRITTEN_ANEW_KEY] = mdl_digest(data)
