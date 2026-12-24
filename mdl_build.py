@@ -4125,17 +4125,19 @@ def stamp_sequence_boxes(d, force=False, are_imported=False):
             for i in _seq_anims(d.seqs[k].raw) if valid else ():
                 was = within.get(i, (box[:3], box[3:]))
                 within[i] = (tuple(map(max, was[0], box)), tuple(map(min, was[1], box[3:])))
-        for k in (k for k, valid in pending.items() if not valid):
-            for i in _seq_anims(d.seqs[k].raw):
-                within.pop(i, None)
-    boxes = _anim_boxes(d, _bone_vertex_boxes(d), want, within)
+    carried = _bone_vertex_boxes(d)
+    boxes = _anim_boxes(d, carried, want, within)
+    # A sequence with no box yet can play an animation of one that has.
+    shared = {i for k, valid in pending.items() if not valid
+              for i in _seq_anims(d.seqs[k].raw) if i in within}
+    unboxed = {**boxes, **_anim_boxes(d, carried, shared)}
     if not boxes:
         return 0
     n, first = 0, False
     for k, valid in sorted(pending.items()):
         r = d.seqs[k]
         want = _seq_anims(r.raw)
-        cited = [boxes[i] for i in want if i in boxes]
+        cited = [(boxes if valid else unboxed)[i] for i in want if i in boxes]
         if len(cited) != len(want):
             continue
         lo = [min(b[0][c] for b in cited) for c in range(3)]
