@@ -7224,7 +7224,8 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 if poses is None:
                     continue
                 edits[index] = {"poses": poses, "movements": movements,
-                                "fps": stored_rate(act), "flags": act.get("vtmb_flags")}
+                                "fps": stored_rate(act), "flags": act.get("vtmb_flags"),
+                                "is_edited": True}
                 wrote.append((names[index], act.name))
                 act[INCLUDE_DIGEST] = was
             if edits:
@@ -15137,7 +15138,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # @180/@192 is the .qc's $bbox, which Mod_GetBounds starts from and +0x1c/+0x28 only
     # widen. GetRenderBounds reads that sequence box alone, so a zero one draws only while
     # the entity origin is on screen, and costs the collision radius vampire.dll takes off
-    # the same floats. Neither follows an edit: a donor keeps the boxes it shipped, which
+    # the same floats. Neither follows a mesh edit: a donor keeps the boxes it shipped, which
     # after a geometry change describe where the vertices used to be.
     if hull is not None:
         struct.pack_into("<3f", d.hdr, 180, *hull[0])
@@ -15197,7 +15198,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 unfitted.append(action.name)
             edits[index] = {"poses": poses, "movements": movements,
                             "fps": fps if fps else stored_rate(action),
-                            "flags": action.get("vtmb_flags")}
+                            "flags": action.get("vtmb_flags"), "is_edited": is_edited(action)}
             spans[index] = (a, b)
             wrote.append((index, anim.name, action.name, len(frames),
                           len(anim.movements if movements is None else movements)))

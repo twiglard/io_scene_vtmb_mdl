@@ -1723,9 +1723,9 @@ def build(b, checksum=None, drop=False):
 
 
 def apply_anims(d, edits, path=""):
-    """Put authored poses into `d`: {animation index: {poses, fps, flags, movements}},
-    any of the last three optional.  The poses are held, not encoded -- one scale set
-    serves the whole file, so the channel a value needs is not decided until `emit`."""
+    """Put authored poses into `d`: {animation index: {poses, fps, flags, movements,
+    is_edited}}, any but the first optional.  The poses are held, not encoded -- one scale
+    set serves the whole file, so the channel a value needs is not decided until `emit`."""
     for i, e in sorted(edits.items()):
         if not 0 <= i < len(d.anims):
             raise ValueError("no animation %d in %s" % (i, path))
@@ -1733,6 +1733,7 @@ def apply_anims(d, edits, path=""):
         if r.extra.get("block") and r.extra.get("block_bones") == len(d.bones):
             r.extra["donor"] = (r.extra["block"], _AnimHdr(r), _skeleton(d).bones)
         r.extra["poses"] = e["poses"]
+        r.extra["is_edited"] = e.get("is_edited", False)
         r.extra["block"] = b""
         struct.pack_into("<i", r.raw, 0x0c, len(e["poses"]))
         if e.get("movements") is not None:
@@ -4027,6 +4028,31 @@ def _pose_frames(r, m):
         yield sh.local_pose(hdr, k)
 
 
+def _has_new_poses(r):
+    """Whether an export gave the animation other poses than the file's. Where the bone list
+    changed, `is_edited` of `apply_anims` says it."""
+    poses, donor = r.extra.get("poses"), r.extra.get("donor")
+    if not poses or not donor:
+        return bool(poses and r.extra.get("is_edited"))
+    block, hdr, bones = donor
+    if len(poses) != max(1, hdr.numframes):
+        return True
+    was = _Block(block, bones)
+    for k, f in enumerate(poses):
+        for new, (pos, quat) in zip(f, was.local_pose(hdr, k)):
+            if new is None:
+                continue
+            sign = -1.0 if sum(map(operator.mul, new[1], quat)) < 0.0 else 1.0
+            if (max(abs(a - b) for a, b in zip(new[0], pos)) > 1e-3
+                    or max(abs(a - sign * b) for a, b in zip(new[1], quat)) > 1e-3):
+                return True
+    return False
+
+
+# A pose that went through Blender puts an unedited vertex up to 0.005 units past its box.
+BOX_ROUNDING = 0.01
+
+
 def _anim_boxes(d, carried, want=None, within=None):
     """{animation index: (min, max)} over every frame of every animation, authored this
     pass or decoded out of the donor.  `want` limits it to the animations some sequence is
@@ -4104,19 +4130,22 @@ def stamp_sequence_boxes(d, force=False, are_imported=False):
 
     A sequence that got an animation it didn't blend has `has_old_cell` in its `extra`. Its box
     is widened the same way where a cell still plays an animation of before, and measured
-    where none does.
+    where none does. One that plays an animation with new poses is widened too.
 
     Returns how many sequences the bytes actually moved for.
     """
     if not d.seqs:
         return 0
-    # Decided before anything is decoded, so an export with nothing to stamp pays for no
-    # sweep at all.
+    # Decided first, so an export with nothing to stamp pays for no sweep at all.
     pending, keeps_center = {}, False
+    new_poses = (() if force or are_imported
+                 else {i for i, r in enumerate(d.anims) if _has_new_poses(r)})
     for k, r in enumerate(d.seqs):
         box = struct.unpack_from("<6f", r.raw, 0x1c)
         valid = any(box) and all(box[c] <= box[c + 3] for c in range(3))
         has_old_cell = r.extra.get("has_old_cell")
+        if valid and has_old_cell is None and any(i in new_poses for i in _seq_anims(r.raw)):
+            has_old_cell = True
         if valid and not force and not are_imported and has_old_cell is None:
             continue
         pending[k] = valid and has_old_cell is not False
@@ -4153,8 +4182,8 @@ def stamp_sequence_boxes(d, force=False, are_imported=False):
         hi = [max(b[1][c] for b in cited) for c in range(3)]
         if valid:
             was = struct.unpack_from("<6f", r.raw, 0x1c)
-            lo = [min(lo[c], was[c]) for c in range(3)]
-            hi = [max(hi[c], was[c + 3]) for c in range(3)]
+            lo = [a if a < b - BOX_ROUNDING else b for a, b in zip(lo, was)]
+            hi = [a if a > b + BOX_ROUNDING else b for a, b in zip(hi, was[3:])]
         # bbmax at +0x28 follows bbmin, so the pair is one compare -- on the bytes, which
         # keeps a difference below float32 out of the count.
         new = struct.pack("<6f", *(lo + hi))
