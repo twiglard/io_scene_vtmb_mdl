@@ -1634,14 +1634,22 @@ def _model_claims(m, source):
 
     The importer stamps `vtmb_bodypart`/`vtmb_model` on each object and `vtmb_source` on
     the armature it parents them to, so the file is identified through the armature rather
-    than by object name, which the user is free to change.
+    than by object name, which the user is free to change. The index on a mesh of another
+    import counts in that import's file, so it says something here only where that is this
+    very file and no mesh of the armature's own import has the index.
     """
-    flat = mesh_mod.models_of(m)
-    out = {}
+    flat, arm_obj = mesh_mod.models_of(m), getattr(m, "exported_armature", None)
+    out, others = {}, {}
     for obj in bpy.data.objects:
         gi = obj.get("vtmb_index") if obj.type == "MESH" else None
         if gi is not None and 0 <= gi < len(flat) and _is_model_owner(obj, m, source):
-            out.setdefault((flat[gi][0], flat[gi][1]), []).append(obj)
+            is_other = arm_obj is not None and is_of_other_import(obj, arm_obj)
+            (others if is_other else out).setdefault(tuple(flat[gi][:2]), []).append(obj)
+    digest = mdl_digest(m.d) if others.keys() - out.keys() else None
+    for key in others.keys() - out.keys():
+        same = [obj for obj in others[key] if obj.get(DIGEST_KEY) == digest]
+        if len(same) == 1:
+            out[key] = same
     return out
 
 
@@ -2617,6 +2625,8 @@ def stamp_appended(d, rows, arm_obj=None):
         # The skin-family switch reads one per slot, and an empty slot has none.
         if all(s in refs for s in range(len(me.materials))):
             obj["vtmb_skinrefs"] = [refs[s] for s in range(len(me.materials))]
+        elif arm_obj is not None and is_of_other_import(obj, arm_obj):
+            obj.pop("vtmb_skinrefs", None)
         obj["vtmb_uv_layer"] = uv_layer_of(obj)[0].name
         me["vtmb_model_name"] = obj.name + ".smd"
         me["vtmb_model_label"] = me.name
@@ -2667,6 +2677,8 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
     unchanged = {obj for key, obj in mesh_objects(m, source).items()
                  if key in kept_models and key in written}
     digest, left, stamped = mdl_digest(data), [], []
+    from . import blender_import
+    own_id = m.exported_armature.get(blender_import.IMPORT)
     objs = [job[0] for job in jobs]
     for obj, mo, unit, runs, dropped, wrote in jobs:
         first = not any(o in stamped for o in _mesh_sharers(obj))
@@ -2675,6 +2687,8 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
         if why is None:
             stamped.append(obj)
             obj[DIGEST_KEY] = digest
+            if own_id is not None:
+                obj[blender_import.IMPORT] = own_id
             if "positions" in wrote:
                 obj.pop(PLACEMENT_KEY, None)
                 if obj.name in placed:
@@ -5820,10 +5834,13 @@ def imported_material_names(objs, arm_obj):
             _swap_names(mat, was)
 
 
-def skin_slots(objs):
-    """[(object, slot it is in now, skinref)] for every slot an import or export stamped."""
+def skin_slots(objs, arm_obj):
+    """[(object, slot it is in now, skinref)] for every slot an import or export stamped. A
+    mesh of another import than `arm_obj`'s has none: its skinrefs count in that one's table."""
     out = []
     for o in objs:
+        if is_of_other_import(o, arm_obj):
+            continue
         refs = [int(x) for x in (o.get("vtmb_skinrefs") or ())]
         # Through the import's stamp, since a reordered slot holds a different material
         # and writing by the stamped index would put a family's picture on the wrong mesh.
@@ -5862,7 +5879,7 @@ def sync_skin_table(arm_obj, objs, materials):
         return 0
     many = len(rows) > 1
     renamed, picked, done = 0, 0, set()
-    for o, at, r in skin_slots(objs):
+    for o, at, r in skin_slots(objs, arm_obj):
         mat = o.data.materials[at]
         if mat is None or not 0 <= r < len(rows[fam]) or r in done:
             continue
@@ -5986,6 +6003,8 @@ def scratch_skin_rows(d, arm_obj, mesh_objs):
     have = {t.name: k for k, t in enumerate(d.textures)}
     col_ref, one_family = {}, False
     for obj in mesh_objs:
+        if is_of_other_import(obj, arm_obj):
+            continue
         refs = [int(x) for x in obj.get("vtmb_skinrefs") or ()]
         moves = slot_moves(obj)[0]
         mats = obj.data.materials
@@ -6752,6 +6771,8 @@ def adopt_objects(arm_obj):
     keys = [key for key, _kind in ACCESSORY_KEYS] + ["vtmb_eyeball", "vtmb_index"]
     for obj in arm_obj.children_recursive if arm_obj.get(blender_import.IMPORT) else ():
         if any(obj.get(key) is not None for key in keys):
+            if is_of_other_import(obj, arm_obj):
+                obj.pop("vtmb_skinrefs", None)
             obj[blender_import.IMPORT] = arm_obj[blender_import.IMPORT]
 
 

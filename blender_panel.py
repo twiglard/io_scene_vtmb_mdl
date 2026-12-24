@@ -362,7 +362,7 @@ def skin_family_names(arm_obj, family):
 
 def skin_slots(context, arm_obj):
     """[(object, slot it is in now, skinref)] for every slot an import or export stamped."""
-    return blender_export.skin_slots(arm_meshes(context, arm_obj))
+    return blender_export.skin_slots(arm_meshes(context, arm_obj), arm_obj)
 
 
 def sync_skin_names(context, arm_obj):

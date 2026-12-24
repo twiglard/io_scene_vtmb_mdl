@@ -1019,6 +1019,8 @@ def scene_bodyparts(arm_obj, mesh_objs):
     for obj in mesh_objs:
         if obj.get("vtmb_index") is not None:
             claims.setdefault(int(obj["vtmb_index"]), []).append(obj)
+    for gi, objs in claims.items():
+        claims[gi] = [o for o in objs if not export_mod.is_of_other_import(o, arm_obj)] or objs
     owner = {gi: export_mod._one_model(objs) or objs[0] for gi, objs in claims.items()}
     names = _imported_model_names(arm_obj)
     if names is not None:
