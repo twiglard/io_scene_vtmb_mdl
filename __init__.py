@@ -1659,13 +1659,15 @@ def _reads_edits(execute):
         if obj is None:
             return execute(self, context)
         meshes = blender_export.armature_meshes(context.scene, obj)
-        dirs_in_file = (_donor_cdtextures(_base_path(self, context))
+        base = _base_path(self, context) if hasattr(self, "source") else self.filepath
+        dirs_in_file = (_donor_cdtextures(base)
                         if hasattr(self, "source") and self.cdtexture else ())
         with _edits_in_data(context), blender_export.imported_material_names(
                 context, meshes, obj) as _renamed_materials[:]:
             _set_answers(self, context)
             try:
-                with blender_export.names_in_file_letters(self, obj, meshes, dirs_in_file):
+                with blender_export.names_in_file_letters(
+                        self, obj, meshes, base, dirs_in_file):
                     got = execute(self, context)
             except blender_export.Question as exc:
                 got = _question(self, context, exc)

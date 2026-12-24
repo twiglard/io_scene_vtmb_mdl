@@ -223,6 +223,9 @@ _PLAIN_LETTERS = dict(zip(
 _plain_texts = {}
 # {the name a bone has during the running export: the scene's, which an unassigned action keys}.
 _scene_bone_names = {}
+# {"path": the file the running export edits or writes over, "names": what
+# `names_in_base_file` read of it}.
+_base_file = {}
 
 
 def letters_outside(text, is_file_name=False):
@@ -250,13 +253,18 @@ def plain_text(text, is_file_name=False):
 
 def in_file_letters(what, text, was=None, taken=(), is_file_name=False, leave=None):
     """`text`, or, where it has `letters_outside`, what the user picks: the plain letters,
-    `was`, the text in the file, or None for `leave`, a (value, label, description)."""
+    `was`, the text in the file, or None for `leave`, a (value, label, description). Where the
+    file has the plain letters already, it gives them and asks nothing."""
     letters = letters_outside(text, is_file_name)
     if not letters or text == was:
         return text
     if text in _plain_texts and _plain_texts[text] not in taken:
         return _plain_texts[text]
     plain, choices = plain_text(text, is_file_name), []
+    if plain is not None and plain not in taken and (
+            plain == was or plain in names_in_base_file(what)):
+        _plain_texts[text] = plain
+        return plain
     said = "%s %r: %s" % (what, text, letters_text(letters, is_file_name))
     if plain is not None and plain not in taken:
         choices.append(("plain", "Write %r" % plain,
@@ -306,6 +314,34 @@ def texts_of_file(d):
     return {(id(r), key): (r, _file_text(r, key)) for _what, r, key, _n, _f in _file_texts(d)}
 
 
+def _event_options(records):
+    """[(event, options)] of `mstudioevent_t` records."""
+    return [(struct.unpack_from("<i", r, 4)[0], bytes(r[12:]).split(b"\0")[0].decode("latin1"))
+            for r in records]
+
+
+def names_in_base_file(what):
+    """The texts that the file the running export edits or writes over has for `what`, those
+    of "event" being `_event_options`."""
+    if "names" not in _base_file:
+        names = _base_file["names"] = {}
+        try:
+            with open(_base_file.get("path") or "", "rb") as f:
+                d = build_mod.from_bytes(f.read())
+        except (OSError, ValueError, IndexError, struct.error, build_mod.Refused):
+            return ()
+        for kind, rec, key, _taken, _is_file_name in _file_texts(d):
+            names.setdefault(kind, set()).add(_file_text(rec, key))
+        names["bone"] = {r.name for r in d.bones}
+        names["material"] = {r.name for r in d.textures}
+        names["material directory"] = {x for c in d.cdtextures if c for x in (c, c.rstrip("/"))}
+        names["model"] = {
+            os.path.splitext(bytes(mo.raw[:128]).split(b"\0")[0].decode("latin1"))[0]
+            for r in d.bodyparts for mo in r.kids}
+        names["event"] = {x for r in d.seqs for x in _event_options(r.extra.get("events") or ())}
+    return _base_file["names"].get(what, ())
+
+
 def put_in_file_letters(d, in_file=None):
     """Asks about each text of `d` with `letters_outside`. `in_file` is a donor's
     `texts_of_file`, from before the scene's edits."""
@@ -331,16 +367,19 @@ def model_name_in_file_letters(name, was=None):
 
 
 @contextlib.contextmanager
-def names_in_file_letters(op, arm_obj, objs, dirs_in_file=()):
+def names_in_file_letters(op, arm_obj, objs, base, dirs_in_file=()):
     """Asks about the path, the material directories, the materials and the bones that have
-    `letters_outside`, and gives them the names picked for one export. `dirs_in_file` are the
-    donor's material directories."""
+    `letters_outside`, and gives them the names picked for one export. `base` is the path of
+    the file edited or written over, `dirs_in_file` the donor's material directories."""
     from . import blender_scratch as scratch
 
     _plain_texts.clear()
+    _base_file.clear()
+    _base_file["path"] = base
     name = scratch.embedded_name(op.filepath)
-    over = letters_outside(name, True)
-    if over:
+    over, plain_name = letters_outside(name, True), plain_text(name, True)
+    if over and not (same_file(base, op.filepath)
+                     and plain_name in names_in_base_file("name in the file")):
         stem, end = os.path.splitext(op.filepath)
         plain = plain_text(os.path.basename(stem), True)
         plain = plain and os.path.join(os.path.dirname(stem), plain) + end
@@ -354,11 +393,10 @@ def names_in_file_letters(op, arm_obj, objs, dirs_in_file=()):
         if ask("letters_outside_path", name, "the model's path %r: %s"
                % (name, letters_text(over, True)), choices) == "plain":
             op.filepath = plain
-        plain = plain_text(name, True)
-        if plain is not None:
-            _plain_texts[name] = plain
-            if getattr(op, "model_name", "") == name:
-                op.model_name = plain
+    if over and plain_name is not None:
+        _plain_texts[name] = plain_name
+        if getattr(op, "model_name", "") == name:
+            op.model_name = plain_name
     dirs, new_dirs = [x for x in op.cdtexture.split(";") if x.strip()], []
     known = paths_mod.cdtexture_list(";".join(dirs_in_file))
     for x in dirs:
@@ -12538,19 +12576,23 @@ def _events_within_field(events, label, in_file=()):
     with its terminator cut to them, or have `letters_outside`, after asking. `in_file` are
     the records the sequence has in the file."""
     limit = mdl_mod.EVENT_OPTIONS_LEN - 1
-    was = [(struct.unpack_from("<i", r, 4)[0],
-            bytes(r[12:]).split(b"\0")[0].decode("latin1")) for r in in_file]
+    was = _event_options(in_file)
     out = []
     for k, e in enumerate(events):
         event, text = int(e.get("event") or 0), str(e.get("options") or "")
         new = text
         if event in _EVENTS_NAMING_A_BONE:
             new = ";".join(_plain_texts.get(x, x) for x in text.split(";"))
+        is_file_name = event in EVENTS_NAMING_A_FILE
+        if letters_outside(new, is_file_name):
+            plain = plain_text(new, is_file_name)
+            if plain is not None and (event, plain) in names_in_base_file("event"):
+                new = plain
         if (event, new) not in was:
             new = in_file_letters(
                 "sequence %r: event %d's options" % (label, event), new,
                 was[k][1] if len(was) == len(events) and was[k][0] == event else None,
-                is_file_name=event in EVENTS_NAMING_A_FILE,
+                is_file_name=is_file_name,
                 leave=("leave_event", "Leave the event out",
                        "The sequence is written without the event"))
         if new is None:
@@ -15103,7 +15145,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     of_added = {id(d.anims[i]): act for i, act in
                 (match_actions(m, source, arm_obj)[0] if is_copy else {}).items()}
 
-    added, new_actions = [], {}
+    added, added_recs, new_actions = [], [], {}
     renumbered = {act.name: i for act, i in (slots or {}).items()}
     # The name an export in place gave it, by which the stash of that file's sequences has it.
     renumbered.update({act["vtmb_anim_name"]: i for act, i in (slots or {}).items()
@@ -15114,6 +15156,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         i = build_mod.add_animation(d, added_names[action], poses, rate,
                                     int(action.get("vtmb_flags") or 0), movements)
         added.append((i, added_names[action], nframes, len(movements)))
+        added_recs.append(d.anims[i])
         new_actions[i] = of_added[id(d.anims[i])] = action
         spans[i] = span
         if added_names[action] != action.name:
@@ -15154,16 +15197,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     live = {id(r) for r in d.anims}
     for rec, name in zip(donor_anims, anim_names):
         rec.name = name
-    for rec, i, now in pending_renames:
+    for rec, _i, now in pending_renames:
         if id(rec) not in live:
             continue
         build_mod.rename_animation(d, d.anims.index(rec), now)
-        if not is_copy:
-            scene["renamed_anims"].append((anim_names[i], now))
-        scene["names_by_renamed_index"][i] = now
-    if is_copy:
-        scene["renamed_anims"] += [(m.anims[i].name, r.name) for i, r in enumerate(donor_anims)
-                                   if id(r) in live and r.name != m.anims[i].name]
     # None where the scene's list was not written.
     scene["seqlist"]["srcs"] = None if src_of is None else [
         next((src for rec, src in src_of if rec is r), "") for r in d.seqs]
@@ -15557,6 +15594,16 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         cloth_not_added = [(o.name, "Cloth from the scene is off") for o in ticked
                            + [x["object"] for x in appended if x["object"].get("vtmb_cloth")]]
     put_in_file_letters(d, texts_in_file)
+    # The scene's own name may have letters the file can't hold.
+    for i, (rec, was) in enumerate(zip(donor_anims, anim_names)):
+        if id(rec) in live and rec.name != was:
+            scene["names_by_renamed_index"][i] = rec.name
+            if not is_copy:
+                scene["renamed_anims"].append((was, rec.name))
+    if is_copy:
+        scene["renamed_anims"] += [(m.anims[i].name, r.name) for i, r in enumerate(donor_anims)
+                                   if id(r) in live and r.name != m.anims[i].name]
+    added = [(i, rec.name, *row) for (i, _name, *row), rec in zip(added, added_recs)]
     # Before `before_write`, which writes `.vmt` files: Cancel in a question about the hulls
     # or the `.phy` writes nothing.
     hulls = built = collision = None
@@ -15756,7 +15803,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                              if k not in ("object", "origins", "carry"))
                         for x in appended]
     return {"wrote": wrote, "added": added, "dropped": dropped, "unfitted": unfitted,
-            "added_from": {added_names[act]: act.name for act in new_actions.values()},
+            "added_from": {row[1]: new_actions[row[0]].name for row in added},
             "unkeepable": unkeepable, "unkeyed_pose": sampler.unkeyed_pose,
             "moving_object": sampler.moving_object, "unwritable": sampler.unwritable,
             "scaling_object": sampler.scaling_object, "scaled_motion": sampler.scaled_motion,
