@@ -3917,6 +3917,12 @@ def _weighted_slots(weights, bones):
     return tuple((s, bone) for s, (x, bone) in enumerate(zip(q, bones)) if x)
 
 
+def has_moved_vertex(donor, written):
+    """Whether a vertex of `written` lies elsewhere than the same vertex of `donor`."""
+    return any(abs(a - b) > build_mod.PLACED_POSITION_TOL
+               for v, w in zip(donor, written) for a, b in zip(v.pos, w.pos))
+
+
 def meshes_with_changed_bindings(model, donor, written):
     """The model's mesh indices holding a vertex weighted to other bones, or in other slots,
     than the donor's `.vtx` binds it by."""
@@ -14711,9 +14717,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             continue
         drops[(bi, mi)] = set(range(len(d.bodyparts[bi].kids[mi].kids)))
         mesh["blanked" if blanks else "unmeshed"].append(name)
+    moved_models = set()
     for (bi, mi), verts in sorted(cells.items()):
         rec = d.bodyparts[bi].kids[mi]
         mo = m.bodyparts[bi].models[mi]
+        if "positions" in mesh_fields and has_moved_vertex(m.vertices(mo), verts):
+            moved_models.add((bi, mi))
         was_vb = rec.extra["verts"]
         place = place_of.get((bi, mi)) if "positions" in mesh_fields else None
         if place is not None:
@@ -15245,8 +15254,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "hulls_dropped": sorted(o.name for o in hulls_dropped),
             "hull_pieces": sorted(_hull_pieces) if hulls or built is not None else [],
             "phy": phy_left_out(arm_obj, source, dest, content) if hulls_alone and built is None
-            else phy_report(source, dest, removed, renamed, bool(revised), phy_rewrite,
-                              content)}
+            else phy_report(source, dest, removed, renamed, bool(revised or moved_models),
+                            phy_rewrite, content)}
 
 
 @functools.wraps(_export_actions)
