@@ -2007,6 +2007,8 @@ def rebase_carried(d, old):
     carried = [r for r in d.anims if r.extra.get("block")]
     if not carried:
         return report
+    for r in carried:
+        r.extra["is_rebased"] = True
     tracks = [W.read_tracks(_Block(r.extra["block"], new.bones), _AnimHdr(r))
               for r in carried]
     chans = [W.rebased_channels(t, old, new, moved) for t in tracks]
@@ -4024,8 +4026,10 @@ def _pose_frames(r, m):
 
 
 def _has_new_poses(r):
-    """Whether an export gave the animation other poses than the file's. Where the bone list
-    changed, `is_edited` of `apply_anims` says it."""
+    """Whether an export gave the animation other poses than the file's, as an edited rest does
+    too. Where the bone list changed, `is_edited` of `apply_anims` says it."""
+    if r.extra.get("is_rebased"):
+        return True
     poses, donor = r.extra.get("poses"), r.extra.get("donor")
     if not poses or not donor:
         return bool(poses and r.extra.get("is_edited"))
