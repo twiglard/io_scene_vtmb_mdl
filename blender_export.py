@@ -101,9 +101,12 @@ MODEL_ATTR = "vtmb_orig_model"
 # vertex alone.
 HOME_UV_KEY = "vtmb_orig_uv"
 DIGEST_KEY = "vtmb_mdl_sha256"
-# On the armature, the digest of each copy an export wrote elsewhere since the file it came from
-# was last written, where the copy has that file's models and meshes at their own indices.
-COPIES_KEY = "vtmb_copies_sha256"
+# On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
+# export wrote elsewhere since the file the armature came from was last written.
+COPIES_KEY = "vtmb_copies"
+# On an object or a mesh, {`_copy_name`: which of its stamps differ for that copy}. An
+# attribute's are in one named "attribute@copy", so an edit of the mesh carries them along.
+IN_COPIES_KEY = "vtmb_in_copies"
 # On the armature, per file an export wrote other than in place, its bones whose names are not
 # those the scene's stamps have: {"sha256", "size", "names": [name, stamp's name, ...]}.
 COPY_BONES_KEY = "vtmb_copies_bones"
@@ -168,6 +171,10 @@ _slot_faces_by_object = {}
 # {mesh pointer: (the import's normals, `_live_normals`)} from before `placed` moved the mesh.
 # The move rounds custom normals a second time, on a sliver face by more than NORMAL_NOISE.
 _normals_before_move = {}
+# One entry while `scene_stamps` runs: None, or what the export says of the copy it wrote.
+_written_copy = []
+# Pointers of the armatures whose meshes the running export adds to another model's file.
+armatures_added_to_donor = set()
 
 
 def _scene_mesh(obj):
@@ -1845,17 +1852,26 @@ def add_surplus_bones(d, m, arm_obj, scale):
 
 def _is_model_owner(obj, m, source):
     """Whether the mesh `obj` can hold a model of `source` on this export: it belongs to
-    `m.exported_armature`, which came from `source`. Where the caller named no armature, any
-    that came from `source` will do, and so does none."""
+    `m.exported_armature`, which came from `source` or wrote it as a copy. Where the caller
+    named no armature, any that came from `source` will do, and so does none."""
     arm = getattr(m, "exported_armature", None)
     if arm is None:
         return obj.parent is None or same_file(obj.parent.get("vtmb_source"), source)
     from . import blender_panel
-    return (same_file(arm.get("vtmb_source"), source)
-            and blender_panel.owning_armature(obj) == arm)
+    return (blender_panel.owning_armature(obj) == arm
+            and (same_file(arm.get("vtmb_source"), source) or is_own_copy(m)))
 
 
-def _model_claims(m, source, is_owner=_is_model_owner):
+def _model_index(obj, m):
+    """The flat index of the model of `m` that the mesh `obj` says it holds, or None."""
+    row = None
+    if not _written_copy and IN_COPIES_KEY in obj and is_own_copy(m):
+        row = obj[IN_COPIES_KEY].get(_copy_name(m))
+    got = None if row is None else row["set"].get("vtmb_index")
+    return obj.get("vtmb_index") if got is None else got
+
+
+def _model_claims(m, source):
     """{(bodypart index, model index): [objects]} -- every scene mesh saying it is that one.
 
     The importer stamps `vtmb_bodypart`/`vtmb_model` on each object and `vtmb_source` on
@@ -1867,8 +1883,10 @@ def _model_claims(m, source, is_owner=_is_model_owner):
     flat, arm_obj = mesh_mod.models_of(m), getattr(m, "exported_armature", None)
     out, others = {}, {}
     for obj in bpy.data.objects:
-        gi = obj.get("vtmb_index") if obj.type == "MESH" else None
-        if gi is not None and 0 <= gi < len(flat) and is_owner(obj, m, source):
+        if obj.type != "MESH" or not _is_model_owner(obj, m, source):
+            continue
+        gi = _model_index(obj, m)
+        if gi is not None and 0 <= gi < len(flat):
             is_other = arm_obj is not None and is_of_other_import(obj, arm_obj)
             (others if is_other else out).setdefault(tuple(flat[gi][:2]), []).append(obj)
     digest = mdl_digest(m.d) if others.keys() - out.keys() else None
@@ -2011,23 +2029,41 @@ def mesh_objects(m, source):
     return out
 
 
+def _file_digest(m):
+    if getattr(m, "sha256", None) is None:
+        m.sha256 = mdl_digest(m.d)
+    return m.sha256
+
+
+def _copy_name(m):
+    """What a copy is called on the scene, an ID property's key holding 63 bytes."""
+    return _file_digest(m)[:16]
+
+
 def is_own_copy(m):
-    """Whether `m` is a copy that an export wrote from `m.exported_armature` elsewhere."""
+    """Whether `m`, at another path than the file `m.exported_armature` came from, is a copy an
+    export wrote from that armature or that very file."""
     arm = getattr(m, "exported_armature", None)
-    copies = () if arm is None else arm.get(COPIES_KEY) or ()
-    return bool(copies) and mdl_digest(m.d) in copies
+    if arm is None or same_file(arm.get("vtmb_source"), m.path):
+        return False
+    digest = _file_digest(m)
+    return _copy_name(m) in (arm.get(COPIES_KEY) or ()) or any(
+        o.type == "MESH" and o.get(DIGEST_KEY) == digest and not is_of_other_import(o, arm)
+        for o in arm.children_recursive)
 
 
-def objects_that_name(m, source):
-    """`mesh_objects`, and where `m` is a copy, the objects of the file it was copied from. For
-    names alone: the vertex numbers the objects are stamped with are not the copy's."""
-    if not is_own_copy(m):
-        return mesh_objects(m, source)
-    from . import blender_panel
-    claims = _model_claims(m, source, lambda obj, m, _source: (
-        blender_panel.owning_armature(obj) == m.exported_armature))
-    return {key: obj for key, objs in claims.items() for obj in [_one_model(objs)]
-            if obj is not None}
+def read_donor(source, arm_obj):
+    """The `Mdl` at `source` for an export of `arm_obj`. A copy it wrote says which bones that
+    export took out, since the scene still has their groups and empties."""
+    m = mdl_mod.Mdl(source)
+    m.exported_armature = arm_obj
+    if is_own_copy(m):
+        row = _plain((arm_obj.get(COPIES_KEY) or {}).get(_copy_name(m)) or {})
+        gone = row.get("gone_bones") or {}
+        gone = {name: x for name, x in gone.items() if name not in arm_obj.data.bones}
+        m.gone = {name: x["to"] for name, x in gone.items()}
+        m.gone_rests = {name: [x["at"][i:i + 4] for i in (0, 4, 8)] for name, x in gone.items()}
+    return m
 
 
 def stamp_copy_bones(d, m, arm_obj, data):
@@ -2104,6 +2140,209 @@ def imported_anims_written(arm_obj, written):
                 and same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source"))):
             acts.setdefault(str(act["vtmb_anim_name"]), {})[act] = a
     return {name: by_act[first_of_copies(by_act, name)] for name, by_act in acts.items()}
+
+
+def _plain(value):
+    """An ID property's value with nothing in it that still points into the ID."""
+    if hasattr(value, "to_dict"):
+        value = value.to_dict()
+    elif hasattr(value, "to_list"):
+        value = value.to_list()
+    if isinstance(value, dict):
+        return {k: _plain(x) for k, x in value.items()}
+    return [_plain(x) for x in value] if isinstance(value, (list, tuple)) else value
+
+
+# What an export stamps on the armature beside the meshes, and what the user can edit of all it
+# stamps. A copy's value of the latter counts only while the scene's is as it was then.
+_STAMPS_OF_ARMATURE = ("vtmb_skin_table", "vtmb_skin_refs", "vtmb_skin_materials",
+                       "vtmb_skin_textures", "vtmb_bodyparts", "vtmb_phy_solids",
+                       "vtmb_written_without_donor")
+_EDITABLE_STAMPS = frozenset(_STAMPS_OF_ARMATURE[:-1] + (
+    "vtmb_bodypart", "vtmb_cloth", "vtmb_eyeball_lidflexes", "vtmb_eyeball_uppertarget",
+    "vtmb_eyeball_lowertarget", "vtmb_phy_left_out", "vtmb_phy_piece"))
+# {attribute type: (its `foreach_get` field, array type, numbers per element)}
+_ATTRIBUTE_FIELDS = {"INT": ("value", "i", 1), "FLOAT": ("value", "f", 1),
+                     "BOOLEAN": ("value", "b", 1), "INT16_2D": ("value", "h", 2),
+                     "FLOAT2": ("vector", "f", 2), "FLOAT_VECTOR": ("vector", "f", 3),
+                     "FLOAT_COLOR": ("color", "f", 4)}
+
+
+def _stamped_objects(arm_obj):
+    """The objects whose stamps an export of `arm_obj` can write or read."""
+    from . import blender_panel
+    below = set(arm_obj.children_recursive)
+    return [o for o in bpy.data.objects if o.library is None and o != arm_obj
+            and (o.type == "MESH" or any(k.startswith("vtmb_") for k in o.keys()))
+            and (o in below or blender_panel.owning_armature(o) == arm_obj
+                 or _is_ownerless(o, arm_obj))]
+
+
+def _stamped_meshes(objs):
+    return {_scene_mesh(o) for o in objs if o.type == "MESH" and o.data.library is None}
+
+
+def _read_attribute(att):
+    field, code, width = _ATTRIBUTE_FIELDS[att.data_type]
+    values = array.array(code, [0]) * (width * len(att.data))
+    att.data.foreach_get(field, values)
+    return att.data_type, att.domain, values
+
+
+def _write_attribute(me, name, stamp):
+    data_type, domain, values = stamp
+    att = me.attributes.get(name)
+    if att is not None and (att.data_type, att.domain) != (data_type, domain):
+        me.attributes.remove(att)
+        att = None
+    if att is None:
+        att = me.attributes.new(name, data_type, domain)
+    att.data.foreach_set(_ATTRIBUTE_FIELDS[data_type][0], values)
+
+
+def _stamps(arm_obj, objs):
+    """({ID: {key: value}}, {mesh: {attribute: `_read_attribute`'s}}) of every stamp that a copy
+    can have otherwise. The lid drivers read an eyeball's radius key, which every export sets to
+    the sphere's size."""
+    meshes = _stamped_meshes(objs)
+    props = {arm_obj: {k: _plain(arm_obj[k]) for k in _STAMPS_OF_ARMATURE if k in arm_obj}}
+    for x in (*objs, *meshes):
+        props[x] = {k: _plain(x[k]) for k in x.keys()
+                    if k.startswith("vtmb_") and k not in (IN_COPIES_KEY, "vtmb_eyeball_radius")}
+    return props, {me: {att.name: _read_attribute(att) for att in me.attributes
+                        if att.name.startswith("vtmb_") and "@" not in att.name
+                        and att.data_type in _ATTRIBUTE_FIELDS} for me in meshes}
+
+
+def _put_stamps_back(arm_obj, objs, before):
+    now = _stamps(arm_obj, objs)
+    for x, was in before[0].items():
+        for k in now[0][x].keys() - was.keys():
+            del x[k]
+        for k, value in was.items():
+            if k not in now[0][x] or now[0][x][k] != value:
+                x[k] = value
+    for me, was in before[1].items():
+        for k in now[1][me].keys() - was.keys():
+            me.attributes.remove(me.attributes[k])
+        for k, stamp in was.items():
+            if now[1][me].get(k) != stamp:
+                _write_attribute(me, k, stamp)
+
+
+def _keep_stamps_of_copy(arm_obj, before, after, name, written):
+    """Keeps what `after` has otherwise than `before`, both `_stamps`', under the copy's `name`.
+    `written` is `_export_actions`' entry in `_written_copy`."""
+    rows = {}
+    for x, now in after[0].items():
+        was = before[0][x]
+        changed = {k: v for k, v in now.items() if k not in was or was[k] != v}
+        gone = [k for k in was if k not in now]
+        rows[x] = {"set": changed, "gone": gone,
+                   "was": {k: was[k] for k in (*changed, *gone)
+                           if k in _EDITABLE_STAMPS and k in was}}
+    for me, now in after[1].items():
+        was = before[1][me]
+        rows[me]["attributes"] = [k for k, v in now.items() if was.get(k) != v]
+        rows[me]["attributes_gone"] = [k for k in was if k not in now]
+        for k in rows[me]["attributes"]:
+            _write_attribute(me, "%s@%s" % (k, name), now[k])
+    for x, row in rows.items():
+        if x != arm_obj and any(row.values()):
+            x[IN_COPIES_KEY] = {**_plain(x.get(IN_COPIES_KEY) or {}), name: row}
+    arm_obj[COPIES_KEY] = {**_plain(arm_obj.get(COPIES_KEY) or {}), name: {
+        **rows[arm_obj], "path": written["path"], "gone_bones": written["gone_bones"]}}
+
+
+def _show_stamps_of_copy(arm_obj, objs, name):
+    """Gives the scene the stamps it had for the copy `name` when that was written."""
+    rows = [(arm_obj, (arm_obj.get(COPIES_KEY) or {}).get(name))]
+    rows += [(x, (x.get(IN_COPIES_KEY) or {}).get(name)) for x in (*objs, *_stamped_meshes(objs))]
+    for x, row in rows:
+        if row is None:
+            continue
+        row = _plain(row)
+
+        def is_as_it_was(k):
+            return k not in _EDITABLE_STAMPS or (
+                k in row["was"] and _plain(x[k]) == row["was"][k] if k in x
+                else k not in row["was"])
+
+        for k, value in row["set"].items():
+            if is_as_it_was(k):
+                x[k] = value
+        for k in row["gone"]:
+            if k in x and is_as_it_was(k):
+                del x[k]
+        for k in row.get("attributes", ()):
+            att = x.attributes.get("%s@%s" % (k, name))
+            if att is not None:
+                _write_attribute(x, k, _read_attribute(att))
+        for k in row.get("attributes_gone", ()):
+            if x.attributes.get(k) is not None:
+                x.attributes.remove(x.attributes[k])
+
+
+def forget_copies(arm_obj, names=None):
+    """Drops what the scene keeps of the copies `names`, or of all: once the file the armature
+    came from is written over, the stamps they differ from are gone."""
+    copies = _plain(arm_obj.get(COPIES_KEY) or {})
+    names = set(copies) if names is None else set(names)
+    if not names:
+        return
+    left = {k: v for k, v in copies.items() if k not in names}
+    if left:
+        arm_obj[COPIES_KEY] = left
+    else:
+        arm_obj.pop(COPIES_KEY, None)
+    objs = _stamped_objects(arm_obj)
+    for x in (*objs, *_stamped_meshes(objs)):
+        rows = _plain(x.get(IN_COPIES_KEY) or {})
+        dropped = names & rows.keys()
+        for name in dropped:
+            for k in rows.pop(name).get("attributes", ()):
+                att = x.attributes.get("%s@%s" % (k, name))
+                if att is not None:
+                    x.attributes.remove(att)
+        if rows and dropped:
+            x[IN_COPIES_KEY] = rows
+        elif dropped:
+            del x[IN_COPIES_KEY]
+
+
+@contextlib.contextmanager
+def scene_stamps(source, arm_obj, dest):
+    """The scene's stamps for one export of `source` to `dest`, outside `placed`. Where `source`
+    is a copy `arm_obj` wrote, they number that copy meanwhile. Once `dest` is written as a
+    further copy, what `_export_actions` stamped for it is kept, and the scene describes the
+    file it came from again."""
+    own = arm_obj.get("vtmb_source")
+    m = None if same_file(own, source) else read_donor(source, arm_obj)
+    is_copy = m is not None and is_own_copy(m)
+    if not is_copy and (m is not None or same_file(own, dest)):
+        yield
+        return
+    objs = _stamped_objects(arm_obj)
+    for obj in objs:
+        if obj.type == "MESH" and obj.get("vtmb_orig_co") is not None:
+            _take_applied_transform(obj)
+    before = _stamps(arm_obj, objs)
+    if is_copy:
+        _show_stamps_of_copy(arm_obj, objs, _copy_name(m))
+    _written_copy.append(None)
+    try:
+        yield
+    finally:
+        written = _written_copy.pop()
+        if written is None:
+            _put_stamps_back(arm_obj, objs, before)
+        elif not same_file(own, dest):
+            after = _stamps(arm_obj, objs)
+            _put_stamps_back(arm_obj, objs, before)
+            name = written["digest"][:16]
+            forget_copies(arm_obj, [k for k, x in (arm_obj.get(COPIES_KEY) or {}).items()
+                                    if k == name or same_file(x["path"], dest)])
+            _keep_stamps_of_copy(arm_obj, before, after, name, written)
 
 
 def ignored_stale_models(m, source):
@@ -2762,7 +3001,8 @@ def _turned_normals(rel, flat):
 def new_model_objects(m, source, arm_obj):
     """The armature's mesh children that claim no model of `source`, or are a Shift+D copy
     of one that does, by name."""
-    if arm_obj is None or not same_file(arm_obj.get("vtmb_source"), source):
+    if arm_obj is None or not (same_file(arm_obj.get("vtmb_source"), source) or is_own_copy(m)
+                               or arm_obj.as_pointer() in armatures_added_to_donor):
         return []
     claimed, copies = set(), set()
     for objs in _model_claims(m, source).values():
@@ -3376,7 +3616,7 @@ def renamed_models(m, source):
     """{(bodypart, model): `renamed_model`} for the mesh datablocks renamed. In a copy, a
     datablock nobody renamed since gives its imported name where the copy has another."""
     out, is_copy = {}, is_own_copy(m)
-    for (bi, mi), obj in objects_that_name(m, source).items():
+    for (bi, mi), obj in mesh_objects(m, source).items():
         name = renamed_model(obj)
         if is_copy and name is None:
             name = _scene_mesh(obj).get("vtmb_model_name")
@@ -3411,7 +3651,7 @@ def renamed_bodyparts(m, source):
     new names cannot both be written.
     """
     got = {}
-    for (bi, _mi), obj in objects_that_name(m, source).items():
+    for (bi, _mi), obj in mesh_objects(m, source).items():
         name = obj.get("vtmb_bodypart")
         if name is None:
             continue
@@ -5613,6 +5853,65 @@ def _stale_stamps_text(m, stale, source, arm_obj):
             % (os.path.basename(source), said))
 
 
+def edited_meshes(arm_obj, scale, content):
+    """The armature's mesh objects that differ from the file it came from, and those that no
+    model of that file can be compared with. By name."""
+    own, out = arm_obj.get("vtmb_source"), {
+        o.name for o in arm_obj.children
+        if o.type == "MESH" and not o.get("vtmb_phy_hull") and o.users_scene}
+    if not own or not out:
+        return sorted(out)
+    try:
+        m = read_donor(own, arm_obj)
+        find_donor_vtx(own, content)
+    except mdl_mod.UnreadableFile:
+        return sorted(out)
+    d, donor_meshes = build_mod.from_bytes(bytes(m.d)), {}
+    donor_faces = _donor_faces(own, m, donor_meshes)
+    stale = {name for name, _why in stale_stamps(m, own)}
+    for (bi, mi), obj in mesh_objects(m, own).items():
+        mo, held = m.bodyparts[bi].models[mi], obj.get(PLACEMENT_KEY)
+        held = None if held is None else list(held)
+        now = placement_on(arm_obj, obj) or mathutils.Matrix()
+        was = (mathutils.Matrix() if held is None
+               else mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)]))
+        if obj.name in stale or any(abs(a - b) > PLACED_TOL for x, y in zip(now, was)
+                                    for a, b in zip(x, y)):
+            continue
+        if not (_must_rebuild(obj, mo, mesh_mod.supported(mo.filetype, mesh_mod.FIELDS)[0],
+                              donor_faces.get((bi, mi)), None, donor_meshes.get((bi, mi)))
+                or edits_left_out(d, m, bi, mi, obj, (), False, held, arm_obj, scale, False)):
+            out.discard(obj.name)
+    return sorted(out)
+
+
+def ask_about_other_donor(m, arm_obj, scale, content, fields):
+    """Where `m` is neither the file the armature came from nor a copy it wrote, asks whether to
+    add its meshes to the models of `m`. Returns the names of the edited ones left out."""
+    if same_file(arm_obj.get("vtmb_source"), m.path) or is_own_copy(m):
+        return []
+    names = edited_meshes(arm_obj, scale, content)
+    if not names or not fields or not any(
+            drawn_model(mo) for _bi, _mi, _bp, mo in mesh_mod.models_of(m)):
+        return names
+    base = os.path.basename(m.path)
+    got = ask("donor_of_other_model", None,
+              "%s is neither the file this armature was imported from nor a copy exported from "
+              "it since that file was last written, so none of its models is replaced by a mesh "
+              "of the scene. Added or edited since the import: %s"
+              % (base, listed(map(repr, names))),
+              [("add", "Add the armature's meshes",
+                "Every mesh object of the armature is written as a new model beside those of "
+                "%s. Another export with the file written as donor adds them again" % base),
+               ("keep", "Keep the file's meshes",
+                "%s keeps its models, the scene's meshes are left out, and the rest is written "
+                "as the scene has it" % base)])
+    if got == "keep":
+        return names
+    armatures_added_to_donor.add(arm_obj.as_pointer())
+    return []
+
+
 def ask_about_models_written_anew(m, arm_obj, objs, ignored=()):
     """(`objs`, those the export appends, without the ones whose model the last export, one with
     no donor over the same file, has already put in it, {(bodypart, model)} of the models to
@@ -7029,7 +7328,7 @@ def read_materials(m, source, family=0, rows=None):
     `mstudiotexture_t` and there is no way to spell "no material" in the format.
     """
     out, moved, gone, refs_with_file_name = {}, 0, [], set()
-    for (bi, mi), obj in sorted(objects_that_name(m, source).items()):
+    for (bi, mi), obj in sorted(mesh_objects(m, source).items()):
         stash = obj.get("vtmb_meshes")
         if not stash:
             continue
@@ -7554,7 +7853,7 @@ def _renamed_model(m, name):
     another name does."""
     digest, is_copy = mdl_digest(m.d), is_own_copy(m)
     got = [m.bodyparts[bi].models[mi].name
-           for (bi, mi), obj in objects_that_name(m, m.path).items()
+           for (bi, mi), obj in mesh_objects(m, m.path).items()
            if obj.get("vtmb_model") == name and (is_copy or obj.get(DIGEST_KEY) == digest)]
     return got[0] if len(got) == 1 else None
 
@@ -9639,7 +9938,7 @@ def apply_face(d, m, arm_obj, scale, source=None, renamed=None, kept=(),
     at, added, gone = {}, [], {}
     bmap = None
     removal = bool(arm_obj.get("vtmb_eyeballs"))
-    parts = (eye_mesh_parts(m, source, blanks_here(arm_obj, source), kept)
+    parts = (eye_mesh_parts(m, source, blanks_here(arm_obj, m), kept)
              if removal else {})
     # A model record carries no name of its own in the description, so the name comes off
     # the parsed file walked beside it -- same file, same order.
@@ -9928,10 +10227,12 @@ def unstamp_lid_flexes(d, m, arm_obj, records):
     return out
 
 
-def blanks_here(arm_obj, source):
-    """Whether a model of `source` whose object is gone is written with no vertex: the
-    scene's import made an object for every model of that same file."""
-    return bool(source) and same_file(arm_obj.get("vtmb_mesh_models"), source)
+def blanks_here(arm_obj, m):
+    """Whether a model of `m` whose object is gone is written with no vertex: the scene's
+    import made an object for every model of that same file, or of the one `m` is a copy of."""
+    made = arm_obj.get("vtmb_mesh_models")
+    return same_file(made, m.path) or (same_file(made, arm_obj.get("vtmb_source"))
+                                       and is_own_copy(m))
 
 
 def eye_mesh_drops(m, source, gone):
@@ -12020,7 +12321,8 @@ def phy_moves(d, m, donor_pose):
         p = m.gone[b]
         while p in m.gone:
             p = m.gone[p]
-        if p not in at:
+        # A copy lacks the bones an earlier export took out.
+        if p not in at or b not in donor_pose:
             continue
         flat = struct.unpack_from("<12f", d.bones[at[p]].raw, 0x58)
         p2b = [list(flat[0:4]), list(flat[4:8]), list(flat[8:12])]
@@ -13631,8 +13933,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         raise ValueError("mismatched_dx7=%r" % (mismatched_dx7,))
     if missing_vtx not in ("keep", "rewrite", "ask"):
         raise ValueError("missing_vtx=%r" % (missing_vtx,))
-    m = mdl_mod.Mdl(source)
-    m.exported_armature = arm_obj
+    m = read_donor(source, arm_obj)
     find_donor_vtx(source, content)
     mismatched = mismatched_vtx_files(source)
     foreign = mismatched if any(f == "dx80" for f, *_r in mismatched) else []
@@ -13728,12 +14029,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if dup_clash:
         raise build_mod.Refused(_shared_model_text(*dup_clash[0]))
     ownerless = ownerless_models(m, source)
-    if ownerless and not anim_only and (rewrite or blanks_here(arm_obj, source)):
+    if ownerless and not anim_only and (rewrite or blanks_here(arm_obj, m)):
         ask("mesh_under_no_armature", None, stray_text([("mesh", n) for n in ownerless]),
             [LEAVE_STRAY_OBJECTS_CHOICE])
     faceless_emptied, kept_models = ((set(), set()) if anim_only else
                                      ask_about_faceless_meshes(
-                                         m, source, rewrite or blanks_here(arm_obj, source)))
+                                         m, source, rewrite or blanks_here(arm_obj, m)))
     if not rewrite:
         kept_models |= ignored_stale_models(m, source)
     # Before `bone_map` raises on an unresolvable one, and before the appends make each copy
@@ -14109,7 +14410,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # added, deleted or re-wound moves no .mdl byte and no checkbox names one -- and a
     # mesh the scene changed is rebuilt from the scene rather than from the file, which
     # is what leaves the written model independent of the donor's own geometry.
-    blanks = () if anim_only else blanks_here(arm_obj, source)
+    blanks = () if anim_only else blanks_here(arm_obj, m)
     # Under "rewrite" a model the scene has no mesh of leaves the file as a deleted one
     # does: its triangles were in another model's .vtx, so nothing of it can be drawn.
     blank = [] if blanks or rewrite else None
@@ -14562,19 +14863,18 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     deleted_groups = groups_of_deleted_bones(
         [scene_objs[k] for k in sorted(reskinned)] + [x["object"] for x in appended],
         m, bone_map(m, arm_obj))
-    if same_file(arm_obj.get("vtmb_source"), dest):
-        arm_obj.pop(COPIES_KEY, None)
-    elif (not any(drops.values())
-          and (same_file(arm_obj.get("vtmb_source"), source) or is_own_copy(m))):
-        arm_obj[COPIES_KEY] = sorted({mdl_digest(data), *(arm_obj.get(COPIES_KEY) or ())})
-    if not (same_file(source, dest) and same_file(arm_obj.get("vtmb_source"), dest)):
+    is_in_place, is_own_file = (same_file(source, dest),
+                                same_file(arm_obj.get("vtmb_source"), dest))
+    # Whether the donor's models are the armature's, and whether `scene_stamps` puts back the
+    # stamps from before once it has kept those made here.
+    is_own = bool(_written_copy) or same_file(arm_obj.get("vtmb_source"), source)
+    is_written_elsewhere = bool(_written_copy) and not is_own_file
+    if not (is_own_file and (is_in_place or _written_copy)):
         stamp_copy_bones(d, m, arm_obj, data)
-    if (not same_file(arm_obj.get("vtmb_source"), dest)
-            and (is_copy or same_file(arm_obj.get("vtmb_source"), source))):
+    if not is_own_file and (is_copy or same_file(arm_obj.get("vtmb_source"), source)):
         stamp_copy_anims(arm_obj, data, imported_names, of_added)
-    # A save-as leaves the armature describing the donor, which has no such model.
     hulls_dropped = []
-    if same_file(source, dest):
+    if is_in_place or _written_copy:
         if phy_rewrite is not None and phy_rewrite["data"] is not None:
             hulls_dropped = [o for o in restamp_hulls(arm_obj, phy_rewrite["data"],
                                                       phy_rewrite["ordinals"])
@@ -14586,13 +14886,15 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             stamp_answered_hulls(arm_obj)
         for o in hulls_dropped:
             o["vtmb_phy_left_out"] = True
-        if volume_centres is not None:
-            volume_centres.place_unstamped()
-        follow_deleted_bones(m, arm_obj, scale, bone_map(m, arm_obj))
-        for name, model in eye_models.items():
+        if not is_written_elsewhere:
+            if volume_centres is not None:
+                volume_centres.place_unstamped()
+            follow_deleted_bones(m, arm_obj, scale, bone_map(m, arm_obj))
+        for name, model in eye_models.items() if is_own else ():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
-        stamp_appended(d, appended, arm_obj)
-        stamp_added_cloth(cloth_added)
+        # The meshes added to another model's file are numbered by the armature's own.
+        stamp_appended(d, appended if is_own else (), arm_obj)
+        stamp_added_cloth(cloth_added if is_own else ())
         # Written without its cloth as answered: a box left ticked would add one next time.
         for (bi, mi), o in mesh_objects(m, source).items():
             if (m.bodyparts[bi].models[mi].cloths and o.get("vtmb_cloth")
@@ -14605,13 +14907,14 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                           faceless_emptied, kept_models - faceless_emptied,
                                           ownerless)
         if not anim_only:
-            scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
-                                                       eyes["at"])
+            scene["eyes_unstamped"] = restamp_eyeballs(
+                m, arm_obj, source, face, appended if is_own else (), eyes["at"])
             scene["lids_unstamped"] = unstamp_lid_flexes(d, m, arm_obj, lids_dropped)
         # Last, since `bone_map` pairs `m` by the stamps this replaces. An include's records
         # are not what the armature's stashes describe.
-        if same_file(arm_obj.get("vtmb_source"), dest):
-            restamp_bones(d, m, arm_obj, scene, anim_only)
+        if is_written_elsewhere or is_own_file:
+            if not is_written_elsewhere:
+                restamp_bones(d, m, arm_obj, scene, anim_only)
             restamp_accessories(arm_obj, accessories_written, volumes_written)
             for o in arm_obj.children_recursive:
                 if (o.get("vtmb_cloth_volume_model") in volume_models_deleted
@@ -14623,8 +14926,28 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 arm_obj[WRITTEN_ANEW_KEY] = mdl_digest(data)
             if not anim_only:
                 restamp_model_names(d, m, arm_obj, source, remodelled)
+        if _written_copy:
+            names = {b.name: x.name for b, x in zip(m.bones, d.bones)}
+            imported, gone_bones = imported_bone_names(m, arm_obj), {}
+            for name, left in bones_left_for_deleted(m, bone_map(m, arm_obj)).items():
+                if name not in names:
+                    # By the stamps' name too, which a stashed record keeps for the bone.
+                    gone_bones[name] = gone_bones[imported.get(name) or name] = {
+                        "to": names[left],
+                        "at": [float(c) for row in _passed_to(m, names, name)[1] for c in row]}
+            _written_copy[0] = {"digest": mdl_digest(data), "path": os.path.abspath(dest),
+                                "gone_bones": gone_bones}
+        if is_written_elsewhere and not is_in_place:
+            # The scene goes on describing the file it came from, where none of this changed.
+            mesh["unstamped"], hulls_dropped = [], []
+            scene["eyes_unstamped"], scene["lids_unstamped"] = [], []
+            for x in appended:
+                x["stamped"] = False
+        if is_own_file:
+            forget_copies(arm_obj)
     if volume_centres is not None:
-        scene["cloth_volumes_of_older_version"] = volume_centres.report(same_file(source, dest))
+        scene["cloth_volumes_of_older_version"] = volume_centres.report(
+            (is_in_place or bool(_written_copy)) and not is_written_elsewhere)
     if not write_flexes:
         mesh["appended_without_flexes"] = [
             (x["name"], len(x["object"].data.shape_keys.key_blocks) - 1)
@@ -14684,17 +15007,22 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
 
 
 @functools.wraps(_export_actions)
-def export_actions(*args, **kwargs):
+def export_actions(context, arm_obj, source, dest, *args, **kwargs):
     _hulls_left_out.clear()
     _hull_pieces.clear()
     _vtx_left_alone.clear()
     _unwritten_files.clear()
+    # The operator enters it outside `placed`, inside which the stamps are moved with the meshes.
+    stamps = (contextlib.nullcontext() if _written_copy or kwargs.get("placed")
+              else scene_stamps(source, arm_obj, dest))
     try:
-        return _export_actions(*args, **kwargs)
+        with stamps:
+            return _export_actions(context, arm_obj, source, dest, *args, **kwargs)
     finally:
         _unwritten_files.clear()
         _ignored_stale_objects.clear()
         _faceless_objects_left_out.clear()
+        armatures_added_to_donor.clear()
         picked_model_objects.clear()
 
 

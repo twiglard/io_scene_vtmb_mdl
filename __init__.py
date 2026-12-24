@@ -2344,7 +2344,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             elif fields:
                 got, total, no, new = _mesh_status(self, context, base, fields)
                 arm = _export_armature(context)
-                if got < total and arm is not None and blender_export.blanks_here(arm, base):
+                if got < total and arm is not None and blender_export.blanks_here(
+                        arm, _cached_mdl(base)):
                     _pair(box, "meshes", "%d of %d, %d written with no vertex"
                           % (got, total, total - got), icon="INFO")
                 else:
@@ -2395,10 +2396,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         target = self.target
         _report_events_past_end(self, blender_panel.sync_armature_events(
             obj, with_new=self.add_new))
+        stamps = contextlib.ExitStack()
         try:
             _set_answers(self, context)
-            m = mdl.Mdl(src)
-            m.exported_armature = obj
+            m = blender_export.read_donor(src, obj)
+            stamps.enter_context(blender_export.scene_stamps(src, obj, self.filepath))
             matched, unwritten, addable = blender_export.match_actions(m, src, obj)
             adds = _new_animations(self, obj, addable) if self.add_new else []
             content = blender_import.Content(paths.roots(src, *_prefs(context)))
@@ -2497,6 +2499,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             # this the bone positions, the poses, the accessories and the face all go in
             # unscaled while `fit_hull` alone divides.
             arm_scale = float(obj.get("vtmb_scale", 1.0) or 1.0)
+            left_out = blender_export.ask_about_other_donor(
+                m, obj, arm_scale, blender_import.Content(paths.roots(
+                    obj.get("vtmb_source") or src, *_prefs(context))), _mesh_fields(self))
             blender_export.pick_model_claimants(m, src)
             blender_export.number_joined_vertices(m, src)
             objs = (list(blender_export.mesh_objects(m, src).values())
@@ -2575,9 +2580,16 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (type(exc).__name__, exc))
             return {"CANCELLED"}
         finally:
+            stamps.close()
             blender_export.answers = {}
             blender_export.remembered_answers = {}
             blender_export.picked_model_objects.clear()
+            blender_export.armatures_added_to_donor.clear()
+        if left_out:
+            self.report({"WARNING"}, "%s: added or edited since the import and left out, since %s "
+                                     "is neither the file the armature was imported from nor a "
+                                     "copy exported from it since that file was last written"
+                        % (blender_export.listed(left_out), os.path.basename(src)))
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
         _report_file_travel(self, r.get("file_travel"))
@@ -2718,7 +2730,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                   "and %d triangles%s"
                         % (x["name"], x["bodypart"], x["verts"], x["tris"],
                            "" if x["stamped"] else "; not stamped, since the armature "
-                           "still describes %s" % os.path.basename(src)))
+                           "still describes %s" % os.path.basename(
+                               obj.get("vtmb_source") or src)))
             for material, drawn in x["skins"]:
                 self.report({"INFO"}, "%s: its mesh of %r %s" % (x["name"], material, drawn))
         for name, n in mesh.get("appended_without_flexes") or ():

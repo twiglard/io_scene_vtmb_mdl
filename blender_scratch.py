@@ -2629,7 +2629,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             renumber_models(d, arm_obj, face)
         restamp_actions(d, arm_obj, path, data)
         export_mod.adopt_objects(arm_obj, [obj for _bi, _mi, obj in face["owners"]])
-        arm_obj.pop(export_mod.COPIES_KEY, None)
+        export_mod.forget_copies(arm_obj)
         if mesh_objs:
             arm_obj[export_mod.WRITTEN_ANEW_KEY] = export_mod.mdl_digest(data)
     else:
