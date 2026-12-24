@@ -3629,6 +3629,7 @@ def _add_first_sequence(arm_obj, act, label=None):
                   "groupsize": [1, 1], "blends": [[name]], "params": [], "autolayers": [],
                   "events": _copied_events(arm_obj, act, file_events)})
     _write_stash(arm_obj, stash)
+    blender_export.set_sequence_removed(arm_obj, [act], False)
     known = {int(e.get("event") or 0) for e in known or file_events or ()}
     return unknown + [eid for eid in dict.fromkeys(had) if eid not in known]
 
@@ -3915,7 +3916,8 @@ def _share_new_sequences(arm_obj):
     """Give `arm_obj` the events that an action made here, which it plays, got on another
     armature."""
     for act in blender_export.armature_actions(arm_obj):
-        if _action_seqs(arm_obj, act) or not can_have_new_sequence(arm_obj, act):
+        if (_action_seqs(arm_obj, act) or not can_have_new_sequence(arm_obj, act)
+                or blender_export.has_sequence_removed(arm_obj, act)):
             continue
         events = next((list(seq.get("events") or ()) for o in _sharing_armatures(act)
                        for _k, seq in _action_seqs(o, act) if seq.get("action") == act), ())
@@ -3935,6 +3937,7 @@ def _give_marked_actions_sequences(arm_obj, with_new):
                   and a.get(blender_import.IMPORT) == own)]:
         if ((_markers(act) or act.get(EVENT_MARKERS)) and not _action_seqs(arm_obj, act)
                 and can_have_new_sequence(arm_obj, act)
+                and not blender_export.has_sequence_removed(arm_obj, act)
                 and (not _event_stamp(act) and not _has_markers_of_0_2_52(act)
                      if _stash_name(arm_obj, act) == act.get("vtmb_anim_name") else with_new)):
             unknown += [(act, eid) for eid in _add_first_sequence(arm_obj, act)]
@@ -4032,12 +4035,13 @@ def drop_new_copies_uids(_scene, depsgraph):
 
 @bpy.app.handlers.persistent
 def drop_unused_added_actions(*_args):
-    """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY` or
-    `OTHER_FILES_ANIMS_KEY` still uses, as it does one that nothing uses."""
+    """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY`,
+    `OTHER_FILES_ANIMS_KEY` or `NO_SEQUENCE_KEY` still uses, as it does one that nothing uses."""
     added = [x for obj in bpy.data.objects if obj.library is None
              for rows in (*(row.get("added") or ()
                             for row in obj.get(blender_export.COPY_ANIMS_KEY) or ()),
-                          obj.get(blender_export.OTHER_FILES_ANIMS_KEY) or ())
+                          obj.get(blender_export.OTHER_FILES_ANIMS_KEY) or (),
+                          obj.get(blender_export.NO_SEQUENCE_KEY) or ())
              for x in rows if x.get("action")]
     num_uses = collections.Counter(x["action"] for x in added)
     for x in [x for x in added if x["action"].users <= num_uses[x["action"]]]:
@@ -4195,7 +4199,9 @@ def draw_action_events(lay, context, act):
             lay.label(text="no imported sequence names this action", icon="INFO")
             return
         seqs = [{"events": _copied_events(added_to, act)}]
-        lay.label(text="no sequence yet: an export that adds this action gives it one"
+        lay.label(text="no sequence, so its events are not written: Add sequence gives it one"
+                  if blender_export.has_sequence_removed(added_to, act) else
+                  "no sequence yet: an export that adds this action gives it one"
                   if seqs[0]["events"] else
                   "no sequence yet: the first event gives this action one", icon="INFO")
     events = [e for seq in seqs for e in seq.get("events") or ()]
@@ -5063,6 +5069,13 @@ class VTMB_OT_remove_sequence(bpy.types.Operator):
             return {"CANCELLED"}
         was_first = _first_sequences(arm_obj, stash)
         gone = stash.pop(k)
+        # Those that only this sequence played.
+        lone = ({str(v) for col in gone.get("blends") or () for v in col}
+                - {str(v) for x in stash for col in x.get("blends") or () for v in col})
+        blender_export.set_sequence_removed(arm_obj, [
+            a for a in bpy.data.actions
+            if lone and (a == gone.get("action") or lone & {a.name, a.get("vtmb_anim_name")}
+                         and _stash_name(arm_obj, a) in lone)], True)
         label, src = str(gone.get("label") or ""), gone.get("src")
         if not gone.get("new") or blender_export.is_sequence_in_copy(arm_obj, src):
             arm_obj["vtmb_seqs_removed"] = [
@@ -5236,9 +5249,10 @@ def draw_action_sequence(lay, context, act):
         if added_to is None:
             lay.label(text="no imported sequence names this action", icon="INFO")
         else:
-            is_in_file = blender_export.same_file(
-                act.get("vtmb_source"), added_to.get("vtmb_source"))
-            lay.label(text="no sequence plays this animation" if is_in_file else
+            has_none = (blender_export.has_sequence_removed(added_to, act)
+                        or blender_export.same_file(act.get("vtmb_source"),
+                                                    added_to.get("vtmb_source")))
+            lay.label(text="no sequence plays this animation" if has_none else
                       "no sequence yet: an export that adds this action gives it one",
                       icon="INFO")
             lay.operator("vtmb.add_sequence", icon="ADD")

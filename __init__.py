@@ -1189,6 +1189,14 @@ def _appends_active(op, act, adds):
     return op.target == ACTIVE and op.add_new and act in adds
 
 
+def _appended_text(context, act):
+    """What an export that appends the action adds to the file, for the dialog."""
+    arm_obj = _export_armature(context)
+    return ("new animation, no sequence"
+            if arm_obj is not None and blender_export.has_sequence_removed(arm_obj, act)
+            else "new animation and sequence")
+
+
 def _new_animations(op, arm_obj, addable):
     """The actions Add the rest as new adds. Beside a Replace of one action, those made here
     have to be played by the armature."""
@@ -2600,8 +2608,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     acts = [bpy.data.actions[u[1]] for u in adds]
                     names = blender_export.appended_names([n for n, _f in _base_anims(base)], acts)
                     for a in acts[:3]:
-                        box.label(text="    %s → new animation and sequence%s" % (
-                            a.name, "" if names[a] == a.name else ", " + names[a]))
+                        box.label(text="    %s → %s%s" % (
+                            a.name, _appended_text(context, a),
+                            "" if names[a] == a.name else ", " + names[a]))
                     if len(adds) > 3:
                         box.label(text="    and %d more" % (len(adds) - 3))
                 if rest:
@@ -2634,7 +2643,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 elif _active_lands(self, context, act) == "append":
                     names = blender_export.appended_names(
                         [n for n, _f in _base_anims(base)], [act])
-                    _pair(box, "into", "a new animation and sequence, %s" % names[act],
+                    _pair(box, "into", "a %s, %s" % (_appended_text(context, act), names[act]),
                           icon="ADD")
                 elif self.target == ACTIVE and not auto:
                     box.label(text="that action came from no animation: tick Unmatched "

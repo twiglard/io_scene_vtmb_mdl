@@ -2284,7 +2284,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
 
     Every action becomes an animation; the sequences come after, out of
     `scene_sequences`, and an action no written sequence cites gets one of its own, unless
-    `_has_no_sequence_in_scene`."""
+    `has_sequence_removed` or `_has_no_sequence_in_scene`."""
     moved, unfitted, unkeepable, written, spans = 0, [], [], [], {}
     names = export_mod.written_names(actions)
     with export_mod.ActionSampler(context, arm_obj) as sampler:
@@ -2326,7 +2326,8 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     for rec in d.seqs:
         cited.update(build_mod._seq_anims(rec.raw))
     for act, a in written:
-        if a in cited or _has_no_sequence_in_scene(arm_obj, act, seqs["skipped"]):
+        if (a in cited or export_mod.has_sequence_removed(arm_obj, act)
+                or _has_no_sequence_in_scene(arm_obj, act, seqs["skipped"])):
             continue
         # `get(key, default)` and not `or`: an imported action carries "" where its
         # sequence claimed no activity, and that is a value, not a gap for the

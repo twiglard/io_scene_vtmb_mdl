@@ -128,6 +128,8 @@ COPY_ANIMS_KEY = "vtmb_copies_animations"
 # On the armature, {"anim": the animation's name, "action": the action} for each animation that
 # an export without a donor wrote into its own file from another file's action.
 OTHER_FILES_ANIMS_KEY = "vtmb_anims_of_other_files"
+# On the armature, {"action": the action} for each action that Remove sequence left with none.
+NO_SEQUENCE_KEY = "vtmb_actions_without_sequence"
 # As COPY_BONES_KEY, but "names" has the "src" of the `vtmb_sequences` entry that each sequence
 # of the file was written from, or "". The imported file has a row, and so has the armature's
 # own as an export last wrote it, with "own".
@@ -2532,6 +2534,21 @@ def name_in_own_file(arm_obj, act):
                  if x.get("action") == act), None)
 
 
+def has_sequence_removed(arm_obj, act):
+    """Whether Remove sequence took the action's last sequence, so that no export gives it one."""
+    return any(x.get("action") == act for x in arm_obj.get(NO_SEQUENCE_KEY) or ())
+
+
+def set_sequence_removed(arm_obj, acts, is_removed):
+    """Sets what `has_sequence_removed` returns for each of `acts`."""
+    rows = [{"action": x["action"]} for x in arm_obj.get(NO_SEQUENCE_KEY) or ()
+            if x.get("action") and x["action"] not in acts]
+    rows += [{"action": act} for act in acts if is_removed]
+    arm_obj.pop(NO_SEQUENCE_KEY, None)
+    if rows:
+        arm_obj[NO_SEQUENCE_KEY] = rows
+
+
 def stash_sequences(arm_obj, m, srcs, left=()):
     """Sets the scene's list of sequences to those of `m`, the armature's own file as just
     written, then `left`, the entries of the old list that it lacks. `srcs` has the "src" of
@@ -2540,7 +2557,7 @@ def stash_sequences(arm_obj, m, srcs, left=()):
     from . import blender_import
     stash = blender_import.sequence_stash(m)
     if srcs is None:
-        for key in (COPY_SEQS_KEY, "vtmb_seqs_removed"):
+        for key in (COPY_SEQS_KEY, "vtmb_seqs_removed", NO_SEQUENCE_KEY):
             arm_obj.pop(key, None)
     else:
         was = {str(s.get("src")): s.get("src") for s in arm_obj.get("vtmb_sequences") or ()}
@@ -7076,8 +7093,9 @@ def _slot_owners(act, arms):
 def actions_made_here(arm_obj):
     """([the actions made in Blender for `arm_obj`], [those that another armature with the bones
     they key could own as well], [those of another armature that key its bones]). An action
-    belongs to the armatures that play it or whose sequence list has it, else to the one whose
-    import id it has, else to the only one with its bones or that its slot could be named after."""
+    belongs to the armatures that play it or whose sequence list has or had it, else to the one
+    whose import id it has, else to the only one with its bones or that its slot could be named
+    after."""
     from . import blender_import
     if arm_obj is None:
         return [], [], []
@@ -7088,7 +7106,8 @@ def actions_made_here(arm_obj):
 
     def is_owner(o, act):
         return (act in armature_actions(o)
-                or any(seq.get("action") == act for seq in o.get("vtmb_sequences") or ()))
+                or any(seq.get("action") == act for seq in o.get("vtmb_sequences") or ())
+                or has_sequence_removed(o, act))
 
     own, unclear, foreign = [], [], []
     for act in bpy.data.actions:
@@ -15659,7 +15678,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         {**played_by, **new_actions}, spans, renumbered,
         {i: act for i, act in {**played_by, **new_actions, **over}.items() if act is not None})
     cited = _cited_counts(d)
-    unplayed = [i for i in new_actions if i not in cited]
+    unplayed = [i for i, act in new_actions.items()
+                if i not in cited and not has_sequence_removed(arm_obj, act)]
+    scene["seqlist"]["orphans"] += [added_names[act] for i, act in new_actions.items()
+                                    if i not in cited and i not in unplayed]
     for i in unplayed:
         action = new_actions[i]
         label = added_names[action]
