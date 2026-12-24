@@ -5976,7 +5976,7 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
                         moved.add(vi)
             out.append(("UVs", len(moved), []))
         if "weights" in left:
-            out.append(("Weights", _num_reweighted(obj, mo, donor, m, arm_obj), []))
+            out.append(("Weights", _num_reweighted(d, bi, mi, obj, m, arm_obj), []))
         if has_keys and runs is not None:
             local = {vi: (k, j) for k, ((_slot, members), (_n, kept_at))
                      in enumerate(zip(runs, spans)) for vi, j in zip(members, kept_at)}
@@ -5986,14 +5986,17 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
     return [row for row in out if row[1] or row[2]]
 
 
-def _num_reweighted(obj, mo, donor, m, arm_obj):
-    """How many vertices of `obj` the scene binds otherwise than the file's `donor` vertices."""
-    bone_index = bone_indices(m, arm_obj)
+def _num_reweighted(d, bi, mi, obj, m, arm_obj):
+    """How many vertices of `obj` the scene binds otherwise than the model at (bi, mi) of `d`,
+    whose vertices have already passed from a deleted bone to those left."""
+    bone_index, mo = bone_indices(m, arm_obj), m.bodyparts[bi].models[mi]
     if mo.filetype in mdl_mod.QUANT_MAX:
         return off_bone0(obj, mo, bone_index)
     parent, n = parent_bone_index(obj, bone_index), 0
     near = stray_bindings(obj, bone_index)[1]
-    for v, x in zip(obj.data.vertices, donor):
+    written = mdl_mod.decode_vertices(
+        mo.filetype, d.bodyparts[bi].kids[mi].extra.get("verts") or b"", 0, mo.numvertices)
+    for v, x in zip(obj.data.vertices, written):
         weights, bones, _count, is_unbound = _one_skin(
             v, obj.vertex_groups, bone_index, (x.weights, x.bones, x.numbones),
             near.get(v.index, parent))
