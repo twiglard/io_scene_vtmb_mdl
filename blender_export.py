@@ -5589,6 +5589,25 @@ def name_index(anim_names, action):
     return stamped_index(anim_names, action) if i is None and action.get("vtmb_source") else i
 
 
+def renamed_slot(anim_names, action, arm_obj):
+    """The slot that an action of the armature's file has in a copy of that file by the name it
+    was stamped with, or None. The copy may lack an animation, so the index is no help."""
+    was = action.get("vtmb_anim_name")
+    if (anim_names.count(was) == 1
+            and same_file(action.get("vtmb_source"), arm_obj.get("vtmb_source"))):
+        return anim_names.index(was)
+    return None
+
+
+def slot_in_donor(m, action):
+    """`name_index` for the donor `m`, which can be a copy of the armature's file."""
+    names = imported_anim_names(m)
+    if stamped_anim_names(m) is None or same_file(action.get("vtmb_source"), m.path):
+        return name_index(names, action)
+    i = named_index(names, action)
+    return renamed_slot(names, action, m.exported_armature) if i is None else i
+
+
 def resolve_target(m, action, name):
     """Which animation of the donor this action replaces."""
     names = [a.name for a in m.anims]
@@ -5596,7 +5615,7 @@ def resolve_target(m, action, name):
         if name not in names:
             raise SceneRefused("%s has no animation named %r" % (m.path, name))
         return names.index(name)
-    i = name_index(names, action)
+    i = slot_in_donor(m, action)
     if i is None:
         raise build_mod.Refused(
             "action %r is not named after any animation of %s and carries no usable "
@@ -5621,6 +5640,15 @@ def from_another_file(act, source):
     the append takes one: it would put the include's animation into this file unasked."""
     got = act.get("vtmb_source")
     return bool(got) and not same_file(got, source)
+
+
+def is_left_out(act, source, m):
+    """`from_another_file` for the donor `m` read from `source`, or None. In a copy of the
+    armature's file, an action of that file is left out only where its animation is gone."""
+    if m is None or stamped_anim_names(m) is None or not from_another_file(act, source):
+        return from_another_file(act, source)
+    return (not same_file(act["vtmb_source"], m.exported_armature.get("vtmb_source"))
+            or slot_in_donor(m, act) is None)
 
 
 def is_imported_for(act, arm_obj):
@@ -5779,18 +5807,18 @@ def stamp_import_ids():
             act[blender_import.IMPORT] = arms[own[0]]
 
 
-def skipped_actions(arm_obj, source):
-    """The actions an export of `source` leaves out, by `from_another_file`: those the armature
+def skipped_actions(arm_obj, source, donor=None):
+    """The actions an export of `source` leaves out, by `is_left_out`: those the armature
     plays, then the ones of its import that it does not play and that were edited, or written
     into an included model before."""
     from . import blender_import
     if arm_obj is None:
         return []
     played, own = armature_actions(arm_obj), arm_obj.get(blender_import.IMPORT)
-    return [a for a in played if from_another_file(a, source)] + [
+    return [a for a in played if is_left_out(a, source, donor)] + [
         a for a in bpy.data.actions
         if a.get(blender_import.IMPORT) == own and a not in played
-        and from_another_file(a, source) and is_imported_for(a, arm_obj)
+        and is_left_out(a, source, donor) and is_imported_for(a, arm_obj)
         and (INCLUDE_DIGEST in a or is_edited(a))]
 
 
@@ -6172,8 +6200,7 @@ def match_indices(anim_names, source, arm_obj=None, is_copy=False):
     (`actions_made_here`), and the copies of an action that took its slot.
 
     With `is_copy`, `source` is a copy of the armature's file and `anim_names` are
-    `imported_anim_names`. The copy may lack an animation, so the stamped name is what finds
-    the slot there.
+    `imported_anim_names`, and `renamed_slot` finds the slot there.
     """
     named, stamped, loose = {}, {}, []
     elsewhere = named_for_another_file(anim_names, source, arm_obj)
@@ -6187,10 +6214,9 @@ def match_indices(anim_names, source, arm_obj=None, is_copy=False):
             named[i] = act
             continue
         if is_copy:
-            was = act.get("vtmb_anim_name")
-            if (anim_names.count(was) == 1
-                    and same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source"))):
-                stamped.setdefault(anim_names.index(was), []).append(act)
+            j = renamed_slot(anim_names, act, arm_obj)
+            if j is not None:
+                stamped.setdefault(j, []).append(act)
             continue
         if not same_file(act.get("vtmb_source"), source):
             continue

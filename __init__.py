@@ -886,20 +886,27 @@ def _new_animations(op, arm_obj, addable):
     return [a for a in addable if a in played or a.get("vtmb_source")]
 
 
-def _match_actions(path, arm_obj):
-    """`match_actions` off the cached file, for the dialog's redraws."""
+def _cached_donor(path, arm_obj):
+    """The cached file as an export of `arm_obj` reads it, None where it has no animation."""
     if not _base_anims(path):
-        return blender_export.match_indices([], path, arm_obj)
+        return None
     m = _cached_mdl(path)
     m.exported_armature = arm_obj
-    return blender_export.match_actions(m, path, arm_obj)
+    return m
+
+
+def _match_actions(path, arm_obj):
+    """`match_actions` off the cached file, for the dialog's redraws."""
+    m = _cached_donor(path, arm_obj)
+    return (blender_export.match_indices([], path, arm_obj) if m is None
+            else blender_export.match_actions(m, path, arm_obj))
 
 
 def _active_lands(op, context, act):
     """How the export writes the active action, by the tests execute() makes: "replace"
     over an animation of the file, "append" as a new one, None where it is not written."""
     path = _base_path(op, context)
-    if blender_export.from_another_file(act, path):
+    if blender_export.is_left_out(act, path, _cached_donor(path, _export_armature(context))):
         return None
     found, _unwritten, addable = _match_actions(path, _export_armature(context))
     adds = _new_animations(op, _export_armature(context), addable) if op.add_new else []
@@ -1189,11 +1196,11 @@ def _auto_name(op, context):
     obj = _export_armature(context)
     ad = obj.animation_data if obj else None
     path = _base_path(op, context)
-    if not (ad and ad.action) or blender_export.from_another_file(ad.action, path):
+    m = _cached_donor(path, obj)
+    if m is None or not (ad and ad.action) or blender_export.is_left_out(ad.action, path, m):
         return None
-    anims = _base_anims(path)
-    i = blender_export.name_index([n for n, _ in anims], ad.action)
-    return None if i is None else (i, anims[i][0], anims[i][1])
+    i = blender_export.slot_in_donor(m, ad.action)
+    return None if i is None else (i, *_base_anims(path)[i])
 
 
 def _matches(op, context):
@@ -2249,7 +2256,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                "the meshes alone", icon="ERROR")
             elif self.target != NONE:
                 auto = _auto_name(self, context)
-                if blender_export.from_another_file(act, base):
+                if blender_export.is_left_out(
+                        act, base, _cached_donor(base, _export_armature(context))):
                     box.label(text="%s came from %s, so it is not written"
                               % (act.name, os.path.basename(act["vtmb_source"])),
                               icon="ERROR")
@@ -2377,7 +2385,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             matched, unwritten, addable = blender_export.match_actions(m, src, obj)
             adds = _new_animations(self, obj, addable) if self.add_new else []
             content = blender_import.Content(paths.roots(src, *_prefs(context)))
-            skipped = blender_export.skipped_actions(obj, src) if target != NONE else []
+            skipped = blender_export.skipped_actions(obj, src, m) if target != NONE else []
             edits = blender_export.include_edits(obj, skipped, content)
             ad = obj.animation_data
             act = ad.action if ad else None
@@ -2433,10 +2441,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         donor=True)
             else:
                 if _appends_active(self, act, adds) \
-                        or blender_export.from_another_file(act, src):
+                        or blender_export.is_left_out(act, src, m):
                     actions = {}
-                elif target == ACTIVE and blender_export.name_index(
-                        [a.name for a in m.anims], act) is None:
+                elif target == ACTIVE and blender_export.slot_in_donor(m, act) is None:
                     got = blender_export.ask(
                         "active_action_matches_no_animation", act.name,
                         "action %r is not named after any animation of %s and carries no "
