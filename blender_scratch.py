@@ -219,8 +219,8 @@ def file_vertices_merged(obj, me):
 
 def file_vertices_of_added(obj, me):
     """{vertex: [its file vertex, the others at that one's place that no vertex has the tag of]}
-    for each vertex that a merge or an earlier export marked as added, where there are others:
-    those merged into it, or its own copies at a seam."""
+    for each vertex with a file number that a merge or an earlier export marked as added. The
+    others are those merged into it, or its own copies at a seam."""
     home = list(obj.get("vtmb_orig_co") or ())
     added = _marked_added(me) | vertices_with_averaged_tags(me).keys()
     own = {vi: j for j, vi in (identity_map(obj, me) or {}).items()
@@ -229,9 +229,8 @@ def file_vertices_of_added(obj, me):
         return {}
     home = [home[i:i + 3] for i in range(0, len(home), 3)]
     tree, claimed = kdtree_of(home), set(stamped_tags(me))
-    out = {vi: [j] + [k for _co, k, _d in tree.find_range(home[j], HOME_TOL)
-                      if k != j and k not in claimed] for vi, j in own.items()}
-    return {vi: js for vi, js in out.items() if len(js) > 1}
+    return {vi: [j] + [k for _co, k, _d in tree.find_range(home[j], HOME_TOL)
+                       if k != j and k not in claimed] for vi, j in own.items()}
 
 
 def stamped_tags(me):

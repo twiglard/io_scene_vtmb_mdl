@@ -5903,7 +5903,8 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
     copied = scratch_mod.copied_vertices(obj, obj.data) if has_keys and runs else {}
     file_vertex, merged = {j: j for j in range(num)}, {}
     if is_rebuilt:
-        merged = scratch_mod.file_vertices_of_added(obj, obj.data)
+        merged = {vi: js for vi, js in scratch_mod.file_vertices_of_added(
+            obj, obj.data).items() if len(js) > 1}
         file_vertex = {vi: j for j, vi in scratch_mod.identity_map(obj, obj.data).items()
                        if j < len(donor)}
     out = []
