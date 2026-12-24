@@ -58,6 +58,8 @@ NORMAL_NOISE = 9.2e-3
 TURNED_DEGREES = 5.0
 NORMAL_ATTR = "vtmb_normal"
 ANGLES_ATTR = "vtmb_corner_angles"
+# In `ANGLES_ATTR`, a corner `_normals_not_set` leaves out. Blender stores no angle below -32767.
+LEFT_OUT_ANGLE = -32768
 # On a mesh whose faces the import shaded smooth. Earlier imports left them flat.
 SMOOTH_KEY = "vtmb_smooth"
 # 1 on a vertex an edit added before an export in place, whose normal and UV are the scene's.
@@ -3015,19 +3017,18 @@ def _smooth_normal(faces, vi, at):
     return out.normalized()
 
 
-def _vertices_of_changed_faces(me, home, stash):
-    """The vertices whose corners, at the positions in `home`, {vertex: position}, show another
-    normal than the stashed one: with unchanged angles, a face there was added or deleted."""
+def _corners_at_home(me, home, stash):
+    """(vertex, normal shown, normal stashed) of each corner on a face with an area, with the
+    vertices at the positions in `home`, {vertex: position}."""
     scratch = me.copy()
     try:
         for vi, at in home.items():
             scratch.vertices[vi].co = at
         scratch.update()
         shown, dead = _corner_normals(scratch), _dead_loops(scratch)
-        return {loop.vertex_index for loop in scratch.loops if loop.index not in dead
-                and any(abs(a - b) > NORMAL_NOISE for a, b in zip(
-                    shown[loop.index * 3:loop.index * 3 + 3],
-                    mdl_mod.unit_normal(stash[loop.vertex_index])))}
+        return [(loop.vertex_index, shown[loop.index * 3:loop.index * 3 + 3],
+                 mdl_mod.unit_normal(stash[loop.vertex_index]))
+                for loop in scratch.loops if loop.index not in dead]
     finally:
         bpy.data.meshes.remove(scratch)
 
@@ -3052,11 +3053,11 @@ def _normals_not_set(obj, fields):
     the smooth normal of its faces turned: a flat face turns its own corners alone, and the
     mean of a vertex's can then point into the mesh. A moved vertex whose corners agree keeps
     what Blender shows unless a face added or deleted there turned it, and so does a vertex
-    whose shading was edited. A moved one does too while positions aren't written or another
-    object shares the mesh, since `_restamp` then stamps half of this."""
+    whose shading was edited or whose face was flipped. A moved one does too while positions
+    aren't written or another object shares the mesh, since `_restamp` then stamps half of this."""
     from . import blender_scratch as scratch_mod
     me = obj.data
-    angles, stamped = _corner_angles(me), _corner_angles(me, ANGLES_ATTR)
+    angles, (stamped, marked) = _corner_angles(me), _stamped_angles(me)
     stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
     home, moved = _vertices_off_home(obj)
     if angles is None or stamped is None or not stash or not home:
@@ -3068,9 +3069,10 @@ def _normals_not_set(obj, fields):
     imported = normals if angles == stamped else _normals_at_angles(me, stamped)
 
     def is_set(i):
-        return (angles[i * 2:i * 2 + 2] != stamped[i * 2:i * 2 + 2]
-                and any(abs(a - b) > NORMAL_NOISE for a, b in zip(
-                    *(mdl_mod.unit_normal(n[i * 3:i * 3 + 3]) for n in (normals, imported)))))
+        return i in marked or (
+            angles[i * 2:i * 2 + 2] != stamped[i * 2:i * 2 + 2]
+            and any(abs(a - b) > NORMAL_NOISE for a, b in zip(
+                *(mdl_mod.unit_normal(n[i * 3:i * 3 + 3]) for n in (normals, imported)))))
 
     for p in me.polygons:
         face = tuple(p.vertices)
@@ -3088,9 +3090,15 @@ def _normals_not_set(obj, fields):
 
     can_turn = {"positions", "normals"} <= set(fields) and not _mesh_sharers(obj)
     co, out = [v.co for v in me.vertices], {}
-    # On flat faces a corner's stored angles don't depend on the other faces of its vertex.
-    changed = (_vertices_of_changed_faces(me, home, stash)
-               if is_smooth and can_turn and moved else ())
+    at_home = _corners_at_home(me, home, stash)
+    # Turning a face over turns its normals over too, and can leave their angles as they were.
+    left_out.update(vi for vi, n, unit in at_home
+                    if any(unit) and all(abs(a + b) <= NORMAL_EPS for a, b in zip(n, unit)))
+    # On flat faces a corner's stored angles don't depend on the other faces of its vertex. With
+    # unchanged angles, another normal comes from a face added or deleted there.
+    changed = {vi for vi, n, unit in at_home
+               if any(abs(a - b) > NORMAL_NOISE for a, b in zip(n, unit))
+               } if is_smooth and can_turn and moved else ()
     for vi in corners_of:
         if vi in left_out or vi not in home or not any(stash[vi]):
             continue
@@ -4768,15 +4776,27 @@ def stash_corner_angles(me):
     att.data.foreach_set("value", angles)
 
 
+def _stamped_angles(me):
+    """(the angles `stash_corner_angles` kept, the corners `_leave_out_normals` marked), where a
+    marked corner has the angles it has now. (None, an empty set) where the mesh has none."""
+    angles, stamped = _corner_angles(me), _corner_angles(me, ANGLES_ATTR)
+    if angles is None or stamped is None:
+        return None, set()
+    marked = {i for i in range(len(me.loops)) if stamped[i * 2] == LEFT_OUT_ANGLE}
+    for i in marked:
+        stamped[i * 2:i * 2 + 2] = angles[i * 2:i * 2 + 2]
+    return stamped, marked
+
+
 def _leave_out_normals(me, vertices):
     """Make `_normals_not_set` leave out `vertices`, whose stashed normal isn't what the next
-    export must write there, by the smallest change to one stamped angle of each corner."""
-    angles, stamped = _corner_angles(me), _corner_angles(me, ANGLES_ATTR)
-    if not vertices or angles is None or stamped is None:
+    export must write there, by a mark in the stamped angles of each corner."""
+    stamped = _corner_angles(me, ANGLES_ATTR)
+    if not vertices or stamped is None:
         return
     for loop in me.loops:
         if loop.vertex_index in vertices:
-            stamped[loop.index * 2] = angles[loop.index * 2] ^ 1
+            stamped[loop.index * 2] = stamped[loop.index * 2 + 1] = LEFT_OUT_ANGLE
     me.attributes[ANGLES_ATTR].data.foreach_set("value", stamped)
 
 
@@ -4836,7 +4856,7 @@ def _hard_edges(me, not_set=None):
             off[vi] = far
     if not off:
         return False, 0
-    angles, unset = _corner_angles(me, ANGLES_ATTR), None
+    angles, unset = _stamped_angles(me)[0], None
     copied = me.copy()
     try:
         copied.normals_split_custom_set([stash[loop.vertex_index] for loop in me.loops])
