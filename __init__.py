@@ -1026,11 +1026,9 @@ def _restamp_sequences(obj, written, src, added, dropped, seqlist=None):
     """Write `vtmb_sequences` again when the export moved how many sequences the file has,
     or which order they are in.
 
-    `apply_sequences` matches the stash to the file by position, so an append leaves the
-    new sequence in the file and in no panel -- its events, pose parameters and record
-    tail all resolve through the stash -- while a delete that took sequences leaves a
-    stash claiming more than are there, which every later export refuses outright.
-    `sequence_stash` states the rule and this is the whole of it.
+    `src` on an entry numbers a sequence of the file, and an append leaves the new sequence
+    in the file and in no panel, since its events, pose parameters and record tail all
+    resolve through the stash.
 
     It also answers the marks the scene put on the list: a fresh stash carries no `new` on
     any entry and the tombstone list goes with it, so a second export cannot append or
@@ -1049,15 +1047,17 @@ def _restamp_sequences(obj, written, src, added, dropped, seqlist=None):
              + len(sl.get("added") or ())
              + len(sl.get("removed") or ()) + int(sl.get("reordered") or 0)
              + len(sl.get("already_in_file") or ()))
-    if not moved or not blender_export.same_file(written, src):
+    if not blender_export.same_file(written, src):
+        return 0
+    stash, srcs = obj.get("vtmb_sequences") or (), sl.get("srcs")
+    if not moved and (srcs is None or srcs == [str(s.get("src")) for s in stash]):
+        if srcs is not None:
+            obj[blender_export.FILE_SEQS_KEY] = sl["labels"]
         return 0
     waiting = {label for label, _name in sl.get("waiting") or ()}
-    obj["vtmb_sequences"] = blender_import.sequence_stash(mdl.Mdl(written)) + [
-        s.to_dict() for s in obj.get("vtmb_sequences") or ()
-        if s.get("new") and s.get("label") in waiting]
-    if "vtmb_seqs_removed" in obj:
-        del obj["vtmb_seqs_removed"]
-    return moved
+    blender_export.stash_sequences(obj, mdl.Mdl(written), srcs, [
+        s.to_dict() for s in stash if s.get("label") in waiting])
+    return moved or 1
 
 
 def _restamp_after_removal(written, src, anim_names, removed):
@@ -3503,12 +3503,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                               list(s.get("event_range") or ()))
                   for s in obj.get("vtmb_sequences") or ()}
         # First, since a stash read off the written file has the new names already.
+        own = obj.get("vtmb_source")
         _restamp_renamed_anims(
-            obj, self.filepath, obj.get("vtmb_source") if r["scene"]["is_donor_a_copy"] else src,
+            obj, self.filepath, own if r["scene"]["is_donor_a_copy"] else src,
             r["scene"]["names_by_renamed_index"], r["scene"]["anim_names"])
-        stamped = _restamp_sequences(obj, self.filepath, src, r["added"],
+        stamped = _restamp_sequences(obj, self.filepath, own, r["added"],
                                      gone, sl)
-        _restamp_event_ranges(obj, self.filepath, src, sl.get("event_ranges") or {}, events)
+        _restamp_event_ranges(obj, self.filepath, own, sl.get("event_ranges") or {}, events)
         _report_events_outside(self, sl.get("events_outside"))
         if sl.get("removed"):
             renamed = sl.get("scene_label") or {}
@@ -3562,9 +3563,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             # so what it changed is reachable only by importing what it wrote.
             self.report({"WARNING"},
                         "the written file's sequences: %s. This armature's sequence list "
-                        "describes %s, which is what the export read. Import the written file "
-                        "to edit the sequences it holds"
-                        % (", ".join(changes), os.path.basename(src)))
+                        "describes %s. Import the written file to edit the sequences it holds"
+                        % (", ".join(changes), os.path.basename(own or src)))
         ren = r["scene"].get("renamed_anims") or []
         if ren:
             what = blender_export.listed("%s -> %s" % (a, b) for a, b in ren)

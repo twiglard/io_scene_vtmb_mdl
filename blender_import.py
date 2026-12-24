@@ -317,6 +317,7 @@ def build_armature(context, m, name, scale, root_motion=True):
         {"name": pp.name, "flags": pp.flags, "start": pp.start, "end": pp.end,
          "loop": pp.loop} for pp in m.poseparams]
     arm_obj["vtmb_sequences"] = sequence_stash(m)
+    arm_obj[export_mod.FILE_SEQS_KEY] = [s.label for s in m.seqs]
     for (key, _off), v in zip(export_mod.HDR_VECTORS, (m.eyeposition,) + m.hull):
         arm_obj[key] = [c * scale for c in v]
     arm_obj["vtmb_header_flags"] = m.flags
@@ -366,15 +367,10 @@ def sequence_stash(m):
     the events, which pose parameter drives each blend axis, and the record's tail.
 
     Blends, pose parameters, autolayers and a knockback's bone are stored as names because
-    an index means nothing once the file is re-emitted. Matched back by position, so
-    anything that changes how many sequences the file has has to write this again --
-    `apply_sequences` refuses a stash claiming more sequences than are there, bar the ones
-    the scene has marked as added.
+    an index means nothing once the file is re-emitted.
 
-    `src` is the ordinal the record had in this file, and it is the identity a reordered
-    stash is resolved through: position alone cannot say that two entries were swapped
-    rather than that both were edited, and writing one entry's events and knockbacks onto
-    the other's record is refused by `_apply_knockbacks` the moment their counts differ.
+    `src` is the ordinal the record had in this file, by which `match_sequences` finds it
+    again whatever the scene calls the entry and wherever it has moved it.
 
     `blend_index` is the grid as the file's own animation indices, beside the names. A name
     alone cannot say which of two animations it means where the file carries it twice --

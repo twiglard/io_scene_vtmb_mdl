@@ -4180,6 +4180,17 @@ def add_sequence(d, label, anim, activity=None, flags=0):
     return len(d.seqs) - 1
 
 
+# The 16 activity-name pointers of an mstudioknockback_t, the only struct-relative words in
+# it -- the ones `from_bytes` zeroes.
+_KNOCKBACK_NAMES = tuple(0x78 + t * 4 for t in range(16))
+
+
+def knockback_record(raw):
+    """The record of a knockback off the hex text of its 188 bytes, with no activity named."""
+    return Rec(_z(bytes.fromhex(str(raw)), *_KNOCKBACK_NAMES), None, None,
+               {"names": [None] * 16})
+
+
 def add_poseparam(d, name, flags, start, end, loop):
     """One `mstudioposeparamdesc_t`, the 20 bytes `from_bytes` reads: name@0, flags@4,
     start, end and loop@8. Returns its index, which is what a sequence's paramindex names."""

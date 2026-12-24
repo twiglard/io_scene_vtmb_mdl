@@ -1650,10 +1650,9 @@ def restamp_actions(d, arm_obj, path, data):
             export_mod.stamp_own_uid(act)
     m = mdl_mod.Mdl(path, data)
     labels = {s.label for s in m.seqs}
-    arm_obj["vtmb_sequences"] = blender_import.sequence_stash(m) + [
+    export_mod.stash_sequences(arm_obj, m, d.seq_srcs, [
         s.to_dict() for s in arm_obj.get("vtmb_sequences") or ()
-        if s.get("new") and s.get("label") not in labels and s.get("action", s) is not None]
-    arm_obj.pop("vtmb_seqs_removed", None)
+        if s.get("new") and s.get("label") not in labels and s.get("action", s) is not None])
 
 
 def _written_bone(d, bone_index, name):
@@ -2209,6 +2208,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
     d.lost_curves, d.unsure_curves = sampler.lost_curves, sampler.unsure_curves
     d.actions_written = written
     seqs = scene_sequences(d, arm_obj, written, bone_index or {}, spans, activity)
+    src_of = [(r, "" if src is None else str(src)) for r, src in zip(d.seqs, seqs["srcs"])]
     cited = set()
     for rec in d.seqs:
         cited.update(build_mod._seq_anims(rec.raw))
@@ -2226,6 +2226,7 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
         imported = seqs["written"] - seqs["added"]
         build_mod.reorder_sequences(d, list(range(imported)) + sorted(
             range(imported, len(d.seqs)), key=lambda k: build_mod._seq_anims(d.seqs[k].raw)[0]))
+    d.seq_srcs = [next((src for rec, src in src_of if rec is r), "") for r in d.seqs]
     return len(written), moved, unfitted, unkeepable, seqs
 
 
@@ -2312,11 +2313,6 @@ class _Cells(object):
         if got:
             return got[0][2], None
         return None, None
-
-
-# The 16 activity-name pointers of an mstudioknockback_t, the only struct-relative words in
-# it -- the ones `mdl_build.from_bytes` zeroes.
-_KNOCKBACK_NAMES = tuple(0x78 + t * 4 for t in range(16))
 
 
 def _leave_sequence_out_choice(label):
@@ -2412,12 +2408,14 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""
     `spans` is {animation index: (first, last)}, the frames of its action each holds.
     `new_activity` is that of a sequence the scene added with none of its own.
 
-    Returns {"imported", "written", "added", "skipped", "events_outside"}.
+    Returns {"imported", "written", "added", "skipped", "events_outside", "srcs"}, the last
+    the "src" of the entry behind each sequence.
     """
     stash = list(arm_obj.get("vtmb_sequences") or ())
     plan, skipped = plan_sequences(arm_obj, written)
     out = {"imported": len(stash), "written": len(plan), "skipped": skipped,
-           "added": sum(bool(s.get("new")) for s, _grid in plan), "events_outside": []}
+           "added": sum(bool(s.get("new")) for s, _grid in plan), "events_outside": [],
+           "srcs": [None if s.get("new") else s.get("src") for s, _grid in plan]}
     if not plan:
         return out
     for s, grid in plan:
@@ -2467,11 +2465,7 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""
                              "melee reaction, and the rest as the scene has it" % rec.name)])
             kbs = tail["knockbacks"] = []
         if kbs:
-            rec.extra["knockbacks"] = [
-                build_mod.Rec(build_mod._z(bytes.fromhex(str(kb.get("raw"))),
-                                           *_KNOCKBACK_NAMES),
-                              None, None, {"names": [None] * 16})
-                for kb in kbs]
+            rec.extra["knockbacks"] = [build_mod.knockback_record(kb["raw"]) for kb in kbs]
         events, a = s.get("events"), grid[0][0]
         if events and a in actions and spans:
             events, outside = export_mod.events_over(actions[a], events, *spans[a])
@@ -2796,6 +2790,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
                 names[a] = name
             export_mod.stamp_copy_anims(arm_obj, data, names,
                                         {a: act for act, a in d.actions_written})
+            export_mod._stamp_names_in_copy(arm_obj, export_mod.COPY_SEQS_KEY, data, d.seq_srcs)
     return {"bytes": len(data), "vtx_bytes": len(vtx),
             "renumbered": is_over_import and bool(mesh_objs),
             "deleted_names": d.file_bones.deleted_names, "deleted_groups": deleted_groups,
