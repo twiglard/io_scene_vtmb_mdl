@@ -7284,12 +7284,71 @@ def spring_chains(arm_obj):
     return claimed, add, drop
 
 
+def spring_start_bone(rec):
+    """The index of the bone a chain's record starts at, which is -1 - index where it is off."""
+    v = struct.unpack_from("<i", rec.raw, 0x00)[0]
+    return v if v >= 0 else -1 - v
+
+
+def _num_equal_spring_values(chain, rec):
+    """How many of the five floats and the off switch the chain and the record agree on."""
+    is_off = struct.unpack_from("<i", rec.raw, 0x00)[0] < 0
+    return (bool(chain.get("vtmb_spring_disabled")) == is_off) + sum(
+        chain.get(key) is not None
+        and struct.pack("<f", float(chain.get(key))) == bytes(rec.raw[at:at + 4])
+        for at, key, _field in SPRING_KEYS)
+
+
+def spring_chains_in_file(d, m, arm_obj):
+    """`spring_chains` by the ordinals of `d`, the donor's, with the chains it lacks to append.
+
+    The scene's ordinals are another file's where `d` is a copy that an export wrote without a
+    removed chain or without a donor, and after Ctrl+Z of an export in place. So a chain's
+    record is one that starts at its bone. The ordinals decide where all of the bone's are
+    there, unless `d` is a copy, and else the values do.
+    """
+    is_copy = is_own_copy(m)
+    is_own = is_copy or same_file(m.path, arm_obj.get("vtmb_source"))
+    starts, claimed, add, drop = {}, {}, [], {}
+    for k, r in enumerate(d.springbones):
+        starts.setdefault(spring_start_bone(r), []).append(k)
+    in_file = {v: k for k, v in bone_map(m, arm_obj).items()}
+    index = {b.name: b.index for b in m.bones}
+    for pb in arm_obj.pose.bones:
+        file_bone = index.get(in_file.get(pb.name))
+        left, found = list(starts.get(file_bone, ())), {}
+        chains = [c for c in bone_spring_chains(pb)
+                  if c.get("vtmb_spring_index") is not None or c.get("vtmb_spring_new")]
+        stamps = {c.nth: int(c.get("vtmb_spring_index")) for c in chains
+                  if c.get("vtmb_spring_index") is not None}
+        if not is_copy and len(set(stamps.values()) & set(left)) == len(stamps):
+            found = dict(stamps)
+            left = [k for k in left if k not in stamps.values()]
+        rest = [c for c in chains if c.nth not in found]
+        lacks_some = len(rest) > len(left)
+        pairs = sorted((lacks_some and bool(c.get("vtmb_spring_removed")),
+                        -_num_equal_spring_values(c, d.springbones[k]), c.nth, k)
+                       for c in rest for k in left)
+        for _is_removed, minus_equal, nth, k in pairs:
+            # A chain made since the import is in the armature's own file only after Ctrl+Z.
+            is_same = is_copy or nth in stamps or -minus_equal == 1 + len(SPRING_KEYS)
+            if nth not in found and k not in found.values() and is_same:
+                found[nth] = k
+        for c in chains:
+            if c.get("vtmb_spring_removed"):
+                if c.nth in found:
+                    drop[found[c.nth]] = c
+            elif c.nth in found:
+                claimed[found[c.nth]] = c
+            elif c.nth not in stamps or is_own and file_bone is not None:
+                add.append(c)
+    return claimed, add, drop
+
+
 def apply_springbones(d, m, arm_obj):
     """What the scene does to the spring bone chains, as a dict.
 
-    Matched on the record ordinal the import stamped rather than on the bone, because a
-    chain is identified by its ordinal everywhere the engine touches it -- the disable
-    mask is `1 << recordIndex` -- and two records may name one start bone.
+    `spring_chains_in_file` matches them to the records.
 
     A record whose ordinal no pose bone claims is carried verbatim and named in
     `unclaimed` as `(ordinal, start bone name)`: its bone was deleted and kept in the file,
@@ -7305,7 +7364,7 @@ def apply_springbones(d, m, arm_obj):
     Comparison is against the packed float32, not the Python float, so a value the user
     never touched cannot rewrite the bytes it came from.
     """
-    claimed, add, drop = spring_chains(arm_obj)
+    claimed, add, drop = spring_chains_in_file(d, m, arm_obj)
     out = {"changed": 0, "ends": 0, "switched": 0, "unclaimed": [],
            "added": [], "removed": [], "stamps": {}, "gone": [], "over_mask": 0,
            "end_renamed": []}
@@ -7313,19 +7372,13 @@ def apply_springbones(d, m, arm_obj):
     def name_of(i):
         return m.bones[i].name if 0 <= i < len(m.bones) else "bone %d" % i
 
-    def start_of(r):
-        v = struct.unpack_from("<i", r.raw, 0x00)[0]
-        return v if v >= 0 else -1 - v
-
     had = len(d.springbones)
     for k in sorted(drop, reverse=True):
         r = build_mod.remove_springbone(d, k)
-        out["removed"].append((k, name_of(start_of(r))))
+        out["removed"].append((k, name_of(spring_start_bone(r))))
         out["gone"].append((drop[k].name, drop[k].nth))
     out["removed"].reverse()
     out["gone"].reverse()
-    # A claimed ordinal at or past the count the file had names a record this file has not
-    # got, which is a stale stamp, and it is dropped here exactly as it was ignored before.
     renum = dict((k, k - sum(1 for g in drop if g < k))
                  for k in range(had) if k not in drop)
     claimed = dict((renum[k], chain) for k, chain in claimed.items() if k in renum)
@@ -7355,7 +7408,7 @@ def apply_springbones(d, m, arm_obj):
     for k, r in enumerate(d.springbones):
         chain = claimed.get(k)
         if chain is None:
-            out["unclaimed"].append((k, name_of(start_of(r))))
+            out["unclaimed"].append((k, name_of(spring_start_bone(r))))
             continue
         out["stamps"][chain.name, chain.nth] = k
         have0 = struct.unpack_from("<i", r.raw, 0x00)[0]
