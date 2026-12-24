@@ -56,6 +56,8 @@ this one to edit a shipped model.
 
 An edited action of an included model belongs to that other file. The export asks whether to
 skip it or to write it there, which changes the animation for every model that includes the file.
+Only what you edited is written there: the keys, the frame rate, the Activity or the sequence
+flags.
 *Copy into this model*, under *Object Data > VTMB animations*, makes a copy that goes into the
 model you are exporting.
 

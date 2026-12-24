@@ -7506,6 +7506,9 @@ def skipped_actions(arm_obj, source, donor=None):
 # On an action written into an included model: `mdl_digest` of that file as it was before this
 # scene first wrote into it.
 INCLUDE_DIGEST = "vtmb_include_digest"
+# Beside it: whether the keys were written there, or only other values. An earlier version of
+# the addon wrote the keys always.
+INCLUDE_HAS_KEYS = "vtmb_include_has_keys"
 
 
 def is_included(act, arm_obj):
@@ -7622,10 +7625,11 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
                           root_motion_in_keys=True, emitted=None):
     """Writes each action an export of `source` skips into the include it was imported from,
     animations only: poses by bone name, the include's animation names kept, no armature
-    stash read. [(include, [(animation, action)], why not written or None)]. `emitted` is
-    what `emit_include_actions` returned for these arguments, written instead of emitting.
-    Each action written counts as unedited from then on."""
-    rows, files = emitted if emitted is not None else emit_include_actions(
+    stash read. [(include, [(animation, action, what of it was written if not its keys)],
+    why not written or None)]. `emitted` is what `emit_include_actions` returned for these
+    arguments, written instead of emitting. Each action written counts as unedited from then
+    on, and what another one of the file holds unedited becomes what the file has now."""
+    rows, files, digests = emitted if emitted is not None else emit_include_actions(
         context, arm_obj, source, scale, content, root_motion, root_motion_in_keys)
     if not files:
         return rows
@@ -7638,19 +7642,35 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
             os.makedirs(os.path.dirname(dest), exist_ok=True)
         write_files(files)
     except (OSError, SceneRefused) as exc:
-        return [(dest, [], _with_actions(str(exc), (a for _n, a in wrote))) if wrote
+        return [(dest, [], _with_actions(str(exc), (row[1] for row in wrote))) if wrote
                 else (dest, wrote, why) for dest, wrote, why in rows]
-    for _dest, wrote, _why in rows:
-        for _anim, name in wrote:
-            act = bpy.data.actions[name]
-            act[FILE_DIGEST] = action_digest(act)
     for dest, data in files:
         m = mdl_mod.Mdl(dest, data)
         first_seqs, names = blender_import._first_seq(m), [a.name for a in m.anims]
-        written = {name for path, wrote, _why in rows if path == dest for _anim, name in wrote}
+        written = {name: not values for path, wrote, _why in rows if path == dest
+                   for _anim, name, values in wrote}
+        was, now = digests[dest]
         for act in of_dest[dest]:
-            _take_sequence_fields(act, first_seqs.get(stamped_index(names, act)),
-                                  act.name in written)
+            index, has_keys = stamped_index(names, act), written.get(act.name)
+            had_keys = INCLUDE_DIGEST in act and act.get(INCLUDE_HAS_KEYS, True)
+            if has_keys is not None:
+                act[INCLUDE_DIGEST], act[INCLUDE_HAS_KEYS] = was, has_keys or had_keys
+            elif had_keys and act[INCLUDE_DIGEST] == now:
+                # The file was put back, which it no longer shows now.
+                act[FILE_DIGEST] = ""
+            if index is not None:
+                if has_keys:
+                    act[FILE_RATE] = m.anims[index].fps
+                    act[FILE_DIGEST] = action_digest(act)
+                if FILE_RATE in act:
+                    if has_keys is not None or not is_rate_edited(act):
+                        act["vtmb_fps"] = m.anims[index].fps
+                    act[FILE_RATE] = m.anims[index].fps
+            _take_sequence_fields(act, first_seqs.get(index), has_keys is not None)
+            if was == mdl_digest(data):
+                for key in (INCLUDE_DIGEST, INCLUDE_HAS_KEYS):
+                    if key in act:
+                        del act[key]
     return rows
 
 
@@ -7759,8 +7779,9 @@ def _fitting_movements(anim, path, in_keys, is_whole_action):
 
 def emit_include_actions(context, arm_obj, source, scale, content=None, root_motion="keep",
                          root_motion_in_keys=True, actions=None):
-    """`write_include_actions`'s rows and [(include path, bytes)], writing nothing, so a
-    question any include raises comes before any file is written. `actions` are the ones to
+    """`write_include_actions`'s rows, [(include path, bytes)] and {include path: `mdl_digest`
+    before this scene first wrote into it and now}, writing nothing, so a question any include
+    raises comes before any file is written. `actions` are the ones to
     write, the `include_edits` of `skipped_actions` by default."""
     from . import blender_import
     groups, played = {}, armature_actions(arm_obj)
@@ -7768,7 +7789,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
         actions = include_edits(arm_obj, skipped_actions(arm_obj, source), content)
     for act in actions:
         groups.setdefault(act["vtmb_source"], []).append(act)
-    out, files = [], []
+    out, files, digests = [], [], {}
     with ActionSampler(context, arm_obj) as sampler:
         for inc, acts in sorted(groups.items()):
             dest = _include_dest(inc, source, content)
@@ -7802,7 +7823,10 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
             for act in bpy.data.actions:
                 # The file was put back, so what an export wrote into it is an edit again.
                 if act.get(INCLUDE_DIGEST) == now and act.get("vtmb_source") == inc:
-                    record_sequence_fields(act, first_seqs.get(stamped_index(names, act)))
+                    index = stamped_index(names, act)
+                    record_sequence_fields(act, first_seqs.get(index))
+                    if FILE_RATE in act and index is not None:
+                        act[FILE_RATE] = m.anims[index].fps
             slots = {}
             for act in acts:
                 slots.setdefault(stamped_index(names, act), []).append(act)
@@ -7812,10 +7836,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 index = stamped_index(names, act) if act in played else None
                 if index is not None and index in slots:
                     slots[index].append(act)
-                # The file was put back, which it no longer shows once this export wrote it.
-                if act.get(INCLUDE_DIGEST) == now:
-                    act[FILE_DIGEST] = ""
-            edits, wrote, why, seq_edits = {}, [], [], {}
+            edits, rates, wrote, why, seq_edits = {}, {}, [], [], {}
             for index, claim in sorted(slots.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
                 if index is None:
                     why += ["%s claims no animation" % a.name for a in claim]
@@ -7823,6 +7844,14 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 act, others = _include_claimant(claim, names[index], played)
                 why += others
                 if act not in acts:
+                    continue
+                if (act.get(FILE_DIGEST) == action_digest(act) and not (
+                        act.get(INCLUDE_DIGEST) == now and act.get(INCLUDE_HAS_KEYS, True))):
+                    # Another import of the file can have written keys that this action lacks.
+                    if is_rate_edited(act):
+                        rates[index] = act
+                    if is_sequence_edited(arm_obj, act):
+                        seq_edits[index] = act
                     continue
                 if not sampler.assign(act):
                     why.append(unwritable_text([act.name]))
@@ -7842,34 +7871,48 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 if poses is None:
                     continue
                 edits[index] = {"poses": poses, "movements": movements,
-                                "fps": stored_rate(act), "flags": act.get("vtmb_flags"),
-                                "is_edited": True}
-                wrote.append((names[index], act.name))
+                                "fps": (stored_rate(act) if FILE_RATE not in act
+                                        or is_rate_edited(act) else None),
+                                "flags": act.get("vtmb_flags"), "is_edited": True}
+                wrote.append((names[index], act.name, None))
                 if is_sequence_edited(arm_obj, act):
                     seq_edits[index] = act
-                act[INCLUDE_DIGEST] = was
-            if edits:
+            if edits or rates or seq_edits:
                 d = build_mod.apply_anims(build_mod.from_bytes(bytes(m.d)), edits, inc)
                 citers = _first_citers(d, seq_edits)
                 edited = {a: edited_sequence_fields(arm_obj, a) for a in seq_edits.values()}
                 for k, citing in citers.items():
                     _apply_seq_action(arm_obj, d.seqs[k], citing, edited)
+                values = {act: [] for i, act in sorted({**rates, **seq_edits}.items())
+                          if i not in edits}
+                for index, act in rates.items():
+                    struct.pack_into("<f", d.anims[index].raw, 0x04, stored_rate(act))
+                    values[act].append("the frame rate")
+                for act in itertools.chain.from_iterable(citers.values()):
+                    if act in values:
+                        values[act] += [{"vtmb_seq_flags": "the sequence flags",
+                                         "vtmb_activity": "the Activity"}[k] for k in edited[act]]
+                wrote += [(names[stamped_index(names, act)], act.name, listed(got))
+                          for act, got in values.items() if got]
                 uncited = [a.name for a in seq_edits.values()
                            if not any(a in citing for citing in citers.values())]
                 if uncited:
                     why.append("no sequence of it plays %s, so the Activity and the sequence "
                                "flags, Loops among them, are not written" % listed(uncited))
-                drop = leave_out_parts_not_carried(d)
-                files.append((dest, build_mod.emit(d, checksum=d.checksum, drop=drop)))
-            if sampler.unkeyed_pose and sampler.unkeyed_pose[0] in [a for _n, a in wrote]:
+                if wrote:
+                    drop = leave_out_parts_not_carried(d)
+                    files.append((dest, build_mod.emit(d, checksum=d.checksum, drop=drop)))
+                    digests[dest] = was, now
+            with_keys = [a for _n, a, values in wrote if not values]
+            if sampler.unkeyed_pose and sampler.unkeyed_pose[0] in with_keys:
                 why.append(unkeyed_pose_text(*sampler.unkeyed_pose))
-            moving = [a for _n, a in wrote if a in sampler.moving_object]
+            moving = [a for a in with_keys if a in sampler.moving_object]
             if moving:
                 why.append(object_motion_text(moving))
-            scaling = [a for _n, a in wrote if a in sampler.scaling_object]
+            scaling = [a for a in with_keys if a in sampler.scaling_object]
             if scaling:
                 why.append(object_scale_text(scaling))
-            scaled = [a for _n, a in wrote if a in sampler.scaled_motion]
+            scaled = [a for a in with_keys if a in sampler.scaled_motion]
             if scaled:
                 why.append(scaled_motion_text(scaled))
             tried = {a.name for a in acts}
@@ -7879,11 +7922,13 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 if rows:
                     why.append(text(rows))
             out.append((dest, wrote, "; ".join(why) or None))
-    return out, files
+    return out, files, digests
 
 
 # `action_digest` of an imported action as the file has it.
 FILE_DIGEST = "vtmb_file_digest"
+# On an included model's action: the frame rate that model has.
+FILE_RATE = "vtmb_file_fps"
 # On an included model's action: the flags and the activity its sequence has in that model.
 FILE_SEQUENCE_FIELDS = "vtmb_file_sequence_fields"
 
@@ -7963,7 +8008,8 @@ def _curve_effects(fc):
 def action_digest(action, total=None):
     """A checksum of the keys, the length and the values that only an export writing the
     action's animation takes from it, but for the curves' handles and interpolation. Every
-    export writes Loops and the activity, which `is_sequence_edited` compares. `total` is
+    export writes Loops and the activity, which `is_sequence_edited` compares, and
+    `is_rate_edited` compares the frame rate of an included model's action. `total` is
     the sum of the `curve_checksum`s, for a caller that has the keys: reading them back is
     slow."""
     from . import blender_import
@@ -7973,7 +8019,8 @@ def action_digest(action, total=None):
         co = array.array("f", bytes(8 * len(fc.keyframe_points)))
         fc.keyframe_points.foreach_get("co", co)
         total = (total or 0) + curve_checksum(fc.data_path, fc.array_index, co)
-    values = [action.get(k) for k in ("vtmb_fps", "vtmb_flags", MODE_ATTR)]
+    values = [None if FILE_RATE in action else action.get("vtmb_fps"),
+              *map(action.get, ("vtmb_flags", MODE_ATTR))]
     text = repr((action_frames(action), values)) + (repr(effects) if effects else "")
     return "%08x" % (((total or 0) + zlib.crc32(text.encode())) & 0xffffffff)
 
@@ -7984,7 +8031,20 @@ def is_edited(action):
     had = action.get(FILE_DIGEST)
     if had is None:
         return not action.get("vtmb_source")
-    return had != action_digest(action)
+    return is_rate_edited(action) or had != action_digest(action)
+
+
+def is_rate_edited(action):
+    """Whether the action of an included model has another frame rate than that model. False
+    where nothing but its `action_digest` says so."""
+    had, now = action.get(FILE_RATE), action.get("vtmb_fps")
+    return None not in (had, now) and had != now
+
+
+def _stamp_file_digest(action):
+    if FILE_RATE in action and "vtmb_fps" in action:
+        action[FILE_RATE] = action["vtmb_fps"]
+    action[FILE_DIGEST] = action_digest(action)
 
 
 def stamp_file_digests(arm_obj, actions, written):
@@ -7993,7 +8053,7 @@ def stamp_file_digests(arm_obj, actions, written):
     if same_file(written, arm_obj.get("vtmb_source")):
         for act in actions:
             if not is_included(act, arm_obj):
-                act[FILE_DIGEST] = action_digest(act)
+                _stamp_file_digest(act)
 
 
 def ignored_strips(arm_obj, actions):

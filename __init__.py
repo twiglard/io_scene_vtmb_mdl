@@ -788,10 +788,15 @@ def _report_unkeepable(op, names):
 def _report_includes(op, rows):
     for dest, wrote, why in rows:
         name = os.path.basename(dest.split("!")[-1])
-        if wrote:
+        whole = ["%s from %s" % (anim, act) for anim, act, values in wrote if not values]
+        if whole:
             op.report({"INFO"}, "%s: %d animation%s written into it: %s"
-                      % (name, len(wrote), "" if len(wrote) == 1 else "s",
-                         blender_export.listed("%s from %s" % (anim, act) for anim, act in wrote)))
+                      % (name, len(whole), "" if len(whole) == 1 else "s",
+                         blender_export.listed(whole)))
+        values = ["%s of %s from %s" % (what, anim, act) for anim, act, what in wrote if what]
+        if values:
+            op.report({"INFO"}, "%s: written into it, and the keys left as it has them: %s"
+                      % (name, blender_export.listed(values)))
         if why:
             op.report({"WARNING"}, "%s: not written: %s" % (name, why))
 
