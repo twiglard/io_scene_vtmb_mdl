@@ -3386,6 +3386,17 @@ def _normals_not_set(obj, fields):
     return out
 
 
+def _objects_of_new_models(objs):
+    """The pointers of the objects among `objs` that claim the model another one owns, as a part
+    separated from it does. Each is written as a new model."""
+    claims = {}
+    for obj in objs:
+        if obj.get("vtmb_index") is not None:
+            claims.setdefault((obj.get(DIGEST_KEY), obj["vtmb_index"]), []).append(obj)
+    return {o.as_pointer() for group in claims.values() for owner in [_one_model(group)]
+            for o in group if owner is not None and o != owner}
+
+
 def _show_normals(me, normals):
     """Set and stash `normals`, {vertex: normal}, on `me`, a temporary copy of a scene's mesh.
     Every other corner keeps its angles, since setting its normal again would round it."""
@@ -3417,14 +3428,16 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     custom normals is moved on a copy too, since the move sets them again. `fields` is
     what the export writes of a mesh, a mirror needing both positions and normals. Without
     positions every move is made on a copy, `_mesh_at_file_placement` reading the original.
-    A mesh with `_normals_not_set` is replaced by a copy that shows them.
+    A mesh with `_normals_not_set` is replaced by a copy that shows them, but not a new model's.
     """
     written = {o.as_pointer() for o in objs}
-    todo, moved_as_copy = [], set()
+    todo, moved_as_copy, of_new_models = [], set(), _objects_of_new_models(objs)
     _normals_by_object.clear()
     for obj in objs:
         _take_applied_transform(obj)
-        _normals_by_object[obj.as_pointer()] = _normals_not_set(obj, fields)
+        # A part cut out of a copy shows other normals along the cut than the file's model has.
+        _normals_by_object[obj.as_pointer()] = (
+            {} if obj.as_pointer() in of_new_models else _normals_not_set(obj, fields))
         rel = placement_on(arm_obj, obj)
         if rel is None:
             continue
