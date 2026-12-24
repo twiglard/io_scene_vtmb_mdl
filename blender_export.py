@@ -6025,7 +6025,9 @@ def ask_about_models_written_anew(m, arm_obj, objs, ignored=()):
         return str(obj.get("vtmb_model") or obj.name + ".smd")
 
     models = {mo.name for bp in m.bodyparts for mo in bp.models}
-    there = [o for o in objs if name(o) in models]
+    # That export gave each object it wrote with a model number the number of its own model, so
+    # one here that has a number is a copy made since, or was left out of that file.
+    there = [o for o in objs if o.get("vtmb_index") is None and name(o) in models]
     if there:
         ask("model_written_without_donor", None,
             "%s: the export without a donor put %s in the file, and this one would add %s a second "
