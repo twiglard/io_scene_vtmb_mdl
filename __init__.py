@@ -3312,8 +3312,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (os.path.splitext(os.path.basename(self.filepath))[0],
                            r["dx7_not_written"]))
         for name in r["stale"]:
-            self.report({"WARNING"}, "%s beside the model still describes the old geometry"
-                        % name)
+            self.report({"WARNING"}, "%s still describes the old geometry" % name)
         _report_answered_hulls(self, r)
         phy = r.get("phy")
         if phy is not None and "left_out" in phy:
