@@ -1190,6 +1190,9 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
         # being unique; obj["vtmb_orig_co"] below is what breaks the tie.
         att = me.attributes.new("vtmb_orig", "INT", "POINT")
         att.data.foreach_set("value", list(range(len(verts))))
+        att = me.attributes.new(export_mod.TAG_CHECK_ATTR, "FLOAT_VECTOR", "POINT")
+        att.data.foreach_set("vector", [
+            c for row in export_mod.tag_check_stamps(verts) for c in row])
         # An object joined later brings tags of its own, which number another model.
         me[export_mod.MODEL_ATTR] = number = export_mod.model_number(digest, gi)
         att = me.attributes.new(export_mod.MODEL_ATTR, "INT", "POINT")

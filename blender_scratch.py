@@ -27,6 +27,7 @@ import struct
 import types
 
 import bpy  # noqa: F401
+import mathutils
 
 # Package-only, like blender_export, which it reuses: both are bpy-side and neither is
 # imported flat by a check script.
@@ -144,6 +145,14 @@ def _point_ints(me, name):
     return buf
 
 
+def kdtree_of(points):
+    tree = mathutils.kdtree.KDTree(len(points))
+    for i, p in enumerate(points):
+        tree.insert(p, i)
+    tree.balance()
+    return tree
+
+
 def unstamped_vertices(me):
     """The vertices the import stamped nothing on, as those of an object joined to this one.
     Blender gives them 0 in every attribute, and 0 is file vertex 0's tag. A zero normal alone
@@ -169,13 +178,52 @@ def vertices_of_other_models(me):
     return {vi for vi, x in enumerate(models) if x != (own or 0)}
 
 
+def vertices_with_averaged_tags(me):
+    """{vertex: the first file vertex at its place} for the vertices whose tag, and every other
+    stamp with it, an edit averaged from those of several vertices: None where these stood at
+    several places, as the ends of a subdivided edge do. A mesh imported before
+    `TAG_CHECK_ATTR` tells none, nor does a vertex joined from one."""
+    tags, checks = _point_ints(me, "vtmb_orig"), _point_vectors(me, export_mod.TAG_CHECK_ATTR, 3)
+    if tags is None or checks is None:
+        return {}
+    return {vi: round(first) if export_mod.tag_check(round(first)) == round(first_check) else None
+            for vi, (tag, (check, first, first_check)) in enumerate(zip(tags, checks))
+            if check and round(check) != export_mod.tag_check(tag)}
+
+
+def file_vertices_merged(obj, me):
+    """{vertex: the file vertices that a merge made it from}, for each vertex merged from
+    several at one place: those there that no vertex still has the tag of. One still at that
+    place has those of copies moved elsewhere too, and a copy merged there has none."""
+    home, others = list(obj.get("vtmb_orig_co") or ()), vertices_of_other_models(me)
+    home = [mathutils.Vector(home[i:i + 3]) for i in range(0, len(home), 3)]
+    firsts = {vi: j for vi, j in vertices_with_averaged_tags(me).items()
+              if j is not None and j < len(home) and vi not in others}
+    if not firsts:
+        return {}
+
+    def is_at_home(vi, j):
+        return (me.vertices[vi].co - home[j]).length <= HOME_TOL
+
+    tree, num_merged, out = kdtree_of(home), collections.Counter(firsts.values()), {}
+    tagged = [(vi, j) for vi, j in enumerate(stamped_tags(me)) if 0 <= j < len(home)]
+    claimed, claimed_at_home = {j for _vi, j in tagged}, {
+        j for vi, j in tagged if is_at_home(vi, j)}
+    for vi, j in firsts.items():
+        at_home = is_at_home(vi, j)
+        if at_home or num_merged[j] == 1:
+            out[vi] = sorted(k for _co, k, _d in tree.find_range(home[j], HOME_TOL)
+                             if k not in (claimed_at_home if at_home else claimed))
+    return {vi: js for vi, js in out.items() if js}
+
+
 def stamped_tags(me):
-    """The file vertex each vertex is tagged with, -1 for one the import stamped nothing on or
-    whose tag numbers another model. None for a mesh without tags."""
+    """The file vertex each vertex is tagged with, -1 for one the import stamped nothing on,
+    whose tag numbers another model or is averaged. None for a mesh without tags."""
     tags = _point_ints(me, "vtmb_orig")
     if tags is None:
         return tags
-    untagged = vertices_of_other_models(me)
+    untagged = vertices_of_other_models(me) | vertices_with_averaged_tags(me).keys()
     if 0 in tags:
         untagged |= unstamped_vertices(me)
     if not untagged:

@@ -878,7 +878,8 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
             "bound": [(k, j, part_of[(k, j)], flip_of[(k, j)]) for k, j in promote]}
 
 
-def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=None):
+def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=None,
+                   old_vb=None):
     """The model's row-0 cloth object regenerated for the survivors of a geometry edit.
 
     Where nothing was deleted and the drawn triangles are still the faces, the per-vertex arrays
@@ -905,6 +906,8 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     the donor's would discard an edit made in the same session as the geometry one.  `sources` is
     the scene vertex each written one comes from, in the same order, or None.  `cloth_tris` is
     each mesh's triangles for the face list, where they differ from the drawn ones.
+    `old_vb` is the file's vertices, or None.  With it, a bit the file's vertex had is changed
+    where the written normal is on the other side of the cloth.
     """
     cl = mr.extra.get("cloth")
     if not cl:
@@ -918,7 +921,7 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     promote, rigid = _promote_added(cl, carry, meshes, newof, at_particles)
     for_faces = meshes if cloth_tris is None else [
         (material, verts, tris) for (material, verts, _drawn), tris in zip(meshes, cloth_tris)]
-    in_row0 = _row0_particles(cl, carry, meshes, at_particles)
+    in_row0, file_data = _row0_particles(cl, carry, meshes, at_particles), cl["data"]
     _wind_faces_as_drawn(cl, _bound_tris(cl, for_faces), in_row0)
     stands_on = {**{at: x[:2] for at, x in in_row0.items()}, **{at: (0, at) for at in promote}}
     drawn, beside_rigid = set(), set()
@@ -957,6 +960,13 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     obj = cloth_mod.unpack_object(data, at)
     npart = obj[0x04]
     alive, bound = set(p for p in range(npart) if newof.get(obj["pv"][p]) is not None), []
+    if old_vb:
+        old = [struct.unpack_from("<6f", old_vb, i + 12) for i in range(0, len(old_vb), 44)]
+        in_file = cloth_mod.face_normals([old[v][:3] for v in obj["pv"]], [
+            f[2:5] for f in cloth_mod.unpack_object(file_data, at)["faces"]])
+        normals = cloth_mod.face_normals(
+            [None if newof.get(v) is None else pos_all[newof[v]] for v in obj["pv"]],
+            [f[2:5] for f in obj["faces"] if alive.issuperset(f[2:5])])
     for k in sorted(cl["meshes"]):
         (own_at, p34_at, p38_at), old_n = cl["meshes"][k]
         cmap = None if carry is None else carry[k]
@@ -974,6 +984,10 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
             flip = flips[newoff_of[k] + j] if isinstance(flips, list) else flips
             if flip is None:
                 flip = bool(raw & 0x8000)
+                p = raw & 0x7fff
+                if old_vb and o is not None and any(normals[p]):
+                    flip ^= (cloth_mod.needs_flip_bit(normals[p], meshes[k][1][j][1])
+                             != cloth_mod.needs_flip_bit(in_file[p], old[was[k][1] + o][3:]))
             bound.append((k, j, raw & 0x7fff, flip, n38))
     alive -= {p for f in obj["faces"] for p in f[2:5]
               if p >= obj[0x08]} - {p for f in drawn | split for _c, p in f}
@@ -3685,7 +3699,8 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
             flexempty += b
         offset += len(verts)
         faces.append(list(tris))
-    cloth = _rebuild_cloth(mr, was, carry, meshes, flips, sources, cloth_tris)
+    cloth = _rebuild_cloth(mr, was, carry, meshes, flips, sources, cloth_tris,
+                           old_vb if old_ft == 0 else None)
     mr.extra["verts"] = bytes(vb)
     mr.extra["tangents"] = bytes(tb)
     # 44-byte records are filetype 0 whatever the donor was: 1 and 2 carry no weight or
