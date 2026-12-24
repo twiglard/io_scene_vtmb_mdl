@@ -602,30 +602,24 @@ def _row0_particles(cl, carry, meshes, at_particles):
     return out
 
 
-def _wind_faces_as_drawn(cl, tris, bound):
-    """The faces of each cloth object turned over where most of row 0's are drawn wound the
-    other way, as a mirrored mesh draws them. The flip bits then hold for the mirrored normals.
-    `tris` are `_bound_tris`', and `bound` is `_row0_particles`'."""
-    # The file lists the copy of a two-sided face whose corners have the flip bit.
-    copies = {}
-    for _k, t in tris:
-        if all(v in bound for v in t):
-            f, num_flipped = [bound[v][:2] for v in t], sum(bound[v][2] for v in t)
-            if num_flipped < 2:
-                f, num_flipped = f[::-1], 3 - num_flipped
-            best = copies.setdefault(frozenset(f), (num_flipped, f))
-            if num_flipped > best[0]:
-                copies[frozenset(f)] = num_flipped, f
+def _wind_faces_as_drawn(cl, bound, meshes, newof, pos_all):
+    """The faces of each cloth object turned over where most vertices of row 0 need the other
+    flip bit than the file has for them, as in a mirrored mesh. `bound` is `_row0_particles`',
+    `newof` and `pos_all` are `_cloth_vertex_map`'s."""
     data, rows = bytearray(cl["data"]), {}
     for slot, at in cl["slots"]:
         rows.setdefault(slot % cl["cols"], {})[slot // cl["cols"]] = at
     for c, objects in rows.items():
-        votes = 0
-        for *_edges, p0, p1, p2 in cloth_mod.unpack_object(data, objects[0])["faces"] \
-                if 0 in objects else ():
-            _num_flipped, f = copies.get(frozenset(((c, p0), (c, p1), (c, p2))), (0, ()))
-            if len(f) == 3:
-                votes += 1 if f[f.index((c, p0)) - 2] == (c, p1) else -1
+        if 0 not in objects:
+            continue
+        obj = cloth_mod.unpack_object(data, objects[0])
+        places = [None if newof.get(v) is None else pos_all[newof[v]] for v in obj["pv"]]
+        normals = cloth_mod.face_normals(places, [
+            f[2:5] for f in obj["faces"] if all(places[p] is not None for p in f[2:5])])
+        votes = sum(1 if has_flip_bit == cloth_mod.needs_flip_bit(
+                        normals[p], meshes[k][1][j][1]) else -1
+                    for (k, j), (column, p, has_flip_bit) in bound.items()
+                    if column == c and any(normals[p]))
         for at in set(objects.values()) if votes < 0 else ():
             num_faces, first = struct.unpack_from("<2i", data, at + 0x44)
             for q in range(at + first, at + first + 10 * num_faces, 10):
@@ -941,7 +935,7 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     for_faces = meshes if cloth_tris is None else [
         (material, verts, tris) for (material, verts, _drawn), tris in zip(meshes, cloth_tris)]
     in_row0, file_data = _row0_particles(cl, carry, meshes, at_particles), cl["data"]
-    _wind_faces_as_drawn(cl, _bound_tris(cl, for_faces), in_row0)
+    _wind_faces_as_drawn(cl, in_row0, meshes, newof, pos_all)
     stands_on = {**{at: x[:2] for at, x in in_row0.items()}, **{at: (0, at) for at in promote}}
     drawn, beside_rigid = set(), set()
     for _k, t in _bound_tris(cl, for_faces):
