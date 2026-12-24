@@ -3840,7 +3840,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             # Its blocks were fitted from its keys, and are again when it replaces them.
             if nmv and act.get(blender_export.MODE_ATTR, "keep") == "keep":
                 act[blender_export.MODE_ATTR] = "extract"
-            if not blender_export.same_file(self.filepath, act.get("vtmb_source") or src):
+            # The donor can be a backup of the armature's own file.
+            files = [act["vtmb_source"]] if act.get("vtmb_source") else [own, src]
+            if not any(blender_export.same_file(self.filepath, path) for path in files):
                 continue
             act["vtmb_anim_index"] = i
             # Without this the action's own name is the only thing saying what the record
