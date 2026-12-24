@@ -1468,8 +1468,8 @@ def restamp_models_and_eyeballs(d, arm_obj, face):
 def restamp_actions(d, arm_obj, path, data):
     """Each action of the armature's own file given the index and the name its animation has
     in `data`, the file written to `path`, one made in the scene included, and the sequence
-    stash set to its sequences. One the file has not got, left out with an action it cites,
-    stays in the stash."""
+    stash set to its sequences. Of those the file has not got, only one added in the scene
+    whose action is still there stays in the stash, as after a donor export."""
     from . import blender_import
     for act, a in d.actions_written:
         if not act.get("vtmb_source"):
@@ -1485,7 +1485,8 @@ def restamp_actions(d, arm_obj, path, data):
     m = mdl_mod.Mdl(path, data)
     labels = {s.label for s in m.seqs}
     arm_obj["vtmb_sequences"] = blender_import.sequence_stash(m) + [
-        s.to_dict() for s in arm_obj.get("vtmb_sequences") or () if s.get("label") not in labels]
+        s.to_dict() for s in arm_obj.get("vtmb_sequences") or ()
+        if s.get("new") and s.get("label") not in labels and s.get("action", s) is not None]
     arm_obj.pop("vtmb_seqs_removed", None)
 
 
