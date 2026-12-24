@@ -702,16 +702,21 @@ def _with_rigid(outcome, rigid):
     return out
 
 
-def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips):
+def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file_faces):
     """The `added` argument `cloth.rebuild` takes for the promoted vertices.
 
     A promoted vertex at the exact position of a particle binds to it, the way a seam's
     duplicates share one: 18 998 of the 25 564 named shipped particles are named by
-    vertices disagreeing about the flip bit. Its flip is the scene's where it has one, else
-    the majority of its triangle neighbours'. The face set is the particle image of the
+    vertices disagreeing about the flip bit. The face set is the particle image of the
     drawn triangles whose corners are all bound, each in the drawn copy with the most flip
-    bits, the first on a tie -- which gives the winding of 20 430 of 20 430 shipped faces.
+    bits, the first on a tie -- which gives the winding of 20 430 of 20 430 shipped faces. A
+    copy whose corners have none is the back of the sheet, so a face drawn from the back
+    alone is listed the other way round, as its neighbours are.
+
+    The bit of a promoted vertex follows from those faces and its own normal, `file_faces`
+    being the file's, over indices into `keep`. Where one bool covers the model it is that.
     """
+    whole = isinstance(flips, bool)
     pmap = dict((p, i) for i, p in enumerate(keep))
     part_of, flip_of = {}, {}
     for k, j, p, flip, _n38 in bound:
@@ -738,8 +743,7 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips):
     tris = _bound_tris(cl, meshes)
     if flips is not None:
         for k, j in promote:
-            flip_of[(k, j)] = flips if isinstance(flips, bool) \
-                else bool(flips[newoff_of[k] + j])
+            flip_of[(k, j)] = flips if whole else bool(flips[newoff_of[k] + j])
     left = set(promote) - set(flip_of)
     while left:
         votes = {}
@@ -764,6 +768,8 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips):
         if len(set(ps)) < 3:
             continue
         key, nf = frozenset(ps), sum(flip_of[v] for v in vs)
+        if nf < 2 and not whole:
+            nf, ps = 3 - nf, (ps[0], ps[2], ps[1])
         if key not in copies:
             order.append(key)
             copies[key] = (nf, ps)
@@ -775,6 +781,13 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips):
         raise _ClothStop("new_cloth_particles_in_no_cloth_triangle",
                          "%d new cloth particles sit in no triangle whose corners are all "
                          "cloth" % len(stray))
+    if not whole:
+        in_file = {frozenset(f): f for f in file_faces}
+        normals = cloth_mod.face_normals([*pos, *apos],
+                                         [in_file.get(frozenset(f), f) for f in faces])
+        for k, j in promote:
+            flip_of[(k, j)] = cloth_mod.needs_flip_bit(normals[part_of[(k, j)]],
+                                                       meshes[k][1][j][1])
     return {"pv": apv, "pos": apos, "faces": faces,
             "bound": [(k, j, part_of[(k, j)], flip_of[(k, j)]) for k, j in promote]}
 
@@ -862,8 +875,10 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
             else:
                 flip = bool(flips[newoff_of[k] + j])
             bound.append((k, j, raw & 0x7fff, flip, n38))
-    added = _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips) \
-        if promote else None
+    index = {p: i for i, p in enumerate(keep)}
+    added = _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips,
+                           [[index[p] for p in f[2:5]] for f in obj["faces"]
+                            if index.keys() >= set(f[2:5])]) if promote else None
     try:
         c, bind, counts = cloth_mod.rebuild(obj, keep, pv_new, pos, bound, added=added)
     except cloth_mod.Refused as e:

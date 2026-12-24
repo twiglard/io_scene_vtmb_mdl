@@ -7917,6 +7917,32 @@ def _sides_split_alike(me, corners, vertex, of):
     return [swap.get(t, t) for t in corners]
 
 
+def _vertices_on_back(corners, vertex, of):
+    """The Blender vertices in each connected part of the triangles `corners` that is the back
+    of a part before it: it has a face of that one wound the other way, and none wound alike.
+    `vertex` and `of` hold the Blender vertex and the particle of each corner."""
+    parent = {vertex[j]: vertex[j] for t in corners for j in t}
+
+    def root(vi):
+        while parent[vi] != vi:
+            parent[vi] = vi = parent[parent[vi]]
+        return vi
+
+    for t in corners:
+        for j in t[1:]:
+            parent[root(vertex[j])] = root(vertex[t[0]])
+    parts, listed, back = {}, set(), set()
+    for t in corners:
+        parts.setdefault(root(vertex[t[0]]), set()).add(vtxr_mod._canon(of[j] for j in t))
+    for r, faces in parts.items():
+        turned = {(a, c, b) for a, b, c in faces}
+        if turned & listed and not turned & faces:
+            back.add(r)
+            faces = turned
+        listed |= faces
+    return {vi for vi in parent if root(vi) in back}
+
+
 def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     """The cloth object the scene's Cloth box asks for, put on a written model that has none.
 
@@ -7994,7 +8020,13 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     corners = _sides_split_alike(obj.data, corners, vertex, of)
     flips = scratch_mod.flip_flags(obj, vertex, nth)
     whole = isinstance(flips, bool)
-    front = [side[vi] > 0 for vi in vertex] if side else None if whole else flips
+    if side:
+        front = [side[vi] > 0 for vi in vertex]
+    elif whole:
+        back = _vertices_on_back(corners, vertex, of)
+        front = [vi not in back for vi in vertex] if back else None
+    else:
+        front = flips
     windings, num_front = {}, {}
     for t in corners:
         f = vtxr_mod._canon(of[j] for j in t)
@@ -8009,6 +8041,18 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
         seen.sort(key=num_front.get, reverse=True)
         if num_front[seen[0]] > num_front[seen[-1]]:
             del seen[1:]
+    if front:
+        # A freed pin is on no listed face, and its bit alone says which side it is on.
+        num_on_front = {}
+        for t in corners:
+            f = frozenset(of[j] for j in t)
+            num_on_front[f] = max(num_on_front.get(f, 0), sum(
+                front[j] or not whole and flips[j] for j in t))
+        for f, seen in windings.items():
+            # Drawn from the back alone, so it is listed the way its neighbours are.
+            if len(seen) == 1 and num_on_front[f] < 2:
+                a, b, c = seen[0]
+                seen[0] = a, c, b
     kept = _faces_wound_alike(windings)
     listed, sides = set(kept.values()), {True: set(), False: set()}
     for t in corners:
@@ -8059,11 +8103,12 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
                                for (a, b), s in per_edge.items()
                                if of[a] in index and of[b] in index})
     if side and not whole:
-        # The import had no bit to stamp on a vertex the file's cloth doesn't bind.
+        # The import had no bit to stamp on an added vertex or one the file's cloth doesn't
+        # bind.
         normals = cloth_mod.face_normals([co[vertex[j]] for j in pv], faces)
-        flips = [flip or not side[vi] and p in index and cloth_mod.needs_flip_bit(
-            normals[index[p]], obj.data.vertices[vi].normal)
-            for flip, vi, p in zip(flips, vertex, of)]
+        flips = [cloth_mod.needs_flip_bit(normals[index[p]], obj.data.vertices[vi].normal)
+                 if p in index and (not side[vi] or stamps and stamps[vi] is None) else flip
+                 for flip, vi, p in zip(flips, vertex, of)]
     # A pin beside no free particle stays unbound, as on the shipped objects, so a triangle
     # of pins alone keeps its strip group and the morphs that group draws.
     moved = set(index[p] for p in in_file if p in index)
