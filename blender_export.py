@@ -598,7 +598,8 @@ def bones_left_for_deleted(m, bmap):
 def imported_record(m, obj):
     """(bone name, values) of the record of `m` an imported empty came from, by its ordinal
     stamps, else None. The values are those in the bone's space, as `record_space` has them:
-    an attachment's 12, a box's 6, an eyeball's origin, up and forward, a volume's centre."""
+    an attachment's 12, a box's 6, an eyeball's origin, up and forward. A volume's centre is in
+    model space."""
     def at(rows, key):
         k = obj.get(key)
         return rows[int(k)] if k is not None and 0 <= int(k) < len(rows) else None
@@ -10293,10 +10294,100 @@ def cloth_volume_radius(obj, scale, donor=True, file_radius=None):
     return r
 
 
-def cloth_volume_centre(obj, scale, m=None):
-    """The empty's origin in its record's bone's space (`record_space`), in model units."""
-    local = record_space(obj, m, scale)
-    return tuple(local[r][3] / (scale or 1.0) for r in range(3))
+# "model" on a cloth volume empty that this version placed, by a point in model space. An older
+# version placed an imported one at that point's numbers in its bone's space, with no stamp.
+VOLUME_SPACE_KEY = "vtmb_cloth_volume_space"
+
+
+class VolumeCentres(object):
+    """The centre each cloth volume empty has in its record in `d`, a point in model space at
+    the rest pose.
+
+    `m` is the donor or `blender_scratch._FileBones`, `file` the donor or imported `Mdl`, None
+    where there is none, and `names` {bone index in `d`: its name in `file`}. `unread` is why
+    the import's file could not be read, "" where it was.
+
+    `unstamped` holds (empty, its centre in its bone's space by the file's record, or None
+    where the scene's stands) of each volume with no `VOLUME_SPACE_KEY`. `kept` and `moved` are
+    the names of those an older version placed: `kept` stood where it put them, and `moved`
+    did not.
+    """
+
+    def __init__(self, d, m, file, names, scale, unread=""):
+        self.d, self.m, self.names, self.scale, self.unread = d, m, names, scale or 1.0, unread
+        self.unstamped, self.kept, self.moved = [], [], []
+        # {bone name: [(a volume's centre in the bone's space, and as the file has it)]}
+        self.in_file = collections.defaultdict(list)
+        for mo in [] if file is None else [mo for bp in file.bodyparts for mo in bp.models]:
+            for bone, p in [x for c in mo.clothcapsules
+                            for x in ((c.bone0, c.p0), (c.bone1, c.p1))] + [
+                                (c.bone, c.centre) for c in mo.clothspheres]:
+                if 0 <= bone < len(file.bones):
+                    b = file.bones[bone]
+                    self.in_file[b.name].append((mdl_mod.mat_point(b.posetobone, p), p))
+
+    def _file_centre(self, at, bone, key):
+        """The pair of `in_file` whose item `key` is `at` but for float32 rounding, or None."""
+        return next((x for x in self.in_file.get(bone, ()) if all(
+            abs(a - b) <= max(DIR_EPS, ACC_EPS * max(map(abs, x[1])))
+            for a, b in zip(at, x[key]))), None)
+
+    def centre(self, obj, b):
+        """The centre of `obj`, whose record goes on bone `b` of `d`: the file's own where the
+        empty has not moved in its bone nor the bone in the model."""
+        local = bone_space(obj)
+        at = tuple(local[r][3] / self.scale for r in range(3))
+        deleted = _deleted_parent(obj, self.m)
+        name = self.names.get(b) if deleted is None else deleted
+        got, rest = self._file_centre(at, name, 0), bone_rest(self.d, b)
+        if VOLUME_SPACE_KEY not in obj:
+            is_older = not obj.get("vtmb_cloth_added") and obj.parent.get("vtmb_source")
+            by_file = None
+            if is_older and self.unread:
+                if self._ask_where_older() == "imported":
+                    self.kept.append(obj.name)
+                    self.unstamped.append(
+                        (obj, mdl_mod.mat_point(mdl_mod.mat_inverse(rest), at)))
+                    return at
+            elif is_older and got is None:
+                got = self._file_centre(at, name, 1)
+                if got is None:
+                    self.moved.append(obj.name)
+                else:
+                    at = by_file = got[0]
+                    self.kept.append(obj.name)
+            self.unstamped.append((obj, by_file))
+        if deleted is not None and deleted in getattr(self.m, "gone", {}):
+            at = mdl_mod.mat_point(
+                _passed_to(self.m, _surviving_bones(self.m, obj.parent), deleted)[1], at)
+        now = mdl_mod.mat_point(rest, at)
+        if got is not None and all(abs(x - y) <= REST_POS_EPS for x, y in zip(now, got[1])):
+            return got[1]
+        return now
+
+    def _ask_where_older(self):
+        return ask("cloth_volumes_of_unread_file", None,
+                   "an older version of this addon imported this scene's cloth volumes and drew "
+                   "them in the wrong place. Nothing says which were moved since, because the "
+                   "imported file can't be read: %s" % self.unread,
+                   [("imported", "As they were imported",
+                     "Each is written at the imported file's place, which is right for one "
+                     "nobody moved since, and the rest as the scene has it"),
+                    ("drawn", "Where the scene shows them",
+                     "Each is written where the scene draws it, which is right for one placed "
+                     "by hand since, and the rest as the scene has it")])
+
+    def place_unstamped(self):
+        """After an export in place: puts each empty an older version placed where the game has
+        its record, and stamps them all."""
+        for obj, at in self.unstamped:
+            if at is not None:
+                by = mathutils.Vector([x * self.scale for x in at]) - bone_space(obj).translation
+                obj.location += obj.matrix_parent_inverse.to_3x3().inverted_safe() @ by
+            obj[VOLUME_SPACE_KEY] = "model"
+
+    def report(self, is_in_place):
+        return {"kept": self.kept, "moved": self.moved, "is_in_place": is_in_place}
 
 
 def _capsule_radius(ends, gi, k, scale, donor=True, file_radius=None):
@@ -10376,7 +10467,8 @@ def apply_cloth_volumes(d, m, arm_obj, scale, deleted=()):
     imported before volumes were drawn or lacks a volume's bone, so its file keeps its own
     and any volume empty on it is `unread`. `two_bone` is every capsule written with its
     ends on two bones, `(model, capsule, bone name, bone name)`: 0x2c014a00 moves each end
-    by its own bone, and none of the 227 shipped capsules does it.
+    by its own bone, and none of the 227 shipped capsules does it. `centres` is the
+    `VolumeCentres` that took them.
     """
     # `append_models` names each bodypart it adds after its object.
     appended = {d.bodyparts[bi].name: _flat_index(d, bi)
@@ -10395,6 +10487,10 @@ def apply_cloth_volumes(d, m, arm_obj, scale, deleted=()):
     ask_to_leave_out_volumes(caps, sphs, lambda gi: 0 <= gi < len(flat),
                              ", and the file has %d" % len(flat))
     bmap = bone_map(m, arm_obj)
+    file = m
+    while isinstance(file, _EditedBones):
+        file = file._m
+    centres = VolumeCentres(d, m, file, {k: b.name for k, b in enumerate(m.bones)}, scale)
     changed, two, written = 0, [], []
     for gi, mr in enumerate(flat):
         old = mr.extra.get("clothcollide") or b""
@@ -10435,7 +10531,7 @@ def apply_cloth_volumes(d, m, arm_obj, scale, deleted=()):
                 continue
             if b[0] != b[1]:
                 two.append((gi, key[1], ends[0].parent_bone, ends[1].parent_bone))
-            p = [cloth_volume_centre(o, scale, m) for o in ends]
+            p = [centres.centre(o, bi) for o, bi in zip(ends, b)]
             recs.append((b[0], b[1], radius) + p[0] + p[1])
             ordinals.append(key[1])
         written.append((gi, "vtmb_cloth_capsule", ordinals))
@@ -10461,7 +10557,7 @@ def apply_cloth_volumes(d, m, arm_obj, scale, deleted=()):
                 ordinals.append(key[1])
             if bi in ("keep", "leave"):
                 continue
-            recs.append((bi, radius) + cloth_volume_centre(obj, scale, m))
+            recs.append((bi, radius) + centres.centre(obj, bi))
             ordinals.append(key[1])
         written.append((gi, "vtmb_cloth_sphere", ordinals))
         blob, n = _volume_blob(recs, was, "<if3f", 1)
@@ -10470,6 +10566,7 @@ def apply_cloth_volumes(d, m, arm_obj, scale, deleted=()):
             changed += n
     in_scene = {gi: k for k, gi in renumbered.items()}
     return {"changed": changed, "unread": 0, "two_bone": two, "deleted": deleted,
+            "centres": centres,
             "written": [(in_scene.get(gi, gi), *row) for gi, *row in written]}
 
 
@@ -12792,14 +12889,16 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
     return read_hulls(arm_obj, m, data, scale, names, source, d, moves)
 
 
+def bone_rest(d, k):
+    """The rest transform of bone `k` in model space, the inverse of the `posetobone` `d`
+    holds."""
+    flat = struct.unpack_from("<12f", d.bones[k].raw, 0x58)
+    return mdl_mod.mat_inverse([list(flat[0:4]), list(flat[4:8]), list(flat[8:12])])
+
+
 def bone_rests(d, m):
-    """{file bone name: its rest transform in model space, the inverse of the `posetobone`
-    `d` holds}."""
-    out = {}
-    for k, b in enumerate(m.bones):
-        flat = struct.unpack_from("<12f", d.bones[k].raw, 0x58)
-        out[b.name] = mdl_mod.mat_inverse([list(flat[0:4]), list(flat[4:8]), list(flat[8:12])])
-    return out
+    """{file bone name: its `bone_rest`}."""
+    return {b.name: bone_rest(d, k) for k, b in enumerate(m.bones)}
 
 
 def _quoted(names):
@@ -13234,7 +13333,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         stale_emptied = ignored_stale_models(m, source)
     stray = stray_accessories(arm_obj)
     kept_stray_empties, accessories_written, volumes_written = [], {}, ()
-    volume_models_deleted = ()
+    volume_models_deleted, volume_centres = (), None
     keepable = {k for k, _n in stray} <= {"attachment", "hitbox", "hitbox set"}
     if stray and ask("stray_accessories", None, stray_text(stray),
                      ([("keep", "Keep the file's records",
@@ -13849,6 +13948,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scene["cloth_two_bone"] = vol.get("two_bone") or []
         volumes_written = vol.get("written") or ()
         volume_models_deleted = vol.get("deleted") or ()
+        volume_centres = vol.get("centres")
     eyes = apply_appended_eyes(d, m, arm_obj, scale, appended, eye_models)
     if eyes["used"]:
         scene["eyes_added"] = scene["eyes_added"] + eyes["eyes_added"]
@@ -14107,6 +14207,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             stamp_answered_hulls(arm_obj)
         for o in hulls_dropped:
             o["vtmb_phy_left_out"] = True
+        if volume_centres is not None:
+            volume_centres.place_unstamped()
         follow_deleted_bones(m, arm_obj, scale, bone_map(m, arm_obj))
         for name, model in eye_models.items():
             bpy.data.objects[name]["vtmb_eyeball_model"] = model
@@ -14141,6 +14243,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 arm_obj[WRITTEN_ANEW_KEY] = mdl_digest(data)
             if not anim_only:
                 restamp_model_names(d, m, arm_obj, source, remodelled)
+    if volume_centres is not None:
+        scene["cloth_volumes_of_older_version"] = volume_centres.report(same_file(source, dest))
     if not write_flexes:
         mesh["appended_without_flexes"] = [
             (x["name"], len(x["object"].data.shape_keys.key_blocks) - 1)

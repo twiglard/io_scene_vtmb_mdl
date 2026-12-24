@@ -73,6 +73,31 @@ def _two_bone_capsule(gi, k, bone0, bone1):
             % (k, gi, bone0, bone1))
 
 
+def _report_older_volumes(op, older):
+    """Says what an export did with the cloth volumes an older version of the addon placed."""
+    kept, moved = older["kept"], older["moved"]
+    if kept:
+        is_one = len(kept) == 1
+        them = "it" if is_one else "them"
+        op.report({"WARNING"},
+                  "an older version of this addon drew %d cloth volume empt%s in the wrong "
+                  "place. %s written as the imported file has %s, and the scene %s"
+                  % (len(kept), "y" if is_one else "ies", "It is" if is_one else "They are",
+                     them,
+                     "now shows %s where the game does. Move any you had placed by hand back "
+                     "onto the body and export again" % them if older["is_in_place"] else
+                     "still shows %s in the wrong place. Import the file again to edit %s"
+                     % (them, them)))
+    if moved:
+        is_one = len(moved) == 1
+        them = "it" if is_one else "them"
+        op.report({"WARNING"},
+                  "cloth volume empt%s %s moved after an older version of this addon had drawn "
+                  "%s in the wrong place. Written where the scene shows %s, so check %s against "
+                  "the body" % ("y" if is_one else "ies",
+                                blender_export.listed(map(repr, moved)), them, them, them))
+
+
 def _cloth_lost(c):
     """What a cloth regeneration dropped, for its report line. Rows and seams are in the
     list because a regeneration emits one row -- mdl_build._rebuild_cloth says why."""
@@ -3210,6 +3235,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                   "from the scene's empties" % (vol, "" if vol == 1 else "s"))
         for two in r["scene"].get("cloth_two_bone") or ():
             self.report({"WARNING"}, _two_bone_capsule(*two))
+        older = r["scene"].get("cloth_volumes_of_older_version")
+        if older:
+            _report_older_volumes(self, older)
         vol = r["scene"].get("cloth_volumes_unread")
         if vol:
             self.report({"WARNING"},
@@ -4240,6 +4268,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                         % (nvol, "" if nvol == 1 else "s",
                            "" if not vleft else
                            "; %d naming a model this export does not write left out" % vleft))
+        _report_older_volumes(self, r["cloth_volumes_of_older_version"])
         for two in r.get("cloth_two_bone") or ():
             self.report({"WARNING"}, _two_bone_capsule(*two))
         _report_deleted_names(self, r)

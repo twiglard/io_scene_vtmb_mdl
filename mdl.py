@@ -503,6 +503,11 @@ def mat_inverse(m):
     return [r[j] + [t[j]] for j in range(3)]
 
 
+def mat_point(m, p):
+    """The point `p` through the 3x4 `m`."""
+    return tuple(r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3] for r in m)
+
+
 def quat_from_mat(m):
     """(x, y, z, w) from the rotation part; the inverse of mat_from_quat_pos. The four
     branches each divide by the largest component, which the near-180-degree cases need."""
@@ -624,12 +629,14 @@ class Model:
 
 
 class ClothCapsule:
-    """One mstudioclothcollide_t, in bone space: p0 rides bone0 and p1 rides bone1."""
+    """One mstudioclothcollide_t. p0 and p1 are in model space at the rest pose, and move
+    with bone0 and bone1 as skinned vertices do (StudioRender.dll 0x2c014a00)."""
     __slots__ = ("index", "bone0", "bone1", "radius", "p0", "p1")
 
 
 class ClothSphere:
-    """One mstudioclothsphere_t, its centre in `bone`'s space."""
+    """One mstudioclothsphere_t. Its centre is in model space at the rest pose, as a
+    capsule's points are."""
     __slots__ = ("index", "bone", "radius", "centre")
 
 

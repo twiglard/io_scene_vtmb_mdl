@@ -778,7 +778,8 @@ def _bone_child(obj, arm_obj, bone):
 
 
 def build_accessories(context, m, arm_obj, name, scale):
-    """Attachments as ARROWS empties and hitboxes as CUBE empties, both in bone space.
+    """Attachments as ARROWS empties and hitboxes as CUBE empties, both in bone space, and
+    eyeballs and cloth volumes as SPHERE empties.
 
     A CUBE empty draws -size to +size in its local space, so an arbitrary AABB is the
     scale and the centre and comes back exactly.  `matrix_basis` holds the file's own
@@ -837,8 +838,7 @@ def build_accessories(context, m, arm_obj, name, scale):
                 obj["vtmb_cloth_capsule_end"] = end
                 obj["vtmb_cloth_volume_model"] = gi
                 coll.objects.link(obj)
-                _bone_child(obj, arm_obj, dbs[m.bones[bi].name])
-                obj.matrix_basis = mathutils.Matrix.Translation([x * scale for x in p])
+                _place_cloth_volume(obj, arm_obj, dbs, m.bones[bi], p, scale)
                 made.append(obj)
         for c in model.clothspheres:
             obj = _cloth_volume_empty(m, dbs, "%s.m%d.sphere%d" % (name, gi, c.index),
@@ -849,8 +849,7 @@ def build_accessories(context, m, arm_obj, name, scale):
             obj["vtmb_cloth_sphere"] = c.index
             obj["vtmb_cloth_volume_model"] = gi
             coll.objects.link(obj)
-            _bone_child(obj, arm_obj, dbs[m.bones[c.bone].name])
-            obj.matrix_basis = mathutils.Matrix.Translation([x * scale for x in c.centre])
+            _place_cloth_volume(obj, arm_obj, dbs, m.bones[c.bone], c.centre, scale)
             made.append(obj)
     for hs in m.hitboxsets:
         root = bpy.data.objects.new("%s.%s" % (name, hs.name or "default"), None)
@@ -1007,6 +1006,15 @@ def _cloth_volume_empty(m, dbs, label, bi, p, radius, scale):
     obj.empty_display_size = max(radius * scale, 1e-4)
     obj["vtmb_cloth_radius"] = radius
     return obj
+
+
+def _place_cloth_volume(obj, arm_obj, dbs, bone, centre, scale):
+    """Parents the volume's empty to the file's `bone`, at the record's `centre`, a point in
+    model space at the rest pose."""
+    _bone_child(obj, arm_obj, dbs[bone.name])
+    at = mdl_mod.mat_point(bone.posetobone, centre)
+    obj.matrix_basis = mathutils.Matrix.Translation([x * scale for x in at])
+    obj[export_mod.VOLUME_SPACE_KEY] = "model"
 
 
 def _eyeball_empty(m, e, model, arm_obj, name, scale, dbs):

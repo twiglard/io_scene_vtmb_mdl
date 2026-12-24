@@ -1073,6 +1073,7 @@ def _volume_empty(arm_obj, bone, label, radius, scale, model, mesh, at):
     obj["vtmb_cloth_volume_model"] = model
     obj["vtmb_cloth_radius"] = radius
     obj["vtmb_cloth_added"] = True
+    obj[blender_export.VOLUME_SPACE_KEY] = "model"
     if mesh is not None:
         obj[blender_export.VOLUME_MESH_KEY] = mesh
     return obj

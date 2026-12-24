@@ -2188,13 +2188,12 @@ def remove_bone(d, i):
             for j, x in enumerate(mr.extra.get("eyes") or []):
                 if patch(x.raw, 0x04, "eyeball %d of %s" % (j, where)):
                     _into_parent(x.raw, gone, points=(0x08,), directions=(0x1c, 0x28))
-            for key, stride, fields in (("clothcollide", 36, ((0x00, 0x0c), (0x04, 0x18))),
-                                        ("clothsphere", 20, ((0x00, 0x08),))):
+            for key, stride, fields in (("clothcollide", 36, (0x00, 0x04)),
+                                        ("clothsphere", 20, (0x00,))):
                 buf = bytearray(mr.extra.get(key) or b"")
                 for j in range(len(buf) // stride):
-                    for f, p in fields:
-                        if patch(buf, j * stride + f, "%s %d of %s" % (key, j, where)):
-                            _into_parent(buf, gone, points=(j * stride + p,))
+                    for f in fields:
+                        patch(buf, j * stride + f, "%s %d of %s" % (key, j, where))
                 mr.extra[key] = bytes(buf)
             a, b = _renumber_verts(mr, i)
             reweighted += a

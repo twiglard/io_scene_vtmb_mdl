@@ -1434,6 +1434,7 @@ def follow_written_file(d, arm_obj, scale):
         bones=[types.SimpleNamespace(name=names.get(k, b.name))
                for k, b in enumerate(d.bones)],
         added={n for n in names.values() if n not in claimed}, gone=d.file_bones.gone)
+    d.volume_centres.place_unstamped()
     export_mod.follow_deleted_bones(d.file_bones, arm_obj, scale, {
         name: d.bones[k].name for name, k in d.file_bones.survivors.items()})
     export_mod.restamp_bones(d, m, arm_obj, d.springs_written, False)
@@ -1688,12 +1689,12 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
                              "scene has it" % what)])
         return got
 
-    file_bones = getattr(d, "file_bones", None)
-
-    def centre(obj, b):
-        got = export_mod.cloth_volume_centre(obj, scale, file_bones)
-        return got if file_bones is None else file_bones.settled(obj, got, b)
-
+    names = {}
+    for name, k in d.file_bones.survivors.items():
+        names.setdefault(k, name)
+    d.volume_centres = export_mod.VolumeCentres(
+        d, d.file_bones, d.file_bones.file, names, scale, d.file_bones.unread)
+    centre = d.volume_centres.centre
     left = sum(k[0] not in at for k in list(caps) + list(sphs))
     d.volumes_left_out = [o for k, ends in caps.items() if k[0] not in at for o in ends.values()]
     d.volumes_left_out += [o for k, o in sphs.items() if k[0] not in at]
@@ -2672,6 +2673,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "includes": len(d.includes),
             "springs": len(d.springbones), "springs_written": d.springs_written,
             "cloth_volumes": d.cloth_volumes,
+            "cloth_volumes_of_older_version": d.volume_centres.report(is_over_import),
             "cloth_two_bone": d.cloth_two_bone, "boxes_grown": d.boxes_grown,
             "hitboxes": sum(len(r.kids) for r in d.hitboxsets),
             "faces": st["tris_out"], "verts": st["verts_out"],
