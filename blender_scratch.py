@@ -2471,8 +2471,9 @@ def _leave_sequence_out_choice(label):
             "gets a sequence of its own" % label)
 
 
-def plan_sequences(arm_obj, written):
-    """([(stash entry, grid of animation indices)], [labels left out]) for the stash.
+def plan_sequences(arm_obj, written, stash=None):
+    """([(stash entry, grid of animation indices)], [labels left out]) for `stash`, or for the
+    armature's own where it is None.
 
     An entry with a cell naming an animation no action being written carries is left out
     and named -- an export handed no actions, or the first few of a file's, writes only the
@@ -2483,7 +2484,7 @@ def plan_sequences(arm_obj, written):
     """
     cells, played = _Cells(arm_obj, written), dict(written)
     out, skipped = [], []
-    for k, s in enumerate(arm_obj.get("vtmb_sequences") or ()):
+    for k, s in enumerate(arm_obj.get("vtmb_sequences") or () if stash is None else stash):
         label = str(s.get("label") or "")
         blends = [[str(v) for v in col] for col in s.get("blends") or ()]
         hint = [list(col) for col in s.get("blend_index") or ()]
@@ -2545,6 +2546,35 @@ def plan_sequences(arm_obj, written):
     return out, skipped
 
 
+def _is_file_of_scene(m, arm_obj):
+    """Whether `m`, read from the armature's own file, is the file that the scene was imported
+    from or that an export recorded: each imported mesh has the file's SHA-256."""
+    digest = export_mod.mdl_digest(m.d)
+    return (export_mod._row_of_copy(m, arm_obj, export_mod.COPY_SEQS_KEY) is not None
+            or arm_obj.get(export_mod.WRITTEN_ANEW_KEY) == digest
+            or any(o.get(export_mod.DIGEST_KEY) == digest
+                   and not export_mod.is_of_other_import(o, arm_obj)
+                   for o in arm_obj.children_recursive))
+
+
+def _sequences_in_own_file(arm_obj, stash):
+    """The `mdl` sequence in the armature's own file for each entry of `stash`, or None. All
+    None where the file can't be read or isn't `_is_file_of_scene`."""
+    try:
+        m = mdl_mod.Mdl(str(arm_obj.get("vtmb_source") or ""))
+    except (OSError, ValueError, struct.error):
+        return [None] * len(stash)
+    if not _is_file_of_scene(m, arm_obj):
+        return [None] * len(stash)
+    d, at = build_mod.Desc(), struct.unpack_from("<i", m.d, 276)[0]
+    d.seqs = [build_mod.Rec(m.d[at + k * mdl_mod.SEQDESC_STRIDE:][:mdl_mod.SEQDESC_STRIDE], s.label)
+              for k, s in enumerate(m.seqs)]
+    of_rec = {id(rec): s for rec, s in zip(d.seqs, m.seqs)}
+    recs = export_mod.match_sequences(d, m, arm_obj, stash, export_mod.seq_tombstones(arm_obj),
+                                      [a.name for a in m.anims], {})[0]
+    return [of_rec.get(id(rec)) for rec in recs]
+
+
 def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""):
     """`arm["vtmb_sequences"]` written as the file's own sequences, in the stash's order.
 
@@ -2558,24 +2588,41 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""
     `spans` is {animation index: (first, last)}, the frames of its action each holds.
     `new_activity` is that of a sequence the scene added with none of its own.
 
-    Returns {"imported", "written", "added", "skipped", "events_outside", "srcs"}, the last
-    the "src" of the entry behind each sequence.
+    An import before 2026-12-24 stashed no activity weight and no box. They come from the
+    imported file, and "no_weight" has the labels of the sequences not found there.
+
+    Returns {"imported", "written", "added", "skipped", "events_outside", "no_weight", "srcs"},
+    the last the "src" of the entry behind each sequence.
     """
     export_mod.stamp_added_sequences(arm_obj)
     stash = list(arm_obj.get("vtmb_sequences") or ())
-    plan, skipped = plan_sequences(arm_obj, written)
+    plan, skipped = plan_sequences(arm_obj, written, stash)
     out = {"imported": len(stash), "written": len(plan), "skipped": skipped,
            "added": sum(bool(s.get("new")) for s, _grid in plan), "events_outside": [],
-           "srcs": [s.get("src") for s, _grid in plan]}
+           "no_weight": [], "srcs": [s.get("src") for s, _grid in plan]}
     if not plan:
         return out
+
+    def lacks_values(s):
+        return not s.get("new") and (s.get("weight") is None or s.get("box") is None)
+
+    in_file = {id(s): seq for s, seq in zip(stash, _sequences_in_own_file(arm_obj, stash))
+               } if any(lacks_values(s) for s, _grid in plan) else {}
     for s, grid in plan:
         rec = d.seqs[build_mod.add_sequence(d, str(s.get("label") or ""), grid[0][0])]
         struct.pack_into("<ii", rec.raw, mdl_mod.SEQ_GROUPSIZE, len(grid), len(grid[0]))
         struct.pack_into("<i", rec.raw, mdl_mod.SEQ_NUMBLENDS, len(grid) * len(grid[0]))
-        struct.pack_into("<i", rec.raw, mdl_mod.SEQ_ACTWEIGHT, int(s.get("weight", 1)))
-        if s.get("box"):
-            box = [float(x) for x in s["box"]]
+        weight, box = s.get("weight"), s.get("box")
+        if lacks_values(s):
+            was = in_file.get(id(s))
+            if was is None:
+                out["no_weight"].append(rec.name)
+            else:
+                weight = was.weight if weight is None else weight
+                box = [*was.bbmin, *was.bbmax] if box is None else box
+        struct.pack_into("<i", rec.raw, mdl_mod.SEQ_ACTWEIGHT, 1 if weight is None else int(weight))
+        if box:
+            box = [float(x) for x in box]
             struct.pack_into("<6f", rec.raw, mdl_mod.SEQ_BBMIN, *box)
             d.has_imported_boxes = True
             if rec is d.seqs[0]:
@@ -2979,7 +3026,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "anims": len(d.anims), "seqs": len(d.seqs),
             # Skipped: labels no written action reaches.
             "seqs_imported": seqs["imported"], "seqs_from_stash": seqs["written"],
-            "seqs_skipped": seqs["skipped"], "events_outside": seqs["events_outside"],
+            "seqs_skipped": seqs["skipped"], "seqs_no_weight": seqs["no_weight"],
+            "events_outside": seqs["events_outside"],
             "poseparams": len(d.poseparams),
             "includes": len(d.includes),
             "springs": len(d.springbones), "springs_written": d.springs_written,

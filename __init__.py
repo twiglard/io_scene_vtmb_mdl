@@ -4825,6 +4825,13 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                      "action being written carries and were left out: %s"
                         % (len(r["seqs_skipped"]), r["seqs_imported"],
                            blender_export.listed(r["seqs_skipped"])))
+        if r.get("seqs_no_weight"):
+            self.report({"WARNING"},
+                        "written with activity weight 1 and a box made from the scene: %s. An older "
+                        "version of the addon imported this scene and kept neither, and the file it "
+                        "imported is gone, may have been changed since, or has no such sequence. "
+                        "Import the model again to have both"
+                        % blender_export.listed(r["seqs_no_weight"]))
         nf = r.get("flexes") or 0
         if nf or r.get("flex_controllers") or r.get("eyeballs") or r.get("mouths"):
             self.report({"INFO"}, "%d flex%s over %d vertex record%s from the shape keys, "
