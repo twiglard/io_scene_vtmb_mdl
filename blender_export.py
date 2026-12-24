@@ -7234,8 +7234,8 @@ def stamp_file_digests(arm_obj, actions, written):
 
 
 def ignored_strips(arm_obj, actions):
-    """["name (scale 2, muted)"] for the NLA strips of `actions` whose scale or mute changes
-    what plays in Blender. A muted and locked track is where Blender stashes an action."""
+    """["name (scale 2, muted)"] for the NLA strips of `actions` whose settings change what
+    plays in Blender. A muted and locked track is where Blender stashes an action."""
     ad = arm_obj.animation_data
     out = []
     for track in ad.nla_tracks if ad else ():
@@ -7243,6 +7243,15 @@ def ignored_strips(arm_obj, actions):
             why = []
             if abs(strip.scale - 1.0) > 1e-4:
                 why.append("scale %.3g" % strip.scale)
+            if strip.use_reverse:
+                why.append("reversed")
+            if abs(strip.repeat - 1.0) > 1e-4:
+                why.append("repeated %.3g times" % strip.repeat)
+            if strip.action in actions and not (track.mute and track.lock):
+                first, last = action_frames(strip.action)
+                start, end = strip.action_frame_start, strip.action_frame_end
+                if start > first + 0.5 or end < last - 0.5:
+                    why.append("frames %g to %g of %d to %d" % (start, end, first, last))
             if strip.mute or track.mute and not track.lock:
                 why.append("muted")
             if why and strip.action in actions:

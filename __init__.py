@@ -886,8 +886,8 @@ def _report_ignored_strips(op, arm_obj, actions):
     strips = blender_export.ignored_strips(arm_obj, actions)
     if strips:
         op.report({"WARNING"},
-                  "each action is written by itself, at the speed of its keys, so the scale and "
-                  "the mute of these NLA strips change nothing in the file: %s"
+                  "each action is written by itself, as its keys are, so these settings of the "
+                  "NLA strips change nothing in the file: %s"
                   % blender_export.listed(strips))
 
 
