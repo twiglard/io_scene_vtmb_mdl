@@ -16,6 +16,7 @@ from its own inputs, which is the only honest number, since the corpus is a solv
 """
 
 import collections
+import math
 import struct
 
 HDR = 0x5c
@@ -39,6 +40,30 @@ def pair(a, c):
 
 def tri_edges(tris):
     return set(pair(t[i], t[(i + 1) % 3]) for t in tris for i in range(3))
+
+
+def sigmas_of_cut_edges(sigmas, tris, pos):
+    """`sigmas` and one for each pair of `tris` that a cut left without a mesh edge.
+
+    Blender divides the polygon beside a cut edge into triangles, and one of them can have the
+    two halves and the whole edge as its sides. The halves have copies of the edge's sigma.
+    """
+    opposite, out = {}, dict(sigmas)
+    for t in tris:
+        for i in range(3):
+            opposite.setdefault(pair(t[i], t[(i + 1) % 3]), []).append(t[(i + 2) % 3])
+    lacking = [(math.dist(pos[a], pos[b]), a, b) for a, b in opposite.keys() - out.keys()]
+    # Shortest first, since two cuts leave pairs with a half that is such a pair itself.
+    for length, a, b in sorted(lacking):
+        for m in opposite[a, b]:
+            half = out.get(pair(a, m))
+            u, v = math.dist(pos[a], pos[m]), math.dist(pos[m], pos[b])
+            # More than 120 degrees at `m`, which can have been moved since the cut.
+            if (half is not None and half == out.get(pair(m, b))
+                    and length ** 2 > u * u + v * v + u * v):
+                out[a, b] = half
+                break
+    return out
 
 
 # How far apart two model positions may be and still count as one seam's duplicates.  The

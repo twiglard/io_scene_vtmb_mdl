@@ -9914,7 +9914,8 @@ def cloth_sigma_edges(obj, pv, springs, ns0, pos, nth=0):
 
     `cloth.edge_keys` is the resolution and the import stamps the attribute through the same
     call, so a spring reaches the edge it was written to. 289 of the corpus's 30 623 group-0
-    springs reach none and are absent here, which leaves them the value the file holds.
+    springs reach none and are absent here, which leaves them the value the file holds, but
+    for one along an edge that was cut.
     `pv` names Blender vertices and `pos` is the file's position per Blender vertex. `nth` is
     `cloth.nth_cloth_name`'s here and in the two functions below.
     """
@@ -9925,8 +9926,18 @@ def cloth_sigma_edges(obj, pv, springs, ns0, pos, nth=0):
     buf = [0.0] * len(me.edges)
     att.data.foreach_get("value", buf)
     at = {cloth_mod.pair(*tuple(e.vertices)): e.index for e in me.edges}
-    keys, _missed = cloth_mod.edge_keys(pv, springs, ns0, pos, set(at))
-    return {q: buf[at[k]] for q, k in keys.items() if buf[at[k]] != cloth_mod.SIGMA_UNSET}
+    keys, missed = cloth_mod.edge_keys(pv, springs, ns0, pos, set(at))
+    out = {q: buf[at[k]] for q, k in keys.items() if buf[at[k]] != cloth_mod.SIGMA_UNSET}
+    lacking = {q: springs[q][:2] for q in missed if max(springs[q][:2]) < len(pv)}
+    if lacking:
+        near = cloth_mod.adjacency([s[:2] for s in springs[:ns0]], len(pv))
+        given = cloth_mod.sigmas_of_cut_edges(
+            {cloth_mod.pair(*springs[q][:2]): s for q, s in out.items()},
+            [(a, b, w) for a, b in lacking.values() for w in near[a] & near[b]],
+            [tuple(me.vertices[v].co) for v in pv])
+        out.update((q, given[cloth_mod.pair(*ab)]) for q, ab in lacking.items()
+                   if cloth_mod.pair(*ab) in given)
+    return out
 
 
 # The addon version at or past which `vtmb_pinned` holds pv[:numfixed]. Before 2026-09-12 the
@@ -10328,6 +10339,7 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     if per_edge:
         per_edge = {cloth_mod.pair(index[of[a]], index[of[b]]): s
                     for (a, b), s in per_edge.items() if of[a] in index and of[b] in index}
+        per_edge = cloth_mod.sigmas_of_cut_edges(per_edge, faces, [co[vertex[j]] for j in pv])
         if stamps and per_edge:
             # An edge a cut made has none, and takes the highest as in `cloth.rebuild`.
             highest = max(per_edge.values())
