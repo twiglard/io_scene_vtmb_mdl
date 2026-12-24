@@ -1224,8 +1224,7 @@ def _hull_points(context, arm_obj, bone, whole):
     solid is (`blender_export.first_frame_moves`). For a bone of a prop, each vertex is posed
     by its own weights so too, then taken back through the bone's pose, which the export
     applies to the whole hull."""
-    hulled = {o.parent_bone for o in blender_export.hull_objects(arm_obj)
-              if o.parent_type == "BONE"}
+    hulled = {blender_export.hull_bone(o) for o in blender_export.hull_objects(arm_obj)}
     mine = None
     if not whole:
         mine, todo = set(), [bone]
@@ -1301,6 +1300,8 @@ def _hull_mesh(pts, label):
 
 
 def _swap_mesh(obj, mesh, label):
+    """Gives the hull `obj` the mesh `mesh`, whose points are in its solid's space."""
+    mesh.transform(blender_export.hull_matrix(obj).inverted_safe())
     was, obj.data = obj.data, mesh
     if was.users == 0:
         bpy.data.meshes.remove(was)
@@ -1309,8 +1310,7 @@ def _swap_mesh(obj, mesh, label):
 
 def _hulled_ancestor(arm_obj, bone):
     """The hull object of `bone`'s nearest ancestor that has one, else None."""
-    by_bone = {o.parent_bone: o for o in blender_export.hull_objects(arm_obj)
-               if o.parent_type == "BONE"}
+    by_bone = {blender_export.hull_bone(o): o for o in blender_export.hull_objects(arm_obj)}
     b = bone.parent
     while b is not None and b.name not in by_bone:
         b = b.parent
@@ -1339,7 +1339,8 @@ def _solid_without_hull(context, arm_obj, bone):
     if of:
         k = min(of)
     elif len(solids) == 1 and labels[0] not in {b.name.lower() for b in m.bones} and not any(
-            o.parent_type == "BONE" for o in blender_export.hull_objects(arm_obj)):
+            blender_export.hull_bone(o) is not None
+            for o in blender_export.hull_objects(arm_obj)):
         k = 0
     else:
         return None
@@ -1378,10 +1379,10 @@ class VTMB_OT_add_hull_from_weights(bpy.types.Operator):
                                    "first" % context.active_bone.name)
             return {"CANCELLED"}
         prop = next((o for o in blender_export.hull_objects(arm_obj)
-                     if o.parent_type != "BONE"), None) if self.whole else None
+                     if blender_export.hull_bone(o) is None), None) if self.whole else None
         pts = _hull_points(context, arm_obj, None if prop else bone, self.whole)
         old = prop or next((o for o in blender_export.hull_objects(arm_obj)
-                            if o.parent_type == "BONE" and o.parent_bone == bone.name), None)
+                            if blender_export.hull_bone(o) == bone.name), None)
         label = old.data.name if prop else "%s.collision.%s" % (arm_obj.name, bone.name)
         mesh, n, err = _hull_mesh(pts, label)
         if mesh is None:
@@ -1421,7 +1422,7 @@ class VTMB_OT_add_hull_from_weights(bpy.types.Operator):
         up = _hulled_ancestor(arm_obj, bone)
         if up is None:
             return
-        name = up.parent_bone
+        name = blender_export.hull_bone(up)
         stamp = up.get(HULL_STAMP)
         if stamp is None or stamp != _hull_stamp(up):
             self.report({"WARNING"}, "%s still holds the faces of %s, which now has a hull of "
@@ -1458,7 +1459,7 @@ class VTMB_OT_check_hull(bpy.types.Operator):
         obj = context.object
         if obj.mode == "EDIT":
             obj.update_from_editmode()
-        scale = float((obj.parent or obj).get("vtmb_scale", 1.0) or 1.0)
+        scale = float((owning_armature(obj) or obj).get("vtmb_scale", 1.0) or 1.0)
         try:
             surf, dents = blender_export.hull_surface(obj, scale)
         except blender_export.SceneRefused as e:
@@ -1500,10 +1501,9 @@ def phy_value_default(obj, key):
     if key == "totalmass":
         return blender_export.PHY_TOTALMASS
     if key == "mass":
-        arm = obj.parent
-        scale = float(arm.get("vtmb_scale", 1.0) or 1.0) if arm is not None else 1.0
-        share = (blender_export.hull_mass_share(arm, obj, scale)
-                 if arm is not None and arm.type == "ARMATURE" else None)
+        arm = owning_armature(obj)
+        share = None if arm is None else blender_export.hull_mass_share(
+            arm, obj, float(arm.get("vtmb_scale", 1.0) or 1.0))
         return 1.0 if share is None else share
     return HULL_SEEDS[key]
 
@@ -1612,8 +1612,8 @@ def draw_hull(lay, obj):
     joint's nine limits, in degrees about the child bone's own axes."""
     k = obj.get("vtmb_phy_solid")
     lay.label(text="%s on %s" % ("solid %d" % k if k is not None else "new solid",
-                                 obj.parent_bone if obj.parent_type == "BONE"
-                                 else "the armature, model space"), icon="BONE_DATA")
+                                 blender_export.hull_bone(obj)
+                                 or "the armature, model space"), icon="BONE_DATA")
     if k is not None and obj.get("vtmb_phy_replaces"):
         lay.label(text="replaces the file's hull of %r, deleted; its values are kept"
                   % obj.get("vtmb_phy_name", ""), icon="INFO")

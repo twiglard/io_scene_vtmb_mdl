@@ -6684,7 +6684,7 @@ def solids_by_name(source, arm_obj, content):
     except phy_mod.PhyError:
         return {}
     return {(o, "vtmb_phy_solid"): next((names.index(n) for n in (
-        str(o.get("vtmb_phy_name")).lower(), o.parent_bone.lower()) if n in names), -1)
+        str(o.get("vtmb_phy_name")).lower(), (hull_bone(o) or "").lower()) if n in names), -1)
         for o in hull_objects(arm_obj)}
 
 
@@ -13842,18 +13842,62 @@ JOINT_KEYS = tuple(a + k for a in "xyz" for k in ("min", "max", "friction"))
 PHY_TOTALMASS = 1.0
 
 
+def _child_of_armature(obj):
+    """`obj` or the nearest object above it that is parented to an armature, or None."""
+    while obj is not None and (obj.parent is None or obj.parent.type != "ARMATURE"):
+        obj = obj.parent
+    return obj
+
+
 def hull_objects(arm_obj):
-    """The armature's collision hulls: its mesh children carrying `vtmb_phy_hull`."""
-    return sorted((o for o in arm_obj.children
-                   if o.type == "MESH" and o.get("vtmb_phy_hull")), key=lambda o: o.name)
+    """The armature's collision hulls: the meshes with `vtmb_phy_hull` parented to it, or to
+    an object below it."""
+    return sorted((o for o in arm_obj.children_recursive
+                   if o.type == "MESH" and o.get("vtmb_phy_hull")
+                   and _child_of_armature(o).parent == arm_obj), key=lambda o: o.name)
+
+
+def hull_bone(obj):
+    """The name of the bone a hull's solid is on, or None: the one it is parented to. A hull
+    parented to another object keeps the bone of the solid it was imported as, and one with
+    no such bone has that of the nearest object above it that is on one."""
+    top = _child_of_armature(obj)
+    if top is None:
+        return None
+    solid = "" if top == obj else str(obj.get("vtmb_phy_name") or "").lower()
+    own = next((pb.name for pb in top.parent.pose.bones if solid
+                and str(pb.get("vtmb_bone_name") or pb.name).lower() == solid), None)
+    return top.parent_bone if own is None and top.parent_type == "BONE" else own
 
 
 def hull_matrix(obj):
-    """A hull's matrix into its solid's space: its bone's for a bone child, read as
-    `bone_space` reads an empty, else the armature's."""
-    if obj.parent_type == "BONE":
-        return bone_space(obj)
-    return obj.matrix_parent_inverse @ obj.matrix_basis
+    """A hull's matrix into the rest space of its `hull_bone`, else the armature's. A bone
+    child's is read as `bone_space` reads an empty."""
+    from . import blender_scratch as scratch_mod
+    top, out = _child_of_armature(obj), mathutils.Matrix()
+    up = obj
+    while top is not None and up != top:
+        out, up = up.matrix_parent_inverse @ up.matrix_basis @ out, up.parent
+    out = (bone_space(up) if up.parent_type == "BONE"
+           else up.matrix_parent_inverse @ up.matrix_basis) @ out
+    name, on = hull_bone(obj), up.parent_bone if up.parent_type == "BONE" else None
+    if up == obj:
+        return out
+    bones = up.parent.data.bones
+    if name != on:
+        if on is not None and on in bones:
+            out = bones[on].matrix_local @ out
+        out = bones[name].matrix_local.inverted() @ out
+    # Each parent's product rounds to single precision, which is no move of the hull.
+    co = _mesh_co(obj.data)
+    is_moved = any(abs(a - b) > scratch_mod.HOME_TOL for a, b in zip(_moved_points(out, co), co))
+    return out if is_moved else mathutils.Matrix()
+
+
+def _hull_place_text(obj):
+    """Where a hull on no bone is, to follow "is a collision hull "."""
+    return ("on the armature itself" if obj.parent.type == "ARMATURE" else
+            "parented to %r, which is on no bone" % obj.parent.name)
 
 
 def loose_parts(mesh):
@@ -14071,7 +14115,7 @@ def _mesh_local_choice(obj):
 def _pick_hull_on_bone(hulls):
     """The one of `hulls`, all on one bone, that the user picks to write as its solid."""
     names = [h.name for h in hulls]
-    bone = hulls[0].parent_bone
+    bone = hull_bone(hulls[0])
     if len(names) == 2:
         text = ("%s and %s are both collision hulls on bone %r, and the engine finds a "
                 "bone's solid by name, first match winning: delete one of the two"
@@ -14138,14 +14182,14 @@ NO_SOLID_TEXT = "that part of the body has no collision and no ragdoll segment o
 def _ask_hull_bone_missing(obj, bones_gone):
     """Asks about a hull on a bone the armature has not got. `bones_gone` are the deleted
     bones, by the file's names, which an import names a hull for in `vtmb_phy_name`."""
-    imported = str(obj.get("vtmb_phy_name") or "").lower()
-    deleted = (obj.parent_bone in bones_gone or imported == obj.parent_bone.lower()
+    imported, bone = str(obj.get("vtmb_phy_name") or "").lower(), hull_bone(obj)
+    deleted = (bone in bones_gone or imported == bone.lower()
                or imported in {b.lower() for b in bones_gone})
     _ask_about_hull(
         "hull_bone_not_in_armature", obj,
         "%s is a collision hull on bone %r, %s. A solid is named for its bone: parent the "
         "hull to one (Ctrl+P > Bone) to keep it. Without it %s"
-        % (obj.name, obj.parent_bone, "which was deleted in the scene" if deleted else
+        % (obj.name, bone, "which was deleted in the scene" if deleted else
            "which the armature has not got", NO_SOLID_TEXT))
 
 
@@ -14342,11 +14386,9 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             and solids[0].get("name", "").lower() not in
             {b.lower() for b in getattr(m, "gone", ())})
     for o in hull_objects(arm_obj):
-        fb = None
-        if o.parent_type == "BONE":
-            fb = names.get(o.parent_bone)
-        k = ordinals.get(o.name)
-        if o.parent_type == "BONE" and fb is None:
+        bone = hull_bone(o)
+        fb, k = names.get(bone), ordinals.get(o.name)
+        if bone is not None and fb is None:
             if k is not None:
                 gone_bone.add(k)
             else:
@@ -14535,9 +14577,8 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
         if fb is None:
             _ask_about_hull(
                 "hull_not_parented_to_bone", o,
-                "%s is a collision hull parented to the armature itself, and a solid is "
-                "named for its bone: parent it to one (Ctrl+P > Bone)"
-                % o.name)
+                "%s is a collision hull %s, and a solid is named for its bone: parent it to "
+                "one (Ctrl+P > Bone)" % (o.name, _hull_place_text(o)))
             continue
         if fb.lower() in taken:
             _ask_about_hull(
@@ -14765,12 +14806,12 @@ def hull_mass_share(arm_obj, obj, scale=1.0):
     objs = [o for o in hull_objects(arm_obj) if o == obj or not o.get("vtmb_phy_left_out")]
     total = float(arm_obj.get("vtmb_phy_totalmass", PHY_TOTALMASS))
     try:
-        if obj.parent_type != "BONE":
+        if hull_bone(obj) is None:
             vol = phy_mod.surface_volume(hull_surface(obj, scale)[0])
             return phy_mod.masses([vol], [1.0], total)[0]
         at = {b.name: k for k, b in enumerate(arm_obj.data.bones)}
-        bone = sorted((at.get(o.parent_bone, -1), o) for o in objs
-                      if o.parent_type == "BONE")
+        bone = sorted((at.get(hull_bone(o), -1), o) for o in objs
+                      if hull_bone(o) is not None)
         vols = [phy_mod.surface_volume(hull_surface(o, scale)[0]) for _k, o in bone]
     except (SceneRefused, phy_mod.PhyError, AttributeError):
         return None
@@ -14816,6 +14857,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
     objs = _without_left_out(hull_objects(arm_obj))
     if not objs:
         return None
+    bones = {o: hull_bone(o) for o in objs}
     where, data = donor_phy(source, content) if source else (None, None)
     gone, edit = [], {}
     if data is not None:
@@ -14842,21 +14884,20 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
     pieces = [o for o in objs if o.get("vtmb_phy_piece")]
     body = [o for o in objs if o not in pieces]
     # The one hull of an imported prop is its body on a bone too, as `read_hulls` has it.
-    on_bone = (len(body) == 1 and body[0].parent_type == "BONE" and body[0].parent_bone in at
-               and is_prop(arm_obj, content))
-    if pieces and len(body) == 1 and (on_bone or body[0].parent_type != "BONE"):
+    on_bone = len(body) == 1 and bones[body[0]] in at and is_prop(arm_obj, content)
+    if pieces and len(body) == 1 and (on_bone or bones[body[0]] is None):
         _hull_pieces.update(o.name for o in pieces)
         objs = body
     else:
         pieces = []
-    whole = objs if on_bone and len(objs) == 1 else [
-        o for o in objs if o.parent_type != "BONE"]
+    whole = objs if on_bone and len(objs) == 1 else [o for o in objs if bones[o] is None]
     if len(whole) > 1 and len(whole) == len(objs):
         names = [o.name for o in whole]
         got = ask("several_hulls_on_armature", arm_obj.name,
-                  "%s are collision hulls on the armature itself, and a single-body prop's "
-                  ".phy has one solid: parent them to bones (Ctrl+P > Bone), or delete all "
-                  "but one" % listed(names),
+                  "%s are collision hulls on %s, and a single-body prop's .phy has one solid: "
+                  "parent them to bones (Ctrl+P > Bone), or delete all but one"
+                  % (listed(names), "the armature itself" if all(
+                      o.parent == arm_obj for o in whole) else "no bone"),
                   [(n, "Write %s as the prop's one solid" % n,
                     "%s is written as the .phy's one solid, %s left out of the .phy but kept "
                     "in the scene, and the rest as the scene has it"
@@ -14868,11 +14909,11 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
         _leave_out(o for o in whole if o.name != got)
         objs = whole = [whole[names.index(got)]]
     if whole and len(objs) > 1:
-        text = ("%s is a collision hull on the armature itself, a single-body prop's one "
-                "solid, beside %d other hull%s: parent it to a bone (Ctrl+P > Bone), or "
-                "delete the others"
-                % (whole[0].name, len(objs) - 1, "" if len(objs) == 2 else "s"))
-        on_bones = [o for o in objs if o.parent_type == "BONE"]
+        text = ("%s is a collision hull %s, a single-body prop's one solid, beside %d other "
+                "hull%s: parent it to a bone (Ctrl+P > Bone), or delete the others"
+                % (whole[0].name, _hull_place_text(whole[0]), len(objs) - 1,
+                   "" if len(objs) == 2 else "s"))
+        on_bones = [o for o in objs if bones[o] is not None]
         choices = []
         if len(whole) == 1:
             choices.append(("armature_hull", "Write the armature's hull alone",
@@ -14880,8 +14921,8 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
                             "on bones are left out" % whole[0].name))
         if on_bones:
             choices.append(("bone_hulls", "Write the hulls on bones",
-                            "The hulls on the armature itself are left out, and the hulls on "
-                            "bones are written as the ragdoll's solids"))
+                            "The hulls on no bone are left out, and the hulls on bones are "
+                            "written as the ragdoll's solids"))
         if ask("hull_on_armature_beside_others", whole[0].name, text,
                choices) == "armature_hull":
             _leave_out(on_bones)
@@ -14895,11 +14936,10 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
                 if pieces or on_bone else {})
         try:
             more, dents = _piece_ledges(
-                [(p, p.parent_bone if p.parent_type == "BONE" else None) for p in pieces],
-                scale, pose, _no_phy_choice())
+                [(p, bones[p]) for p in pieces], scale, pose, _no_phy_choice())
             surf, bad = hull_surface(o, scale, with_dents_filled=True,
                                      phy_choice=_no_phy_choice(),
-                                     move=pose[o.parent_bone] if on_bone else None, pieces=more)
+                                     move=pose[bones[o]] if on_bone else None, pieces=more)
         except _HullsNotWritten:
             return None
         dents += [(o.name, n, c) for n, c in bad]
@@ -14928,7 +14968,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
                 "objects": [o.name], "gone": gone}
     on_bone = {}
     for o in objs:
-        k = at.get(o.parent_bone)
+        k = at.get(bones[o])
         if k is None:
             _ask_hull_bone_missing(o, bones_gone)
             continue
@@ -15296,7 +15336,7 @@ def restamp_hulls(arm_obj, data, ordinals):
             o["vtmb_phy_solid"] = k
         elif "vtmb_phy_solid" in o:
             del o["vtmb_phy_solid"]
-            if o.parent_type == "BONE" and o.parent_bone not in arm_obj.data.bones:
+            if hull_bone(o) not in (None, *arm_obj.data.bones.keys()):
                 dropped.append(o)
         if k is not None and k < len(solids) and (
                 o.name in stamped or not o.get("vtmb_phy_name")):
