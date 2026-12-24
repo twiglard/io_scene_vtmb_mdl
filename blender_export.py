@@ -4012,8 +4012,10 @@ def widen_skin_table(d, arm_obj):
     return len(d.skin[0]) - w
 
 
-def renamed_model(obj):
+def renamed_model(obj, written=()):
     """The name Blender now gives the mesh datablock of `obj`, or None where nobody renamed it.
+    The number of a copied or appended datablock is Blender's, and it stays where another of
+    the objects `written` came from the same model, since each needs a name.
 
     The import puts `mstudiomodel_t.name` on the datablock and stashes both what the file
     said and what Blender actually assigned, because Blender caps a datablock name at 63
@@ -4023,7 +4025,14 @@ def renamed_model(obj):
     is a mesh the user put on the object, is left alone rather than guessed at.
     """
     me = _scene_mesh(obj)
-    return me.name if me.get("vtmb_model_label") not in (None, me.name) else None
+    label = me.get("vtmb_model_label")
+    if label in (None, me.name):
+        return None
+    name, number = re.fullmatch(r"(.*?)(\.\d{3})?", me.name, re.DOTALL).groups()
+    if number and name == re.sub(r"\.\d{3}$", "", label) and not any(
+            o != obj and o.get("vtmb_model") == obj.get("vtmb_model") for o in written):
+        return None
+    return me.name
 
 
 def renamed_models(m, source):

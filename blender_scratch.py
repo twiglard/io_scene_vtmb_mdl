@@ -1292,7 +1292,7 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
             meshes = [(slot, cverts, cfaces)]
         if meshes:
             old_name = obj.get("vtmb_model") or obj.name + ".smd"
-            new_name = export_mod.renamed_model(obj)
+            new_name = export_mod.renamed_model(obj, mesh_objs)
             model = (export_mod.model_name_in_file_letters(old_name) if new_name is None
                      else export_mod._model_name_within_field(new_name))
             nv = sum(len(v) for _m, v, _f in meshes)
