@@ -10850,15 +10850,13 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
                         % preset)
             continue
         p = cloth_mod.PRESETS[preset] if preset else None
-        # The panel's own number first, then the preset it names, then what the file
-        # already holds. A preset's `sigma` is a mean over a whole garment's objects and
-        # is not this object's number, so it is never a source here.
-        want_scale = obj.get("vtmb_cloth_scale")
-        if want_scale is None:
-            want_scale = p.scale if p else scale_f
-        want_slack = obj.get("vtmb_cloth_slack")
-        if want_slack is None:
-            want_slack = p.s if p else r.slack
+        # The panel's own number first, then the preset it names, then the panel's fallbacks:
+        # the import stamps numbers or a preset with the box. A preset's `sigma` is a mean over
+        # a whole garment's objects and is not this object's number, so it is never a source here.
+        want_scale, want_slack = obj.get("vtmb_cloth_scale"), obj.get("vtmb_cloth_slack")
+        if p or "vtmb_cloth" in obj:
+            _sigma, want_slack, want_scale = cloth_mod.resolve(preset, None, want_slack,
+                                                               want_scale)
         want_sigma = obj.get("vtmb_cloth_sigma")
         if want_scale is not None and abs(float(want_scale) - scale_f) > CLOTH_TOL:
             e["scale"] = (scale_f, float(want_scale))

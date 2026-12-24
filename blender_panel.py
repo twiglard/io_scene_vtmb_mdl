@@ -781,8 +781,9 @@ def _preset_names():
 
 def _cloth_preset_items(self, context):
     del _PRESET_ITEMS[:]
-    _PRESET_ITEMS.append(("", "None", "The three numbers come from the overrides below, "
-                                      "or from cloth.resolve's own fallbacks"))
+    # An item with an empty identifier is drawn as a heading, which can't be picked.
+    _PRESET_ITEMS.append(("NONE", "None", "The three numbers come from the overrides below. "
+                                          "Without them they are 1, 0.5 and 1"))
     _PRESET_ITEMS.extend((k, k, "") for k in sorted(blender_scratch.cloth_mod.PRESETS))
     return _PRESET_ITEMS
 
