@@ -138,6 +138,8 @@ class Question(SceneRefused):
 
 
 answers = {}
+# The answers the scene remembers, used only where the question offers them.
+remembered_answers = {}
 _ignored_stale_objects = set()
 # Pointers of the mesh objects with no faces that the running export writes as if deleted.
 _faceless_objects_left_out = set()
@@ -173,18 +175,18 @@ def _scene_mesh(obj):
 
 
 def ask(site, instance, text, choices):
-    """The value `answers` holds for this instance of the site, else the site's own when it
-    is one of `choices`, else raises `Question` with `text`. A name picked for one instance
-    and remembered for the site is not among another instance's choices."""
+    """The value `answers` holds for this instance of the site, else the site's own or the one
+    remembered when it is one of `choices`, else raises `Question` with `text`. A name picked
+    for one instance and remembered for the site is not among another instance's choices."""
     key = site if instance is None else "%s/%s" % (site, instance)
-    got = answers.get(key)
-    if got is None and answers.get(site) in [c[0] for c in choices]:
-        got = answers[site]
+    got, offered = answers.get(key), [c[0] for c in choices]
+    if got is None:
+        got = next((x for x in (answers.get(site), remembered_answers.get(key),
+                                remembered_answers.get(site)) if x in offered), None)
     if got is None:
         raise Question(site, key, text, choices)
-    if got not in [c[0] for c in choices]:
-        raise SceneRefused("%s: the answer %r is none of %s"
-                           % (text, got, ", ".join(c[0] for c in choices)))
+    if got not in offered:
+        raise SceneRefused("%s: the answer %r is none of %s" % (text, got, ", ".join(offered)))
     return got
 
 
@@ -11121,7 +11123,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                     continue
                 a = index.get(name, -1)
                 if a < 0:
-                    ask("blend_animation_not_in_file", rec.name,
+                    ask("blend_animation_not_in_file", "%s/%s" % (rec.name, name),
                         "sequence %r blends animation %r, which the file does not have"
                         % (rec.name, name),
                         [("keep", "Keep the file's animation in that cell",
@@ -11334,7 +11336,7 @@ def _apply_seq_tail(rec, s, labels, bones):
         # a Blender ID property array is neither a list nor a tuple
         v = list(v) if hasattr(v, "__len__") and not isinstance(v, (str, bytes)) else [v]
         if len(v) != struct.calcsize(fmt) // 4:
-            ask("sequence_field_wrong_count", rec.name,
+            ask("sequence_field_wrong_count", "%s/%s" % (rec.name, key),
                 "sequence %r: %s in the armature's custom property vtmb_sequences takes %d "
                 "number(s), and the scene has %d. Importing the model again sets it back"
                 % (rec.name, key, struct.calcsize(fmt) // 4, len(v)),
@@ -11362,7 +11364,7 @@ def _apply_seq_tail(rec, s, labels, bones):
         out = []
         for name in al:
             if str(name) not in labels:
-                ask("autolayer_label_not_in_file", rec.name,
+                ask("autolayer_label_not_in_file", "%s/%s" % (rec.name, name),
                     "sequence %r auto-layers %r, which the file has no sequence called"
                     % (rec.name, str(name)),
                     [("leave", "Leave that entry out",
@@ -11410,7 +11412,7 @@ def _apply_knockbacks(rec, kbs, bones):
         name = str(src.get("bone") or "")
         at = bones.get(name)
         if name not in bones:
-            ask("knockback_bone_not_in_file", rec.name,
+            ask("knockback_bone_not_in_file", "%s/%d" % (rec.name, k),
                 "knockback %d of sequence %r drives bone %r, which the file has not got and "
                 "the scene did not delete. A sequence keeps the names the imported file gave "
                 "its bones, so this comes from another model's sequence, or from a bone renamed "
@@ -11440,13 +11442,13 @@ def _apply_knockbacks(rec, kbs, bones):
                 at = g * 4 + t
                 allowed = t < min(abs(counts[g]), 4)
                 if bool(txt) and not allowed:
-                    ask("knockback_activity_past_count", rec.name,
+                    ask("knockback_activity_past_count", "%s/%d/%d" % (rec.name, k, at),
                         "knockback %d of sequence %r names activity %r in slot %d of group "
                         "%d, which its own count of %d does not reach"
                         % (k, rec.name, str(txt), t, g, counts[g]),
-                        [("leave", "Leave out the names past the count",
-                          "Each name past its group's count is written as none, which the "
-                          "game never reads, and the rest as the scene has it")])
+                        [("leave", "Leave out that name",
+                          "The slot is written with no name, which the game never reads, "
+                          "and the rest as the scene has it")])
                 v = str(txt) or None if allowed else None
                 if flat[at] != v:
                     n += 1
@@ -11460,11 +11462,11 @@ def _events_within_field(events, label):
     with its terminator cut to them, after asking."""
     limit = mdl_mod.EVENT_OPTIONS_LEN - 1
     out = []
-    for e in events:
+    for k, e in enumerate(events):
         opt = str(e.get("options") or "").encode("latin1", "replace")
         if len(opt) > limit:
             cut = opt[:limit].decode("latin1")
-            ask("event_options_too_long", label,
+            ask("event_options_too_long", "%s/%d" % (label, k),
                 "sequence %r: event %d options is %d bytes and the field holds %d plus a "
                 "terminator" % (label, int(e.get("event") or 0), len(opt), limit),
                 [("cut", "Write the options cut to %d bytes" % limit,

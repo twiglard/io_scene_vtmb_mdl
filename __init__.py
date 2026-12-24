@@ -1309,14 +1309,15 @@ def _remembered(context):
 
 
 def _set_answers(op, context):
-    """Puts the remembered answers and the operator's own into blender_export.answers."""
+    """Hands `blender_export` the operator's answers and the ones the scene remembers."""
     if op.forget_answers and _ANSWERS_KEY in context.scene:
         del context.scene[_ANSWERS_KEY]
     try:
         given = json.loads(op.answers) if op.answers else {}
     except ValueError:
         given = {}
-    blender_export.answers = dict(_remembered(context), **given)
+    blender_export.answers = given
+    blender_export.remembered_answers = _remembered(context)
 
 
 def _op_values(op):
@@ -2566,6 +2567,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             return {"CANCELLED"}
         finally:
             blender_export.answers = {}
+            blender_export.remembered_answers = {}
             blender_export.picked_model_objects.clear()
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
@@ -4244,6 +4246,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             return {"CANCELLED"}
         finally:
             blender_export.answers = {}
+            blender_export.remembered_answers = {}
         _report_unfitted(self, r.get("unfitted"))
         _report_unkeepable(self, r.get("unkeepable"))
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
