@@ -6836,12 +6836,11 @@ def from_another_file(act, source):
 
 
 def is_left_out(act, source, m):
-    """`from_another_file` for the donor `m` read from `source`, or None. In a copy of the
-    armature's file, an action of that file is left out only where its animation is gone."""
-    if m is None or stamped_anim_names(m) is None or not from_another_file(act, source):
-        return from_another_file(act, source)
-    return (not same_file(act["vtmb_source"], m.exported_armature.get("vtmb_source"))
-            or slot_in_donor(m, act) is None)
+    """`from_another_file` for the donor `m` read from `source`, or None. A copy of the
+    armature's file takes that file's actions."""
+    return from_another_file(act, source) and (
+        m is None or stamped_anim_names(m) is None
+        or not same_file(act["vtmb_source"], m.exported_armature.get("vtmb_source")))
 
 
 def is_imported_for(act, arm_obj):
@@ -7443,9 +7442,11 @@ def match_indices(anim_names, source, arm_obj=None, added=None):
             j = renamed_slot(anim_names, act, arm_obj, added)
             if j is not None:
                 stamped.setdefault(j, []).append(act)
-            elif (act.get("vtmb_anim_name") in anim_names
-                  and same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source"))):
-                unwritten.append((act["vtmb_anim_name"], act.name, None))
+            elif same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source")):
+                if act.get("vtmb_anim_name") in anim_names:
+                    unwritten.append((act["vtmb_anim_name"], act.name, None))
+                else:
+                    loose.append(act)
             continue
         if not same_file(act.get("vtmb_source"), source):
             continue
@@ -15467,6 +15468,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         spans[i] = span
         if added_names[action] != action.name:
             renumbered[action.name] = i
+        if is_copy and action.get("vtmb_anim_name"):
+            renumbered[action["vtmb_anim_name"]] = i
     scene["sequences"], scene["blends_out_of_range"], scene["seqlist"] = apply_sequences(
         d, m, arm_obj, anim_names + [r.name for r in d.anims[len(anim_names):]],
         {**played_by, **new_actions}, spans, renumbered)
