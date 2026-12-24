@@ -3686,6 +3686,9 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     spec = obj.get("vtmb_meshes")
     tags = rows = None
     unstamped = scratch_mod.unstamped_vertices(me)
+    # Before the tags change, which `stamped_particles` reads.
+    was_on = [scratch_mod.stamped_particles(obj, nth)
+              for nth in range(sum(c.row == 0 for c in mo.cloths))] if first else []
     if runs is None:
         # `vtmb_orig_co` moves with the mesh being written, which can be a copy of `me`.
         ident = scratch_mod.identity_map(obj, obj.data)
@@ -3777,12 +3780,24 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
             blender_import.stamp_cloth_faces(me, [
                 {b for b, js in copies.items() if not vs.isdisjoint(js)}
                 for vs in blender_import.vertices_by_cloth(mo)])
-        for nth in range(sum(c.row == 0 for c in mo.cloths)):
+        for nth, was in enumerate(was_on):
             stamps, side = (scratch_mod._point_ints(me, cloth_mod.nth_cloth_name(name, nth))
                             for name in ("vtmb_cloth_particle", "vtmb_cloth_side"))
+            hanging = _stamps_of_unpinned_parts(obj, was, copies, blender_import.
+                                                cloth_particle_stamps(mo, len(verts), nth))
             # One merged from several keeps the stamps it has for them all: a particle, no side.
-            _restamp_cloth(me, mo, len(verts), nth, copies, None if runs is not None else {
-                b for b in copies if not stamps or not side or side[b] or not stamps[b]})
+            _restamp_cloth(me, mo, len(verts), nth, copies, {
+                b for b in copies if b not in hanging and (
+                    runs is not None or not stamps or not side or side[b] or not stamps[b])})
+            _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "value", 1,
+                        {b: b for b in hanging}, {b: [s] for b, s in hanging.items()})
+            key = cloth_mod.nth_cloth_name(HOME_PARTICLE_KEY, nth)
+            if hanging and key in obj:
+                in_file = list(obj[key])
+                for b, s in hanging.items():
+                    for j in copies[b]:
+                        in_file[j] = s
+                obj[key] = in_file
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
     if me.attributes.get(MODEL_ATTR) is not None:
         number = model_number(digest, obj["vtmb_index"])
@@ -3931,6 +3946,24 @@ def _stamp_weights(me, own, verts):
     _set_points(me, SKIN_ATTR, "color", 4, own, [[float(b) for b in v.bones] for v in verts])
     _set_points(me, WEIGHT_ATTR, "color", 4, own, [v.weights for v in verts])
     _set_points(me, COUNT_ATTR, "value", 1, own, [[v.numbones] for v in verts])
+
+
+def _stamps_of_unpinned_parts(obj, was, copies, stamps):
+    """{vertex: stamp} for each part of the cloth `was`, `stamped_particles`' before this export,
+    that the file has no particle for, since no pin held it. With them an export after it is
+    joined back makes it cloth again. They are past the numbers `stamps` has for the file's."""
+    from . import blender_scratch as scratch_mod
+    in_file = {b for b, js in copies.items() if any(stamps[j] for j in js)}
+    if not was or all(b in in_file or was[b] == 0 for b in copies):
+        return {}
+    out, number = {}, max(stamps)
+    for part in scratch_mod.cloth_parts(obj, was):
+        if len(part) < 3 or any(not in_file.isdisjoint(vs) for vs in part):
+            continue
+        for vs in part:
+            number += 1
+            out.update((v, number) for v in vs if v in copies)
+    return out
 
 
 def _restamp_cloth(me, mo, nvert, nth, copies, only=None):
@@ -5321,9 +5354,10 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         edits["deleted"] -= len(verts)
     drop_cloth = drop_flexes = False
     # A cloth object `author_cloth` made from this mesh can be made from it again.
-    remake = bool(remake_cloth and mr.extra.get("cloth")
-                  and (obj.get("vtmb_cloth_generated") or is_cloth_moved)
-                  and obj.get("vtmb_cloth"))
+    remake = bool(remake_cloth and mr.extra.get("cloth") and obj.get("vtmb_cloth")
+                  and (obj.get("vtmb_cloth_generated") or is_cloth_moved
+                       or scratch_mod.has_pinned_part_file_lacks(
+                           obj, _num_particles(mr.extra["cloth"]))))
     cloth = None if remake else mr.extra.get("cloth")
     asked = None
     problems, new_faces = [], ""
@@ -9532,12 +9566,16 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
         place[vi]: stamps[vi] for vi in vertex
         if stamps and stamps[vi] not in not_free and place[vi] not in pin_places})
     on_cloth = scratch_mod.vertices_on_any_cloth(obj)
+    stamped_at = _find_by_position({place[vi]: stamps[vi] for vi in vertex
+                                    if stamps and stamps[vi]})
 
     def key_of(vi):
         stamp = stamps and stamps[vi]
+        if stamp is None:
+            return stamped_at(place[vi]) or place[vi]
         if stamp == 0 and vi not in on_cloth:
             stamp = free_at(place[vi]) or 0
-        return place[vi] if stamp is None else stamp or ("rigid",) + place[vi]
+        return stamp or ("rigid",) + place[vi]
 
     at = {}
     of = [at.setdefault(key_of(vi), len(at)) for vi in vertex]
@@ -9622,7 +9660,7 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     elif whole:
         flips = [flips] * len(vertex)
 
-    faces = list(kept.values())
+    faces = [kept[s] for s in windings]
     used = set(p for f in faces for p in f)
     reached = cloth_mod.bfs(cloth_mod.adjacency(cloth_mod.tri_edges(faces), len(at)),
                             sorted(pinned & used))
@@ -9809,24 +9847,35 @@ def needs_new_particles(obj, pv):
                for p in obj.data.polygons for a, b in p.edge_keys)
 
 
+def _num_particles(cl):
+    """The number of particles of each cloth object in row 0 of `cl`."""
+    return [struct.unpack_from("<i", cl["data"], at + 4)[0]
+            for k, at in cl["slots"] if k < cl["cols"]]
+
+
 def drop_generated_cloth(d, m, source, cloth_was, written):
-    """Takes out each cloth object an export generated whose pin group has changed, and its
-    entry out of `cloth_was`. ({(bodypart, model)} for `add_scene_cloth` to make again,
-    {(bodypart, model, mesh)} it bound). Only models in `written` have the triangles for it,
-    and one written with the file's mesh keeps its cloth.
+    """Takes out each cloth object an export generated whose pin group has changed, and each one
+    `has_pinned_part_file_lacks` is true for, and its entry out of `cloth_was`. ({(bodypart,
+    model)} for `add_scene_cloth` to make again, {(bodypart, model, mesh)} it bound). Only models
+    in `written` have the triangles for it, and one written with the file's mesh keeps its cloth.
 
     `cloth_repin` can pin only the file's own particles, and a part no pin reached before
     has none."""
+    from . import blender_scratch as scratch_mod
     found, again, bound = mesh_objects(m, source), set(), set()
+    models = {(b, i): mo for b, i, _bp, mo in mesh_mod.models_of(m)}
     for e in list(cloth_was):
         obj = found.get(e["key"])
-        if (obj is None or not obj.get("vtmb_cloth_generated") or e["scene"] is None
-                or e["kept"] or e["key"] not in written):
+        if (obj is None or e["scene"] is None or e["kept"] or e["key"] not in written
+                or not obj.get("vtmb_cloth")):
             continue
         extra = d.bodyparts[e["key"][0]].kids[e["key"][1]].extra
         cl, vertex = extra["cloth"], e["scene"][0]
         pv = cloth_mod.unpack_object(cl["data"], _cloth_slot(cl)[1])["pv"]
-        if not (e["repin"] or needs_new_particles(obj, [vertex[v] for v in pv])):
+        if not (obj.get("vtmb_cloth_generated") and (
+                    e["repin"] or needs_new_particles(obj, [vertex[v] for v in pv]))
+                or scratch_mod.has_pinned_part_file_lacks(obj, [
+                    c.numparticles for c in models[e["key"]].cloths if c.row == 0])):
             continue
         bound |= set(e["key"] + (k,) for k in cl["meshes"])
         extra["cloth"] = None

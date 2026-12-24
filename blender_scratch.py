@@ -992,6 +992,55 @@ def stamped_particles(obj, nth=0):
     return out
 
 
+def cloth_parts(obj, stamps):
+    """The vertices of the cloth that `stamps`, `stamped_particles`', describe: a list per part
+    joined by faces, of the vertices on each particle of it."""
+    me, att = obj.data, obj.data.attributes.get(export_mod.FACE_ATTR)
+    at, parent = {}, list(range(len(me.vertices)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = i = parent[parent[i]]
+        return i
+
+    for v, s in zip(me.vertices, stamps):
+        for key in (s, tuple(round(c, 4) for c in v.co)) if s != 0 else ():
+            if key is not None:
+                parent[root(v.index)] = root(at.setdefault(key, v.index))
+    particles = {}
+    for vi, s in enumerate(stamps):
+        if s != 0:
+            particles.setdefault(root(vi), []).append(vi)
+    is_rigid = [False] * len(me.polygons) if att is None else [x.value < 0 for x in att.data]
+    for p in me.polygons:
+        if not is_rigid[p.index] and all(stamps[v] != 0 for v in p.vertices):
+            for v in p.vertices[1:]:
+                parent[root(v)] = root(p.vertices[0])
+    out = {}
+    for vs in particles.values():
+        out.setdefault(root(vs[0]), []).append(vs)
+    return list(out.values())
+
+
+def has_pinned_part_file_lacks(obj, counts):
+    """Whether a part of the imported cloth that an export wrote rigidly, for want of a pin, is
+    joined to a pinned one again or has a pin. `counts` is the number of particles of each cloth
+    object of the file."""
+    for nth, num in enumerate(counts):
+        stamps = stamped_particles(obj, nth)
+        if not stamps or max((s for s in stamps if s), default=0) <= num:
+            continue
+        vg = obj.vertex_groups.get(str(
+            obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth)) or PIN_GROUP))
+        for part in cloth_parts(obj, stamps):
+            vs = [v for particle in part for v in particle]
+            if any((stamps[v] or 0) > num for v in vs) and any(
+                    0 < (stamps[v] or 0) <= num or vg is not None and any(
+                        g.group == vg.index for g in obj.data.vertices[v].groups) for v in vs):
+                return True
+    return False
+
+
 def cloth_sides(obj, nth=0):
     """What `blender_import.cloth_side_stamps` put on each vertex, or None on a mesh without it."""
     return _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_side", nth))
