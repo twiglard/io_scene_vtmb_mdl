@@ -2091,6 +2091,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                   ".dx7_2bone.vtx and draws no geometry with it.")
             return {"CANCELLED"}
         chained = (blender_export.include_edits(
+            _export_armature(context),
             blender_export.skipped_actions(_export_armature(context), base),
             blender_import.Content(paths.roots(base, *_prefs(context))))
             if base and self.chained_actions == "ASK" else [])
@@ -2352,7 +2353,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             adds = _new_animations(self, obj, addable) if self.add_new else []
             content = blender_import.Content(paths.roots(src, *_prefs(context)))
             skipped = blender_export.skipped_actions(obj, src) if target != NONE else []
-            edits = blender_export.include_edits(skipped, content)
+            edits = blender_export.include_edits(obj, skipped, content)
             ad = obj.animation_data
             act = ad.action if ad else None
             if target not in (ALL, NONE) and act is None:
@@ -2551,7 +2552,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     context, obj, src, arm_scale, emitted=included))
                 written |= set(into_includes)
         left = [a for a in skipped if a not in written and (a in played or a in edits)]
-        unedited = [a for a in left if chained_actions == "write" and a not in edits]
+        unedited = [a for a in left if chained_actions == "write" and a not in edits
+                    and blender_export.is_included(a, obj)]
         _report_unedited(self, unedited)
         _report_skipped(self, [a for a in left if a not in unedited], src)
         _report_include_markers(self, obj, donor=True)

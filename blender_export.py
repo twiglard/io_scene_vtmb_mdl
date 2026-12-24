@@ -5798,7 +5798,17 @@ def skipped_actions(arm_obj, source):
 INCLUDE_DIGEST = "vtmb_include_digest"
 
 
-def include_edits(actions, content):
+def is_included(act, arm_obj):
+    """Whether the action came from a model `arm_obj` includes: from another file than its own,
+    which an exported copy as donor is not, and from no other character's."""
+    got = act.get("vtmb_source")
+    return (bool(got) and not same_file(got, arm_obj.get("vtmb_source"))
+            and (is_imported_for(act, arm_obj)
+                 or not any(o.type == "ARMATURE" and same_file(got, o.get("vtmb_source"))
+                            for o in bpy.data.objects)))
+
+
+def include_edits(arm_obj, actions, content):
     """Those of `actions` to write into the included models they came from: the edited ones, any
     played one that an earlier version of the addon imported, since nothing says whether it was
     edited, and any written before into a file that was put back since. Another would replace
@@ -5814,7 +5824,8 @@ def include_edits(actions, content):
                 digests[inc] = None
         return had is not None and digests[inc] == had
 
-    return [a for a in actions if a.get(FILE_DIGEST) is None or is_edited(a) or is_put_back(a)]
+    return [a for a in actions if is_included(a, arm_obj)
+            and (a.get(FILE_DIGEST) is None or is_edited(a) or is_put_back(a))]
 
 
 def _read_include(inc, content):
@@ -5970,7 +5981,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
     write, the `include_edits` of `skipped_actions` by default."""
     groups, played = {}, armature_actions(arm_obj)
     if actions is None:
-        actions = include_edits(skipped_actions(arm_obj, source), content)
+        actions = include_edits(arm_obj, skipped_actions(arm_obj, source), content)
     for act in actions:
         groups.setdefault(act["vtmb_source"], []).append(act)
     out, files = [], []
