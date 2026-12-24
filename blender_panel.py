@@ -3501,11 +3501,12 @@ def _action_armature(context, act):
 
 
 def can_have_new_sequence(arm_obj, act):
-    """Whether an action with no sequence yet can be given one on `arm_obj`: all but an
-    include's action, whose sequences the include has."""
+    """Whether an action with no sequence can be given one on `arm_obj`: all but an include's
+    action, whose sequences the include has, unless an export wrote it into the own file."""
     return (is_vtmb_armature(arm_obj) and _stash_name(arm_obj, act) is not None
-            and not (blender_export.is_imported_for(act, arm_obj)
-                     and blender_export.from_another_file(act, arm_obj.get("vtmb_source"))))
+            and (blender_export.name_in_own_file(arm_obj, act) is not None
+                 or not blender_export.is_imported_for(act, arm_obj)
+                 or not blender_export.from_another_file(act, arm_obj.get("vtmb_source"))))
 
 
 def _new_sequence_armature(context, act):
@@ -3975,7 +3976,7 @@ def include_event_markers(arm_obj):
             and (a in played or a.get(blender_import.IMPORT) == own)
             and blender_export.is_imported_for(a, arm_obj)
             and blender_export.from_another_file(a, arm_obj.get("vtmb_source"))
-            and not _action_seqs(arm_obj, a)]
+            and not can_have_new_sequence(arm_obj, a) and not _action_seqs(arm_obj, a)]
 
 
 def markers_without_sequence(arm_obj, with_new):
