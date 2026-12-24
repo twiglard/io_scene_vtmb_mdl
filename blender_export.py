@@ -15925,6 +15925,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if src_of is not None:
             src_of.append((d.seqs[k], src_of_new_sequence(arm_obj, action)))
     scene["seqlist"]["appended"] = len(unplayed)
+    # The removals were counted before the added sequences were there.
+    cited = _cited_counts(d)
+    not_played = {r.name for i, r in enumerate(d.anims) if i not in cited}
+    scene["seqlist"]["orphans"] = [
+        name for name in scene["seqlist"]["orphans"] if name in not_played]
 
     dropped = {"anim": "", "seqs": []}
     if drop:
