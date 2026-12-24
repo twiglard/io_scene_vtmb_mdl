@@ -404,6 +404,28 @@ def _cloth_vertex_map(was, carry, meshes):
     return newof, pos_all, newoff_of
 
 
+def _anchor_on_copies(cl, was, newof):
+    """`newof` with a deleted vertex a row-0 particle anchors on mapped to where a surviving
+    vertex of the same particle went. One side of a two-sided sheet holds every anchor, so
+    deleting it would otherwise leave the other side in no cloth."""
+    data, survivor = cl["data"], {}
+    for k, ((own_at, p34_at, _p38_at), n) in sorted(cl["meshes"].items()):
+        for j in range(n):
+            w = newof.get(was[k][1] + j)
+            if data[own_at + j] != 0xff and w is not None:
+                p = struct.unpack_from("<H", data, p34_at + 2 * j)[0] & 0x7fff
+                survivor.setdefault((data[own_at + j], p), w)
+    out = dict(newof)
+    for c, at in cl["slots"]:
+        npart, pvoff = struct.unpack_from("<i", data, at + 0x04)[0], \
+            struct.unpack_from("<i", data, at + 0x10)[0]
+        if c < cl["cols"] and pvoff and npart > 0:
+            for p, v in enumerate(struct.unpack_from("<%dH" % npart, data, at + pvoff)):
+                if newof.get(v) is None and (c, p) in survivor:
+                    out[v] = survivor[(c, p)]
+    return out
+
+
 def _renumber_cloth_pv(cl, newof):
     """Every cloth object's `vertindex` moved through `newof`, and how many entries moved.
 
@@ -824,6 +846,7 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
             if carry is not None and carry[k] is not None
             and was[k][0] > sum(1 for o in carry[k] if o is not None)]
     newof, pos_all, newoff_of = _cloth_vertex_map(was, carry, meshes)
+    survived, newof = newof, _anchor_on_copies(cl, was, newof)
     at_particles = _added_at_particles(cl, carry, meshes, newof, newoff_of, sources)
     promote, rigid = _promote_added(cl, carry, meshes, newof, at_particles)
     if not lost and not promote:
@@ -850,10 +873,7 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
     data = cl["data"]
     obj = cloth_mod.unpack_object(data, at)
     npart = obj[0x04]
-    keep = [p for p in range(npart) if newof.get(obj["pv"][p]) is not None]
-    pv_new = [newof[obj["pv"][p]] for p in keep]
-    pos = [pos_all[v] for v in pv_new]
-    alive, bound = set(keep), []
+    alive, bound = set(p for p in range(npart) if newof.get(obj["pv"][p]) is not None), []
     for k in sorted(cl["meshes"]):
         (own_at, p34_at, p38_at), old_n = cl["meshes"][k]
         cmap = None if carry is None else carry[k]
@@ -875,6 +895,18 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
             else:
                 flip = bool(flips[newoff_of[k] + j])
             bound.append((k, j, raw & 0x7fff, flip, n38))
+    if not promote:
+        # Deleting one copy of a seam's vertex can leave faces on its particle undrawn.
+        stands_on = {(k, j): p for k, j, p, _flip, _n in bound}
+        drawn = set(frozenset(map(stands_on.get, t)) for _k, t in _bound_tris(cl, meshes))
+        faces = [f for f in obj["faces"] if frozenset(f[2:5]) in drawn
+                 or all(survived.get(obj["pv"][p]) is not None for p in f[2:5])]
+        on_face = set(p for f in faces for p in f[2:5])
+        alive -= set(p for f in obj["faces"] for p in f[2:5] if p >= obj[0x08]) - on_face
+        bound, obj = [b for b in bound if b[2] in alive], dict(obj, faces=faces)
+    keep = sorted(alive)
+    pv_new = [newof[obj["pv"][p]] for p in keep]
+    pos = [pos_all[v] for v in pv_new]
     index = {p: i for i, p in enumerate(keep)}
     added = _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips,
                            [[index[p] for p in f[2:5]] for f in obj["faces"]
