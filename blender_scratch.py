@@ -42,8 +42,7 @@ from . import vtx_rebuild as vtxr_mod
 # everything weighted to it renders nowhere.
 BONE_FLAGS = build_mod.BONE_USED
 
-# Splitting key resolution. Two loops of one vertex that agree to this are one file vertex.
-NORMAL_Q = 1e-5
+# Two loops of one vertex whose UVs agree to this are one file vertex, normals aside.
 UV_Q = 1e-6
 
 # `blind` is the normals that moved past the round trip's own error and not past
@@ -397,6 +396,18 @@ def settled_normals(me, stash, take_normal=True):
             for vi, n in enumerate(stash)]
 
 
+def _vertex_of_corner(written, n):
+    """The index in `written`, the [(normal, index)] made so far of one vertex at one UV, whose
+    normal is nearest `n`, or None where none is within `NORMAL_NOISE`: a custom normal comes
+    back that far out, and differs between loops of one vertex."""
+    unit, best = mdl_mod.unit_normal(n), None
+    for normal, at in written:
+        dn = max(abs(a - b) for a, b in zip(unit, mdl_mod.unit_normal(normal)))
+        if dn <= export_mod.NORMAL_NOISE and (best is None or dn < best[0]):
+            best = dn, at
+    return best and best[1]
+
+
 def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None,
                empty=(), place_by_slot=False, missing_uv=None):
     """([(material slot, verts, faces), ...], unskinned, kept, why, edits, origins).
@@ -463,9 +474,8 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
         return ((co.x / scale, co.y / scale, co.z / scale), tuple(n),
                 (u, 1.0 - w), skins[vi] or [(0, 1.0)])
 
-    def key_of(vi, n, u, w):
-        return (vi, round(n[0] / NORMAL_Q), round(n[1] / NORMAL_Q),
-                round(n[2] / NORMAL_Q), round(u / UV_Q), round(w / UV_Q))
+    def key_of(vi, u, w):
+        return vi, round(u / UV_Q), round(w / UV_Q)
 
     why = []
     if stash is None:
@@ -523,10 +533,11 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
             vi = me.loops[li].vertex_index
             n = normal_at(vi, li)
             u, w = uv_layer.data[li].uv
-            key = key_of(vi, n, u, w)
-            at = seen.get(key)
+            written = seen.setdefault(key_of(vi, u, w), [])
+            at = _vertex_of_corner(written, n)
             if at is None:
-                at = seen[key] = len(verts)
+                at = len(verts)
+                written.append((n, at))
                 verts.append(rec(vi, n, u, w))
                 orig.append(vi)
             corners.append(at)
@@ -660,7 +671,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
                 edits["normals"] += 1
             elif moved[vi] > export_mod.NORMAL_NOISE:
                 edits["blind"] += 1
-            keys[key_of(vi, n, u, w)] = len(verts)
+            keys[key_of(vi, u, w)] = [(n, len(verts))]
             verts.append(rec(vi, n, u, w))
             orig.append(vi)
             kept += vi not in fresh
@@ -695,10 +706,11 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
                 n, u, w = corner(vi, li)
                 if moved:
                     ri = target
-            key = key_of(vi, n, u, w)
-            at = seen[ri].get(key)
+            written = seen[ri].setdefault(key_of(vi, u, w), [])
+            at = _vertex_of_corner(written, n)
             if at is None:
-                at = seen[ri][key] = len(out[ri][0])
+                at = len(out[ri][0])
+                written.append((n, at))
                 out[ri][0].append(rec(vi, n, u, w))
                 origins[ri].append(vi)
                 edits["added"] += 1
