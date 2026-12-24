@@ -7103,10 +7103,12 @@ def is_edited(action):
 
 
 def stamp_file_digests(arm_obj, actions, written):
-    """Record that the file written holds these actions, if it is the armature's own."""
+    """Record that the file written holds these actions, if it is the armature's own. An action
+    of an included model keeps its record, which is of that model's file."""
     if same_file(written, arm_obj.get("vtmb_source")):
         for act in actions:
-            act[FILE_DIGEST] = action_digest(act)
+            if not is_included(act, arm_obj):
+                act[FILE_DIGEST] = action_digest(act)
 
 
 def ignored_strips(arm_obj, actions):
