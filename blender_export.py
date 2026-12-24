@@ -8961,13 +8961,19 @@ def hitbox_extent(obj, scale, m=None):
     local = bone_space(obj)
     mid = [local[r][3] / scale for r in range(3)]
     half = [local.col[c].to_3d().length / scale for c in range(3)]
+    # The bone's axis each of the empty's lies on: a mirrored box, or one turned by a right
+    # angle, is still a box along the bone's axes.
+    axis = [max(range(3), key=lambda r: abs(local[r][c])) for c in range(3)]
+    if sorted(axis) != [0, 1, 2]:
+        axis = [0, 1, 2]
     # mstudiobbox_t is an AABB in bone space and carries no rotation, so a turned empty
     # would be written as its unturned self. 1e-3 is three orders above the 1e-6 the
     # identity round trip costs and far below any deliberate turn.
-    turn = max(abs(local.col[c].to_3d()[r] / (half[c] * scale or 1.0)
-                   - (1.0 if r == c else 0.0))
+    turn = max(abs(abs(local[r][c]) / (half[c] * scale or 1.0) - (r == axis[c]))
                for c in range(3) for r in range(3))
-    if turn > 1e-3:
+    if turn <= 1e-3:
+        half = [half[axis.index(r)] for r in range(3)]
+    else:
         got = ask("hitbox_turned", obj.name,
                   "hitbox %r is turned out of its bone's axes, and the file holds no rotation "
                   "for a hitbox" % obj.name,
