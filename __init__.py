@@ -4078,6 +4078,14 @@ def _report_answered_hulls(op, r):
                       % (blender_export.listed(names), "is" if len(names) == 1 else "are", what))
 
 
+def _phy_elsewhere(context, path):
+    """The `.phy` of another mod directory or a pack that the game loads with the .mdl at `path`,
+    which has none beside it, or None."""
+    roots = paths.roots(path, *_prefs(context))
+    rel = paths.relative(os.path.splitext(path)[0] + ".phy", roots)
+    return blender_import.Content(roots).where(rel) if rel else None
+
+
 def _report_scratch_phy(op, phy):
     """What the scratch export wrote of collision, out of `export_scene`'s "phy"."""
     if "stale" in phy:
@@ -4680,7 +4688,10 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_renamed_materials(self)
         _report_object_slots(self, meshes)
         _report_modifiers(self, meshes)
-        _report_scratch_phy(self, r.get("phy"))
+        phy = r["phy"]
+        if "stale" in phy and phy["stale"] is None:
+            phy["stale"] = _phy_elsewhere(context, self.filepath)
+        _report_scratch_phy(self, phy)
         if (r.get("skin_families") or 0) > 1:
             self.report({"INFO"}, "wrote %d skin families" % r["skin_families"])
         if obj.get("vtmb_surfaceprop") is None and self.surfaceprop == "flesh":
