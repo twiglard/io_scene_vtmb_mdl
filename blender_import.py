@@ -316,8 +316,7 @@ def build_armature(context, m, name, scale, root_motion=True):
     arm_obj["vtmb_poseparams"] = [
         {"name": pp.name, "flags": pp.flags, "start": pp.start, "end": pp.end,
          "loop": pp.loop} for pp in m.poseparams]
-    arm_obj["vtmb_sequences"] = sequence_stash(m)
-    arm_obj[export_mod.FILE_SEQS_KEY] = [s.label for s in m.seqs]
+    export_mod.stash_sequences(arm_obj, m, None)
     for (key, _off), v in zip(export_mod.HDR_VECTORS, (m.eyeposition,) + m.hull):
         arm_obj[key] = [c * scale for c in v]
     arm_obj["vtmb_header_flags"] = m.flags
@@ -369,8 +368,8 @@ def sequence_stash(m):
     Blends, pose parameters, autolayers and a knockback's bone are stored as names because
     an index means nothing once the file is re-emitted.
 
-    `src` is the ordinal the record had in this file, by which `match_sequences` finds it
-    again whatever the scene calls the entry and wherever it has moved it.
+    `src` is the ordinal the record had in this file. The entry keeps it through every export,
+    and `match_sequences` finds its record in a later file by it.
 
     `blend_index` is the grid as the file's own animation indices, beside the names. A name
     alone cannot say which of two animations it means where the file carries it twice --

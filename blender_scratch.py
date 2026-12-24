@@ -1748,10 +1748,9 @@ def restamp_actions(d, arm_obj, path, data):
             act["vtmb_anim_index"], act["vtmb_anim_name"] = a, d.anims[a].name
             export_mod.stamp_own_uid(act)
     m = mdl_mod.Mdl(path, data)
-    labels = {s.label for s in m.seqs}
     export_mod.stash_sequences(arm_obj, m, d.seq_srcs, [
         s.to_dict() for s in arm_obj.get("vtmb_sequences") or ()
-        if s.get("new") and s.get("label") not in labels and s.get("action", s) is not None])
+        if s.get("new") and s["src"] not in d.seq_srcs and s.get("action", s) is not None])
 
 
 def _written_bone(d, bone_index, name):
@@ -2529,11 +2528,12 @@ def scene_sequences(d, arm_obj, written, bone_index, spans=None, new_activity=""
     Returns {"imported", "written", "added", "skipped", "events_outside", "srcs"}, the last
     the "src" of the entry behind each sequence.
     """
+    export_mod.stamp_added_sequences(arm_obj)
     stash = list(arm_obj.get("vtmb_sequences") or ())
     plan, skipped = plan_sequences(arm_obj, written)
     out = {"imported": len(stash), "written": len(plan), "skipped": skipped,
            "added": sum(bool(s.get("new")) for s, _grid in plan), "events_outside": [],
-           "srcs": [None if s.get("new") else s.get("src") for s, _grid in plan]}
+           "srcs": [s.get("src") for s, _grid in plan]}
     if not plan:
         return out
     for s, grid in plan:

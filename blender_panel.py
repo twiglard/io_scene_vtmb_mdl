@@ -3624,7 +3624,8 @@ def _add_first_sequence(arm_obj, act, label=None):
     file_events = _file_events(act) if had and not known else []
     name = _stash_name(arm_obj, act)
     stash = [dict(x) for x in arm_obj.get("vtmb_sequences") or ()]
-    stash.append({"new": 1, "action": act, "label": label or _first_label(arm_obj, act),
+    stash.append({"new": 1, "src": blender_export.new_sequence_src(), "action": act,
+                  "label": label or _first_label(arm_obj, act),
                   "groupsize": [1, 1], "blends": [[name]], "params": [], "autolayers": [],
                   "events": _copied_events(arm_obj, act, file_events)})
     _write_stash(arm_obj, stash)
@@ -5032,8 +5033,8 @@ class VTMB_OT_add_sequence(bpy.types.Operator):
         # last in the stash because `add_sequence` appends the record.
         # A tail field left out is one `_apply_seq_tail` skips on a None, so
         # `add_sequence`'s own template stands.
-        stash.append({"new": 1, "action": act, "label": name, "activity": "",
-                      "flags": _seq_flags(act),
+        stash.append({"new": 1, "src": blender_export.new_sequence_src(), "action": act,
+                      "label": name, "activity": "", "flags": _seq_flags(act),
                       "groupsize": [1, 1], "blends": [[anim]],
                       "events": [], "params": [], "autolayers": []})
         _write_stash(arm_obj, stash)
@@ -5057,17 +5058,15 @@ class VTMB_OT_remove_sequence(bpy.types.Operator):
             return {"CANCELLED"}
         was_first = _first_sequences(arm_obj, stash)
         gone = stash.pop(k)
-        label = str(gone.get("label") or "")
+        label, src = str(gone.get("label") or ""), gone.get("src")
+        if not gone.get("new") or blender_export.is_sequence_in_copy(arm_obj, src):
+            arm_obj["vtmb_seqs_removed"] = [
+                {"label": t} if s is None else {"label": t, "src": s}
+                for t, s in blender_export.seq_tombstones(arm_obj) + [(label, src)]]
         if gone.get("new"):
-            # Never written, so there is nothing for the export to remove.
             _write_changed_order(arm_obj, stash, was_first)
             self.report({"INFO"}, "dropped %r, which this scene had added" % label)
             return {"FINISHED"}
-        src = gone.get("src")
-        tomb = blender_export.seq_tombstones(arm_obj) + [
-            (label, None if src is None else int(src))]
-        arm_obj["vtmb_seqs_removed"] = [{"label": t} if s is None else {"label": t, "src": s}
-                                        for t, s in tomb]
         for x in stash:
             x["autolayers"] = [str(v) for v in x.get("autolayers") or ()
                                if str(v) != label]
@@ -5209,7 +5208,8 @@ class VTMB_OT_resize_blends(bpy.types.Operator):
 
 
 def _draw_tombstones(lay, arm_obj):
-    tomb = [t for t, _s in blender_export.seq_tombstones(arm_obj)]
+    tomb = [t for t, src in blender_export.seq_tombstones(arm_obj)
+            if blender_export.is_removal_pending(arm_obj, src)]
     if tomb:
         lay.label(text="%d removal%s pending: %s"
                        % (len(tomb), "" if len(tomb) == 1 else "s", ", ".join(tomb[:3])),

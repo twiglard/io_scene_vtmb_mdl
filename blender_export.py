@@ -28,6 +28,7 @@ import struct
 import tempfile
 import types
 import unicodedata
+import uuid
 import zlib
 
 import bpy
@@ -125,10 +126,11 @@ COPY_ANIMS_KEY = "vtmb_copies_animations"
 # an export without a donor wrote into its own file from another file's action.
 OTHER_FILES_ANIMS_KEY = "vtmb_anims_of_other_files"
 # As COPY_BONES_KEY, but "names" has the "src" of the `vtmb_sequences` entry that each sequence
-# of the file was written from, or "".
+# of the file was written from, or "". The imported file has a row, and so has the armature's
+# own as an export last wrote it, with "own".
 COPY_SEQS_KEY = "vtmb_copies_sequences"
-# On the armature, the label of each sequence in its own file, which an entry's "src" numbers.
-# The entry has the label the scene gives it.
+# On the armature, {an entry's "src": the label its sequence has in the armature's own file}, in
+# the file's order. An older version of the addon stored the labels alone, which "src" numbered.
 FILE_SEQS_KEY = "vtmb_file_sequences"
 # On a pose bone, the names such copies have for it other than its own.
 COPY_BONE_NAMES_KEY = "vtmb_bone_names_in_copies"
@@ -1098,7 +1100,7 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
         recs = [by_name.get(str(s.get("label") or "")) for s in stash]
     else:
         by_src = dict(zip(srcs, d.seqs))
-        recs = [None if s.get("new") else by_src.get(str(s.get("src"))) for s in stash]
+        recs = [by_src.get(str(s.get("src"))) for s in stash]
     for s, rec in zip(stash, recs):
         if rec is None:
             continue
@@ -2489,19 +2491,54 @@ def name_in_own_file(arm_obj, act):
 def stash_sequences(arm_obj, m, srcs, left=()):
     """Sets the scene's list of sequences to those of `m`, the armature's own file as just
     written, then `left`, the entries of the old list that it lacks. `srcs` has the "src" of
-    the entry that each sequence of `m` was written from, or ""."""
+    the entry that each sequence of `m` was written from, or "". None where nothing of the old
+    list counts any more, as at an import."""
     from . import blender_import
-    arm_obj["vtmb_sequences"] = blender_import.sequence_stash(m) + [
-        {**{k: v for k, v in s.items() if k != "src"}, "new": 1} for s in left]
-    arm_obj[FILE_SEQS_KEY] = [s.label for s in m.seqs]
+    stash = blender_import.sequence_stash(m)
+    if srcs is None:
+        for key in (COPY_SEQS_KEY, "vtmb_seqs_removed"):
+            arm_obj.pop(key, None)
+    else:
+        was = {str(s.get("src")): s.get("src") for s in arm_obj.get("vtmb_sequences") or ()}
+        for s, src in zip(stash, srcs):
+            s["src"] = was[src] if src in was else new_sequence_src()
+    arm_obj["vtmb_sequences"] = stash + [{**s, "new": 1} for s in left]
+    stamp_file_sequences(arm_obj, m.d, [str(s["src"]) for s in stash], [s.label for s in m.seqs],
+                         **({} if srcs is None else {"own": 1}))
+
+
+def stamp_file_sequences(arm_obj, data, srcs, labels, **own):
+    """Record the sequences of the armature's own file, `data`, for `match_sequences` and
+    `is_removal_pending`."""
+    arm_obj[FILE_SEQS_KEY] = dict(zip(srcs, labels))
+    arm_obj[COPY_SEQS_KEY] = [row.to_dict() for row in arm_obj.get(COPY_SEQS_KEY) or ()
+                              if not row.get("own")]
+    _stamp_names_in_copy(arm_obj, COPY_SEQS_KEY, data, srcs, **own)
+    removals = [{"label": label, "src": src} for label, src in seq_tombstones(arm_obj)
+                if src is not None]
     arm_obj.pop("vtmb_seqs_removed", None)
-    copies = [row.to_dict() for row in arm_obj.get(COPY_SEQS_KEY) or ()]
-    arm_obj.pop(COPY_SEQS_KEY, None)
-    if copies and srcs is not None:
-        now = {src: str(k) for k, src in enumerate(srcs) if src}
-        for row in copies:
-            row["names"] = [now.get(str(src), "") for src in row["names"]]
-        arm_obj[COPY_SEQS_KEY] = copies
+    if removals:
+        arm_obj["vtmb_seqs_removed"] = removals
+
+
+def new_sequence_src():
+    """The `src` of a sequence that no import made."""
+    return uuid.uuid4().hex
+
+
+def stamp_added_sequences(arm_obj):
+    """Give each added entry of the scene's list its `src`, which an older version of the addon
+    left out."""
+    for s in arm_obj.get("vtmb_sequences") or ():
+        if s.get("new") and s.get("src") is None:
+            s["src"] = new_sequence_src()
+
+
+def file_sequence_labels(arm_obj):
+    """`FILE_SEQS_KEY` as {src: label}, from either form."""
+    labels = arm_obj.get(FILE_SEQS_KEY) or ()
+    return {str(src): str(label) for src, label in (
+        labels.items() if hasattr(labels, "items") else enumerate(labels))}
 
 
 def imported_anims_written(arm_obj, written):
@@ -12126,16 +12163,23 @@ def seq_tombstones(arm_obj):
     """[(label, src or None)] for each removal `vtmb_seqs_removed` holds, in the order made.
 
     An entry is a bare label where a scene before 2026-10-27 wrote it, else {label, src}:
-    `src` is the file ordinal and outlives a rename of the entry, which the label does not.
+    `src` is the removed entry's and outlives a rename of it, which the label does not. It
+    stays after the export in place that answers it, for an older file can still have the
+    sequence.
     """
-    out = []
-    for x in arm_obj.get("vtmb_seqs_removed") or ():
-        if isinstance(x, str):
-            out.append((x, None))
-        else:
-            src = x.get("src")
-            out.append((str(x.get("label") or ""), None if src is None else int(src)))
-    return out
+    return [(x, None) if isinstance(x, str) else (str(x.get("label") or ""), x.get("src"))
+            for x in arm_obj.get("vtmb_seqs_removed") or ()]
+
+
+def is_removal_pending(arm_obj, src):
+    """Whether the armature's own file still has the removed sequence `src`."""
+    labels = file_sequence_labels(arm_obj)
+    return src is None or not labels or str(src) in labels
+
+
+def is_sequence_in_copy(arm_obj, src):
+    """Whether an export wrote the sequence of the entry `src` to a copy."""
+    return any(str(src) in map(str, row["names"]) for row in arm_obj.get(COPY_SEQS_KEY) or ())
 
 
 def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbered=None):
@@ -12158,9 +12202,9 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     bone follows.
 
     The list itself is the scene's as well. `vtmb_seqs_removed` names what a removal
-    tombstoned, by `src` where it carries one and else by label, `src` on an entry is the
-    ordinal it had in the armature's own file, and a trailing entry marked `new` is one the
-    scene authored, which `add_sequence` appends, or which is written over the sequence that
+    tombstoned, by `src` where it carries one and else by label, `src` on an entry is its own
+    for good, and a trailing entry marked `new` is one the scene authored, which
+    `add_sequence` appends, or which is written over the sequence that `match_sequences` or
     `_sequence_already_in_file` finds. A stash with no `src` is one an import before it made,
     which `old_imports` refuses.
 
@@ -12173,6 +12217,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
 
     Returns (what moved, those cells, what the list edits did).
     """
+    stamp_added_sequences(arm_obj)
     stash = list(arm_obj.get("vtmb_sequences") or ())
     moves = {"added": [], "removed": [], "reordered": 0, "orphans": [],
              "autolayers_lost": [], "dangling": [], "missing": [], "twice": [],
@@ -12205,8 +12250,10 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                  + [x for x in stash if x.get("new")])
         head = [x for x in stash if not x.get("new")]
     removals = seq_tombstones(arm_obj)
-    recs, removed = match_sequences(d, m, arm_obj, head, removals, anim_names)
-    numbers = [int(x["src"]) for x in head if x.get("src") is not None]
+    recs, removed, unclaimed, unlisted = match_sequences(
+        d, m, arm_obj, stash, removals, anim_names, renumbered or {})
+    recs, recs_of_new = recs[:len(head)], recs[len(head):]
+    numbers = [str(x["src"]) for x in head if x.get("src") is not None]
     is_twice = len(set(numbers)) < len(numbers)
     # Before any removal, so a Keep answer leaves the file's list as it was.
     if is_twice or (head and is_of_other_file(m, arm_obj)
@@ -12233,31 +12280,17 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
         moves["orphans"] = [a for a in orphans if a not in was_orphan]
         return 1
 
-    is_copy = _row_of_copy(m, arm_obj, COPY_SEQS_KEY) is not None
-    for (label, _src), rec in zip(removals, removed):
+    is_recorded = _row_of_copy(m, arm_obj, COPY_SEQS_KEY) is not None
+    for (label, src), rec in zip(removals, removed):
         if rec is not None:
             n += remove(rec, label)
-        elif not is_copy:
+        elif src is None or not is_recorded and is_removal_pending(arm_obj, src):
             # Reported and not refused: an export to another path leaves the mark standing, and
             # the next one removes the sequence off the donor again.
             moves["missing"].append(label)
 
-    num_in_file = len(arm_obj.get(FILE_SEQS_KEY) or ())
-    unknown = [repr(str(x["label"])) if x.get("label") else "entry %d" % k
-               for k, x in enumerate(head) if num_in_file and x.get("src") is not None
-               and not 0 <= int(x["src"]) < num_in_file]
-    if unknown:
-        ask("sequence_order_unresolved", None,
-            "the armature's sequence order cannot be matched to the file: %s name%s no sequence "
-            "of the file it came from" % (listed(unknown), "" if len(unknown) > 1 else "s"),
-            [("keep", "Keep the file's sequence order",
-              "The sequences are written in the file's order, and the scene's other "
-              "sequence edits as the scene has them")])
-
-    # The sequences that a scene older than the file does not know of.
-    claimed = {id(r) for r in recs}
-    added, unclaimed = [], [r for r in d.seqs if id(r) not in claimed]
-    for x in stash[len(head):]:
+    added = []
+    for x, rec in zip(stash[len(head):], recs_of_new):
         cells = [list(col) for col in x.get("blends") or ()]
         first = str(cells[0][0]) if cells and cells[0] else ""
         label = str(x.get("label") or first)
@@ -12276,8 +12309,8 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                   "Sequence %r is not added, and the rest is written as the scene has it"
                   % label)])
             continue
-        rec = _sequence_already_in_file(unclaimed, anim_names, label, first, index[first],
-                                        index[first] in (renumbered or {}).values())
+        rec = rec or _sequence_already_in_file(unclaimed, anim_names, label, first, index[first],
+                                               index[first] in (renumbered or {}).values())
         if rec is not None:
             unclaimed = [r for r in unclaimed if r is not rec]
             moves["already_in_file"].append(rec.name or "")
@@ -12306,17 +12339,15 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     pairs = [(r, x) for r, x in zip(recs, head) if r is not None] + added
     # An armature with no stash says nothing of the file's own sequences.
     if stash or removals:
-        for rec in _sequences_not_in_scene(pairs, unclaimed, anim_names, renumbered):
+        for rec in _sequences_not_in_scene(pairs, unclaimed, unlisted, anim_names, renumbered):
             n += remove(rec, "")
-        moves["src_of"] = [(r, str(x["src"])) for r, x in pairs
-                           if not x.get("new") and x.get("src") is not None]
-    if not unknown:
-        at = {id(r): k for k, r in enumerate(d.seqs)}
-        want = [at[id(r)] for r in recs if r is not None]
-        if is_any_new or want != sorted(want):
-            moves["reordered"] = build_mod.reorder_sequences(
-                d, want + [k for k in range(len(d.seqs)) if k not in want])
-            n += moves["reordered"]
+        moves["src_of"] = [(r, str(x["src"])) for r, x in pairs if x.get("src") is not None]
+    at = {id(r): k for k, r in enumerate(d.seqs)}
+    want = [at[id(r)] for r in recs if r is not None]
+    if is_any_new or want != sorted(want):
+        moves["reordered"] = build_mod.reorder_sequences(
+            d, want + [k for k in range(len(d.seqs)) if k not in want])
+        n += moves["reordered"]
 
     if not pairs:
         # Nothing to match, and the two-value early return this used to take made every
@@ -12491,59 +12522,84 @@ def _first_cell(entry):
     return str(cells[0][0]) if cells and cells[0] else ""
 
 
-def match_sequences(d, m, arm_obj, head, removals, anim_names):
-    """The record of `d.seqs` for each entry of `head`, the scene's list without what it added,
-    and for each of `removals`, `seq_tombstones`' answer. None where the file has none.
+def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
+    """(the record of `d.seqs` for each entry of `stash`, that for each of `removals`, the
+    records of no known `src`, those whose entry is neither listed nor removed). A record is
+    None where the file has none.
 
-    What an export recorded for a copy says which is which. In another file a sequence is found
-    by its label and which of equal labels it is, and by its number only where every label
-    agrees. A scene without `FILE_SEQS_KEY` can have renamed one, so there the animation of a
-    sequence counts as its label does."""
-    keys = [(x.get("src"), str(x.get("label") or "")) for x in head]
-    keys += [(src, label) for label, src in removals]
-    keys = [(None if src is None else int(src), label_in_file(label)) for src, label in keys]
+    `COPY_SEQS_KEY` has the `src` of each sequence of the files that this scene read or wrote,
+    and another file with the labels and animations of the scene's own has them in its order. A
+    sequence without one is found by its label and its animation, then by its label alone where
+    the file has as many of that label as are sought."""
     seqs, names = list(d.seqs), [(r.name or "").lower() for r in d.seqs]
-    srcs = _names_in_copy(m, arm_obj, COPY_SEQS_KEY)
-    if srcs is not None:
-        by_src = {src: r for src, r in zip(srcs, seqs) if src}
-        found = [by_src.get(str(src)) for src, _label in keys]
-        # One added when this copy was written can have got its number since.
-        added = {name: r for src, name, r in zip(srcs, names, seqs) if not src}
-        for k in range(len(head)):
-            if found[k] is None:
-                found[k] = added.pop(keys[k][1], None)
-        return found[:len(head)], found[len(head):]
+    own = {src: label.lower() for src, label in file_sequence_labels(arm_obj).items()}
+    sought = [(str(x.get("src")), str(x.get("label") or ""), x) for x in stash]
+    sought += [(str(src), label, None) for label, src in removals]
+    in_scene = [label_in_file(label) for _src, label, _x in sought]
+    in_file = [own.get(src, label) for (src, _l, _x), label in zip(sought, in_scene)]
 
-    found = [None] * len(keys)
-    own = [str(x).lower() for x in arm_obj.get(FILE_SEQS_KEY) or ()]
-    in_scene = [label for _src, label in keys]
-    in_file = [own[src] if src is not None and 0 <= src < len(own) else label
-               for src, label in keys]
-    srcs = {src for src, _label in keys if src is not None}
-    if all(0 <= src < len(seqs) for src in srcs) and (
-            all(src is None or names[src] == label for (src, _), label in zip(keys, in_file))
-            or not own and len(srcs) == len(seqs)
-            and all(src is None or names[src] == label
-                    or _first_animation(seqs[src], anim_names) == _first_cell(x)
-                    for x, (src, label) in zip(head, keys))):
-        found = [None if src is None else seqs[src] for src, _label in keys]
+    def plays_entry(r, x):
+        return x is not None and _first_animation(r, anim_names) == _first_cell(x)
+
+    srcs = _names_in_copy(m, arm_obj, COPY_SEQS_KEY)
+    is_recorded = srcs is not None
+    if not is_recorded:
+        srcs = list(own) or [str(k) for k in range(len(seqs))]
+        at = {src: r for src, r in zip(srcs, seqs)}
+        placed = [(at[src], label, x) for (src, _l, x), label in zip(sought, in_file)
+                  if src in at]
+        if own:
+            is_alike = list(own.values()) == names and all(
+                x is None or plays_entry(r, x) for r, _label, x in placed)
+        else:
+            is_alike = len({id(r) for r, _label, _x in placed}) == len(seqs) and all(
+                (r.name or "").lower() == label or plays_entry(r, x) for r, label, x in placed)
+        if not is_alike:
+            srcs = [""] * len(seqs)
+    by_src = {src: r for src, r in zip(srcs, seqs) if src}
+    src_of = {id(r): src for src, r in zip(srcs, seqs)}
+    found = [by_src.get(src) for src, _label, _x in sought]
+
+    # An older version of the addon wrote the file, or an export that Ctrl+Z undid.
+    rank = {src: k for k, src in enumerate(own)}
+    lost = sorted((k for k, (src, _label, x) in enumerate(sought) if found[k] is None and (
+        not x.get("new") if x is not None
+        else is_recorded or src == "None" or is_removal_pending(arm_obj, src))),
+        key=lambda k: rank.get(sought[k][0], len(rank)))
+
+    def free_records(k):
+        """[(record, label)] of those that the entry or removal `k` can be."""
+        taken, (src, _label, x) = {id(r) for r in found}, sought[k]
+        is_unplaced = src == "None" or x is not None and src not in own
+        return [(r, name) for r, name in zip(seqs, names)
+                if id(r) not in taken and (is_unplaced or not src_of[id(r)])]
+
     for labels in (in_file, in_scene):
-        wanted, taken = collections.defaultdict(list), {id(r) for r in found}
-        for k in sorted((k for k, r in enumerate(found) if r is None),
-                        key=lambda k: (keys[k][0] is None, keys[k][0] or 0)):
-            wanted[labels[k]].append(k)
+        for k in lost:
+            if found[k] is None:
+                found[k] = next((r for r, name in free_records(k)
+                                 if name == labels[k] and plays_entry(r, sought[k][2])), None)
+    for labels in (in_file, in_scene):
+        wanted = collections.defaultdict(list)
+        for k in lost:
+            if found[k] is None:
+                wanted[labels[k]].append(k)
         for label, ks in wanted.items():
-            same = [r for r, name in zip(seqs, names) if name == label and id(r) not in taken]
+            same = [r for r, name in free_records(ks[0]) if name == label]
             if len(same) == len(ks):
                 for k, r in zip(ks, same):
                     found[k] = r
-                continue
-            # One is gone from the file or from the scene, so their animations tell them apart.
-            for k in (k for k in ks if k < len(head)):
-                found[k] = next((r for r in same if _first_animation(r, anim_names)
-                                 == _first_cell(head[k])), None)
-                same = [r for r in same if r is not found[k]]
-    return found[:len(head)], found[len(head):]
+    # An export gave an added action without a sequence one, before the list had an entry for it.
+    for k in lost:
+        i = renumbered.get(_first_cell(sought[k][2] or {}))
+        if found[k] is None and i is not None:
+            found[k] = next((r for r, _name in free_records(k) if struct.unpack_from(
+                "<h", r.raw, mdl_mod.SEQ_ANIM)[0] == i), None)
+
+    taken = {id(r) for r in found}
+    left = [r for r in seqs if id(r) not in taken]
+    return (found[:len(stash)], found[len(stash):], [r for r in left if not src_of[id(r)]],
+            [r for r in left if src_of[id(r)]])
 
 
 def _sequence_for_entry(d, m, arm_obj, x, unclaimed, anim_names, index, moves):
@@ -12595,23 +12651,27 @@ def _sequence_for_entry(d, m, arm_obj, x, unclaimed, anim_names, index, moves):
     return rec, True
 
 
-def _sequences_not_in_scene(pairs, unclaimed, anim_names, renumbered):
-    """The records of `unclaimed` to take out of the file, after asking about each that the
-    scene does not know of. It knows of the one that an export gave an added action."""
+def _sequences_not_in_scene(pairs, unclaimed, unlisted, anim_names, renumbered):
+    """The records of `unclaimed` and `unlisted` to take out of the file, after asking about
+    each that the scene does not know of. It knows of the one that an export gave an added
+    action."""
     in_list = {a for r, _x in pairs for a in build_mod._seq_anims(r.raw)}
     of_added = set((renumbered or {}).values()) | {
         k for k, name in enumerate(anim_names)
         if name in bpy.data.actions and not bpy.data.actions[name].get("vtmb_source")}
     played = [struct.unpack_from("<h", r.raw, mdl_mod.SEQ_ANIM)[0] for r in unclaimed]
     unknown = [r for r, a in zip(unclaimed, played) if a not in of_added or a in in_list]
+    unknown += unlisted
     if not unknown:
         return []
     names, is_one = listed([repr(r.name or "") for r in unknown]), len(unknown) == 1
     it = "it" if is_one else "them"
     got = ask("sequences_not_in_scene", None,
-              "the file has %d sequence%s that the scene does not know of: %s. An export that "
-              "Ctrl+Z undid, or one from another .blend, can have written %s"
-              % (len(unknown), "" if is_one else "s", names, it),
+              "the file has %d sequence%s that the scene %s: %s%s"
+              % (len(unknown), "" if is_one else "s",
+                 "doesn't list any more" if unlisted else "does not know of", names,
+                 "" if unlisted else ". An export that Ctrl+Z undid, or one from another "
+                 ".blend, can have written %s" % it),
               [("keep", "Keep %s" % it,
                 "%s stay%s as the file has %s, and the rest is written as the scene has it"
                 % (names, "s" if is_one else "", it)),

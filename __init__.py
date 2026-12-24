@@ -1235,13 +1235,9 @@ def _restamp_sequences(obj, written, src, added, dropped, seqlist=None):
     """Write `vtmb_sequences` again when the export moved how many sequences the file has,
     or which order they are in.
 
-    `src` on an entry numbers a sequence of the file, and an append leaves the new sequence
-    in the file and in no panel, since its events, pose parameters and record tail all
-    resolve through the stash.
-
-    It also answers the marks the scene put on the list: a fresh stash carries no `new` on
-    any entry and the tombstone list goes with it, so a second export cannot append or
-    remove the same sequence twice.
+    An append leaves the new sequence in the file and in no panel, since its events, pose
+    parameters and record tail all resolve through the stash. It also answers the marks the
+    scene put on the list: a fresh stash carries no `new` on any entry.
 
     Only when the file just written is the one the stash describes: the stash belongs to
     the armature's own model, and an export to another path leaves that model alone --
@@ -1261,7 +1257,8 @@ def _restamp_sequences(obj, written, src, added, dropped, seqlist=None):
     stash, srcs = obj.get("vtmb_sequences") or (), sl.get("srcs")
     if not moved and (srcs is None or srcs == [str(s.get("src")) for s in stash]):
         if srcs is not None:
-            obj[blender_export.FILE_SEQS_KEY] = sl["labels"]
+            with open(written, "rb") as f:
+                blender_export.stamp_file_sequences(obj, f.read(), srcs, sl["labels"], own=1)
         return 0
     waiting = {label for label, _name in sl.get("waiting") or ()}
     blender_export.stash_sequences(obj, mdl.Mdl(written), srcs, [
