@@ -14859,15 +14859,33 @@ def drop_solids_or_ask(data, removed, h, moves, m, pairs):
             + ((split.root, others),))
 
 
+def _placements_of_moved_solids(data, rest, donor_pose):
+    """{ordinal: {"origin", "angles"}} of the rest of each solid's bone that is elsewhere than
+    in the donor. `rest` is `bone_rests`', and `donor_pose` {file bone: its `posetobone`}."""
+    rest, out = {name.lower(): x for name, x in rest.items()}, {}
+    donor_pose = {name.lower(): x for name, x in donor_pose.items()}
+    for k, kv in enumerate(phy_mod.text_values(data)[0]):
+        bone = kv.get("name", "").lower()
+        if not {"origin", "angles"} <= kv.keys() or bone not in rest or bone not in donor_pose:
+            continue
+        move = mdl_mod.mat_mul(donor_pose[bone], rest[bone])
+        if any(abs(x - (i == j)) > 1e-3 for i, row in enumerate(move) for j, x in enumerate(row)):
+            for key, x in (("origin", [row[3] for row in rest[bone]]),
+                           ("angles", phy_mod.matrix_angles(rest[bone]))):
+                out.setdefault(k, {})[key] = " ".join(map(phy_mod.float_text, x))
+    return out
+
+
 def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls=None,
-                m=None, rest=None, collision=None, totalmass=None):
+                m=None, rest=None, collision=None, totalmass=None, donor_pose=None):
     """The donor's `.phy` as this export leaves it: the edits `read_hulls` found in the
     hulls (`hulls`) and `totalmass`, the armature's `vtmb_phy_totalmass`, written into
     `editparams` where it differs from the file's, then every solid named for a bone in
     `removed` or dropped by a hull taken away dropped (the user, 2026-10-29), or moved by
     `moves` when it has no parent and
     more than one child solid (the user, the same day), then a solid added for each new
-    hull (`add_hull_solids`, with `m` and `rest`), then its bone names following `pairs`,
+    hull (`add_hull_solids`, with `m` and `rest`), then the `origin` and `angles` of each
+    solid whose bone was moved off `donor_pose`, then its bone names following `pairs`,
     every remaining bone's (file name, name now) in file order, then `collision`, bytes from
     `scene_collision_text`, as its `phy.collision_text` where it differs, then `IVPS` on
     every solid of a file with more than one (`phy.tag_solids`). The export puts it beside
@@ -14916,6 +14934,9 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
             if edit and "concave" not in edit and any(
                     len(s.ledges) > 1 for s in phy_mod.Phy(out).solids):
                 out = phy_mod.edit_solids(out, editparams={"concave": "1"})
+        placements = _placements_of_moved_solids(out, rest or {}, donor_pose or {})
+        if placements:
+            out = phy_mod.edit_solids(out, values=placements)
         out, changed = (phy_mod.rename_bones(out, pairs) if any(a != b for a, b in pairs)
                         else (out, []))
         retext = None
@@ -14931,7 +14952,8 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
                 "joined": None, "placed": {},
                 "tagged": 0, "error": str(e)}
     edited = bool(h.get("surfaces") or h.get("values") or h.get("joints") or params)
-    touched = changed or dropped or moved or added or edited or retext or tagged
+    touched = (changed or dropped or moved or added or edited or retext or tagged
+               or placements)
     if not touched and same_file(source, dest):
         return None
     return {"data": out, "renamed": sorted(set(changed)), "dropped": dropped,
@@ -16046,8 +16068,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     scene["eye_record_materials"] = [n for n in dict.fromkeys(eye_names) if n not in drawn]
     phy_rewrite = None if hulls_alone else rewrite_phy(
         source, dest, bone_pairs, content, [g["name"] for g in removed], moves, hulls, m,
-        bone_rests(d, m) if hulls and hulls["add"] else None, collision,
-        None if anim_only else arm_obj.get("vtmb_phy_totalmass"))
+        bone_rests(d, m), collision,
+        None if anim_only else arm_obj.get("vtmb_phy_totalmass"), donor_pose)
     if phy_rewrite is not None and (phy_rewrite["dropped"] or phy_rewrite["moved"]
                                     or phy_rewrite["added"]):
         build_mod.set_physicsbones(d, phy_mod.solid_names(phy_rewrite["data"]))
