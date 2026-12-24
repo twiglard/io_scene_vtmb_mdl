@@ -1614,7 +1614,9 @@ HULL_DEFAULTS = {"mass": "a share of the total mass by volume", "surfaceprop": "
 def draw_hull(lay, obj):
     """A collision hull's solid: its bone, its `solid` values and, on a joint's child, the
     joint's nine limits, in degrees about the child bone's own axes."""
-    k = obj.get("vtmb_phy_solid")
+    arm_obj = owning_armature(obj)
+    is_new = arm_obj is not None and blender_export.is_of_other_import(obj, arm_obj)
+    k = None if is_new else obj.get("vtmb_phy_solid")
     lay.label(text="%s on %s" % ("solid %d" % k if k is not None else "new solid",
                                  blender_export.hull_bone(obj)
                                  or "the armature, model space"), icon="BONE_DATA")
@@ -1631,7 +1633,7 @@ def draw_hull(lay, obj):
               % (n, "" if n == 1 else "s"), icon="MESH_ICOSPHERE")
     lay.operator("vtmb.check_hull", icon="CHECKMARK")
     col = lay.column(align=True)
-    donor = obj.get("vtmb_phy_solid") is not None
+    donor = k is not None
     for key, _kind in blender_export.HULL_KEYS:
         row = col.row(align=True)
         if obj.get("vtmb_phy_" + key) is not None:

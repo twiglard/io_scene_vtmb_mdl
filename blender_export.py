@@ -9355,7 +9355,8 @@ def adopt_objects(arm_obj, meshes):
     for obj in arm_obj.children_recursive if arm_obj.get(blender_import.IMPORT) else ():
         if obj in meshes or any(obj.get(key) is not None for key in keys):
             if is_of_other_import(obj, arm_obj):
-                obj.pop("vtmb_skinrefs", None)
+                for key in ("vtmb_skinrefs", "vtmb_phy_solid"):
+                    obj.pop(key, None)
             obj[blender_import.IMPORT] = arm_obj[blender_import.IMPORT]
 
 
@@ -14641,7 +14642,8 @@ def hull_ordinals(arm_obj, m, labels, names):
 
     A `.phy` written over the donor's since the scene was saved, or before Ctrl+Z, has its
     solids in another order, and so has a no-donor copy, so a hull's solid is the one named for
-    its bone. The number decides where the file has no such name."""
+    its bone. The number decides where the file has no such name. A hull that another
+    armature's import made has the number and name of a solid of that file, so it is a new one."""
     labels = [n.lower() for n in labels]
     gone = {n.lower() for n in getattr(m, "gone", ())}
     in_file, imported = {}, {was.lower(): {name.lower()} for name, was in
@@ -14656,7 +14658,7 @@ def hull_ordinals(arm_obj, m, labels, names):
     out, unmatched, unsure = {}, [], []
     for o in hull_objects(arm_obj):
         k = o.get("vtmb_phy_solid")
-        if not isinstance(k, int):
+        if not isinstance(k, int) or is_of_other_import(o, arm_obj):
             continue
         k = k if 0 <= k < len(labels) else None
         own = str(o.get("vtmb_phy_name") or "").lower()
@@ -15665,14 +15667,19 @@ def restamp_hulls(arm_obj, data, ordinals):
     donor's, would set it: `ordinals` is ({ordinal in the donor: ordinal now or None}, {name
     of a hull object with no stamp yet: its ordinal}). A hull stamped here first gets its
     joint's limits as written, any other only those it lacks, and one with no solid loses the
-    stamp. Answers the hulls that lost it on a bone the armature has not got."""
+    stamp. One of another import that got a solid is the armature's own from now on. Answers the
+    hulls that lost the stamp on a bone the armature has not got."""
+    from . import blender_import
     remap, stamped = ordinals
     solids, joints, _edit = phy_mod.text_values(data)
     dropped = []
     for o in hull_objects(arm_obj):
-        k = stamped.get(o.name, remap.get(o.get("vtmb_phy_solid")))
+        k = stamped.get(o.name, None if is_of_other_import(o, arm_obj)
+                        else remap.get(o.get("vtmb_phy_solid")))
         if k is not None:
             o["vtmb_phy_solid"] = k
+            if is_of_other_import(o, arm_obj):
+                o[blender_import.IMPORT] = arm_obj[blender_import.IMPORT]
         elif "vtmb_phy_solid" in o:
             del o["vtmb_phy_solid"]
             if hull_bone(o) not in (None, *arm_obj.data.bones.keys()):
