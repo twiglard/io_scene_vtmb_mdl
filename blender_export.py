@@ -2391,11 +2391,51 @@ def stamp_copy_bones(d, m, arm_obj, data):
         _stamp_names_in_copy(arm_obj, COPY_BONES_KEY, data, names)
 
 
+def _animations_row(m):
+    """The row of `COPY_ANIMS_KEY` for `m`, else None. One is made for a copy of the armature's
+    file that no export wrote, a backup of it."""
+    arm_obj = getattr(m, "exported_armature", None)
+    if arm_obj is None:
+        return None
+    row, own = _row_of_copy(m, arm_obj, COPY_ANIMS_KEY), arm_obj.get("vtmb_source")
+    if row is not None or not own or same_file(own, m.path):
+        return row
+    try:
+        st = os.stat(own)
+        key = m.d, own, st.st_mtime_ns
+        if st.st_size != len(m.d):
+            return None
+        if getattr(m, "compared_with_own_file", ((None,),))[0] != key:
+            with open(own, "rb") as f:
+                m.compared_with_own_file = key, f.read() == m.d
+    except OSError:
+        return None
+    return {"names": [a.name for a in m.anims]} if m.compared_with_own_file[1] else None
+
+
+def replaced_own_file(arm_obj, dest):
+    """The armature's own file as it is before an export to `dest` replaces it, else None."""
+    if not same_file(arm_obj.get("vtmb_source"), dest):
+        return None
+    try:
+        return mdl_mod.Mdl(dest)
+    except (OSError, mdl_mod.UnreadableFile):
+        return None
+
+
+def stamp_replaced_anims(arm_obj, replaced, data):
+    """What finds the scene's animations again in a backup of `replaced`, the
+    `replaced_own_file`, once `data` is written in its place."""
+    if (replaced is not None and replaced.d != data
+            and _row_of_copy(replaced, arm_obj, COPY_ANIMS_KEY) is None):
+        stamp_copy_anims(arm_obj, replaced.d, [a.name for a in replaced.anims], {})
+
+
 def stamped_anim_names(m):
     """The name the scene's stamps have for each animation of `m`, "" for one added since the
-    import. None where no export wrote `m` from this scene, but in place."""
-    arm_obj = getattr(m, "exported_armature", None)
-    return None if arm_obj is None else _names_in_copy(m, arm_obj, COPY_ANIMS_KEY)
+    import. None for the armature's own file, and one that is no version of it."""
+    row = _animations_row(m)
+    return None if row is None else [str(x) for x in row["names"]]
 
 
 def imported_anim_names(m):
@@ -2411,8 +2451,7 @@ def imported_anim_names(m):
 def added_slots(m):
     """{action: the index in `m` of the animation that an export added for it}. None where
     `stamped_anim_names` is None."""
-    arm_obj = getattr(m, "exported_armature", None)
-    row = None if arm_obj is None else _row_of_copy(m, arm_obj, COPY_ANIMS_KEY)
+    row = _animations_row(m)
     return None if row is None else {
         x["action"]: int(x["anim"]) for x in row.get("added") or () if x.get("action")}
 
@@ -15981,7 +16020,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         dest, data, {".%s.vtx" % f for f, *_r in mismatched}
         | ({".phy"} if is_phy_left_out or _source_key(phy_path(dest)) in _unwritten_files
            else set()))
+    replaced = replaced_own_file(arm_obj, dest)
     write_files([*_unwritten_files.values(), (dest, data)])
+    stamp_replaced_anims(arm_obj, replaced, data)
     deleted_groups = groups_of_deleted_bones(
         [scene_objs[k] for k in sorted(reskinned)] + [x["object"] for x in appended],
         m, bone_map(m, arm_obj))

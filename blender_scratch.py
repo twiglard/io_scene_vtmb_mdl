@@ -2866,7 +2866,9 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
     if before_write is not None:
         before_write(d, [r.name for r in d.textures])
     phy_data = None if phy is None else phy_mod.phy_file(checksum, phy["surfaces"], phy["text"])
+    replaced = export_mod.replaced_own_file(arm_obj, path)
     data, vtx, st = write(d, faces, path, checksum, phy_data)
+    export_mod.stamp_replaced_anims(arm_obj, replaced, data)
     deleted_groups = export_mod.groups_of_deleted_bones(mesh_objs, d.file_bones, {
         name: d.bones[k].name for name, k in d.file_bones.survivors.items()})
     hull_names = () if phy is None else phy["objects"]
