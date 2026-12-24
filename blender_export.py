@@ -131,7 +131,7 @@ OTHER_FILES_ANIMS_KEY = "vtmb_anims_of_other_files"
 # On the armature, {"action": the action} for each action that Remove sequence left with none.
 NO_SEQUENCE_KEY = "vtmb_actions_without_sequence"
 # As COPY_BONES_KEY, but "names" has the "src" of the `vtmb_sequences` entry that each sequence
-# of the file was written from, or "". The imported file has a row, and so has each that an
+# of the file has or will get, or "". The imported file has a row, and so has each that an
 # export in place wrote, for a backup of it.
 COPY_SEQS_KEY = "vtmb_copies_sequences"
 # On the armature, {"action", "src"} for each action whose sequence an export made by itself, until
@@ -12460,7 +12460,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     for (label, src), rec in zip(removals, removed):
         if rec is not None:
             n += remove(rec, label)
-        elif src is None or not is_recorded and is_removal_pending(arm_obj, src):
+        elif not is_recorded and is_removal_pending(arm_obj, src):
             # Reported and not refused: an export to another path leaves the mark standing, and
             # the next one removes the sequence off the donor again.
             moves["missing"].append(label)
@@ -12710,7 +12710,8 @@ def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
     `COPY_SEQS_KEY` has the `src` of each sequence of the files that this scene read or wrote,
     and another file with the labels and animations of the scene's own has them in its order. A
     sequence without one is found by its label and its animation, then by its label alone where
-    the file has as many of that label as are sought."""
+    the file has as many of that label as are sought. A removal is so only in a file without a
+    record: a "" in one is a sequence that the scene had no entry for as the file was written."""
     seqs, names = list(d.seqs), [(r.name or "").lower() for r in d.seqs]
     own = {src: label.lower() for src, label in file_sequence_labels(arm_obj).items()}
     sought = [(str(x.get("src")), str(x.get("label") or ""), x) for x in stash]
@@ -12744,7 +12745,7 @@ def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
     rank = {src: k for k, src in enumerate(own)}
     lost = sorted((k for k, (src, _label, x) in enumerate(sought) if found[k] is None and (
         not x.get("new") if x is not None
-        else is_recorded or src == "None" or is_removal_pending(arm_obj, src))),
+        else not is_recorded and (src == "None" or is_removal_pending(arm_obj, src)))),
         key=lambda k: rank.get(sought[k][0], len(rank)))
 
     def free_records(k):
