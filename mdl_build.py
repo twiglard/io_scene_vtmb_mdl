@@ -883,10 +883,10 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
 
     Where nothing was deleted and the drawn triangles are still the faces, the per-vertex arrays
     are regrown for the new counts, `_added_at_particles` bound and every object's `vertindex`
-    renumbered through the edit, which is the whole of it: returns None where no entry moved and {"renumbered":
-    entries moved} where one did. Where a delete took no particle's anchor, no vertex row 0
-    binds and no face, `_carry_cloth` keeps the row-0 objects and says so with
-    {"carried": True, ...}.
+    renumbered through the edit, which is the whole of it: returns None where no entry
+    moved and {"renumbered": entries moved} where one did. Where a delete took no particle's
+    anchor, no vertex row 0 binds and no face, `_carry_cloth` keeps the row-0 objects and says
+    so with {"carried": True, ...}.
     Otherwise a dict of what the regeneration dropped and, under "promoted", how many added
     vertices `_promote_added` made particles. Added vertices touching cloth and drawn rigidly
     come back as "rigid" and "why" on any of the three. The faces of a mirrored mesh are turned
@@ -900,11 +900,11 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     that carry one, 0 carrying a lower one.
 
     `flips` is the scene's normal flip per WRITTEN model-local vertex, a bool covering every
-    one of them, or None to keep the bit the file carries, in the list too.  Bit 15 of +0x34 is a per-vertex
-    authored fact the scene holds as an attribute, so a rebuild reading the donor's would
-    discard an edit made in the same session as the geometry one.  `sources` is the scene
-    vertex each written one comes from, in the same order, or None.  `cloth_tris` is each
-    mesh's triangles for the face list, where they differ from the drawn ones.
+    one of them, or None to keep the bit the file carries, in the list too.  Bit 15 of
+    +0x34 is a per-vertex authored fact the scene holds as an attribute, so a rebuild reading
+    the donor's would discard an edit made in the same session as the geometry one.  `sources` is
+    the scene vertex each written one comes from, in the same order, or None.  `cloth_tris` is
+    each mesh's triangles for the face list, where they differ from the drawn ones.
     """
     cl = mr.extra.get("cloth")
     if not cl:
