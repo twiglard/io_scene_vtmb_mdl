@@ -763,7 +763,7 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None, sigmas=None):
             q = eidx.get(pair(pmap[p0], pmap[p1]))
             if q is not None:
                 enew[j] = q
-    bind, kept_blends, unpinned = {}, 0, 0
+    bind, kept_blends, unpinned = {}, set(), 0
     for k, v, p, flip, n38 in bound:
         if p not in pmap:
             unpinned += 1
@@ -779,12 +779,12 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None, sigmas=None):
         else:
             n = c.numparticles + len(c.blends)
             c.blends.append(rec)
-            kept_blends += 1
+            kept_blends.add(n38)
         bind.setdefault(k, {})[v] = (pmap[p], flip, n)
     counts = {"particles": npart - len(keep),
               "springs": len(obj["springs"]) - len(c.springs),
               "faces": len(obj["faces"]) - len(faces),
-              "blends": len(obj["blends"]) - kept_blends, "unpinned": unpinned,
+              "blends": len(obj["blends"]) - len(kept_blends), "unpinned": unpinned,
               "seams": 1 if (obj[0x54] or obj[0x58]) else 0}
     if added:
         for k, v, i, flip in added["bound"]:
