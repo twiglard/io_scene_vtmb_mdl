@@ -4494,7 +4494,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     meshes = [(None, v, f) for _slot, v, f in runs]
     flips = cloth_flip_bits(obj, vertex) if mr.extra.get("cloth") else None
     stop = None if drop_cloth else build_mod.cloth_rebuild_stop(
-        d, bi, mi, meshes, carry if kept else None, flips)
+        d, bi, mi, meshes, carry if kept else None, flips, vertex)
     if stop is not None:
         asked = "%s: %s" % (obj.name, stop[1])
         choices = [("keep", "Keep the file's mesh",
@@ -4538,7 +4538,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     copies = _cloth_copies_in_other_mesh(obj, mr, runs, origins, carry) if kept else ()
     faces, edits["tangents"], flex, edits["cloth"] = build_mod.replace_model(
         d, bi, mi, meshes, donor_tris=donor_tris,
-        carry=carry if kept else None, flips=flips, place=place)
+        carry=carry if kept else None, flips=flips, place=place, sources=vertex)
     # The emptied meshes' records leave with them, and those of a vertex another mesh draws
     # are written there.
     drawn = set(vertex)
