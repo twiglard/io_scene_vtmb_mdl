@@ -12647,7 +12647,10 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     pairs = [(r, x) for r, x in zip(recs, head) if r is not None] + added
     # An armature with no stash says nothing of the file's own sequences.
     if stash or removals:
-        for rec in _sequences_not_in_scene(pairs, unclaimed, unlisted, anim_names, renumbered):
+        without = {k for k, act in (actions or {}).items()
+                   if act is not None and has_sequence_removed(arm_obj, act)}
+        for rec in _sequences_not_in_scene(pairs, unclaimed, unlisted, anim_names, renumbered,
+                                           without):
             n += remove(rec, "")
         moves["src_of"] = of_new + [
             (r, str(x["src"])) for r, x in pairs if x.get("src") is not None]
@@ -12989,14 +12992,15 @@ def _sequence_for_entry(d, m, arm_obj, x, unclaimed, anim_names, index, moves):
     return rec, True
 
 
-def _sequences_not_in_scene(pairs, unclaimed, unlisted, anim_names, renumbered):
+def _sequences_not_in_scene(pairs, unclaimed, unlisted, anim_names, renumbered, without):
     """The records of `unclaimed` and `unlisted` to take out of the file, after asking about
     each that the scene does not know of. It knows of the one that an export gave an added
-    action."""
+    action, unless the animation is one of `without`, whose sequence the user removed."""
     in_list = {a for r, _x in pairs for a in build_mod._seq_anims(r.raw)}
     of_added = set((renumbered or {}).values()) | {
         k for k, name in enumerate(anim_names)
         if name in bpy.data.actions and not bpy.data.actions[name].get("vtmb_source")}
+    of_added -= without
     played = [struct.unpack_from("<h", r.raw, mdl_mod.SEQ_ANIM)[0] for r in unclaimed]
     unknown = [r for r, a in zip(unclaimed, played) if a not in of_added or a in in_list]
     unknown += unlisted
