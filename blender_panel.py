@@ -3935,6 +3935,19 @@ def drop_copied_uids(*_args):
 
 
 @bpy.app.handlers.persistent
+def drop_new_copies_uids(_scene, depsgraph):
+    """As `drop_copied_uids`, as soon as an action is copied. An autosave runs no save handler,
+    and `renew_own_uids` cannot tell the copy from the original in a file recovered from one."""
+    if not (depsgraph.id_type_updated("ACTION") or depsgraph.id_type_updated("OBJECT")):
+        return
+    stamps = [(act, act.get(blender_export.OWN_UID)) for act in bpy.data.actions]
+    originals = {uid for act, uid in stamps if uid == act.session_uid}
+    for act, uid in stamps:
+        if uid in originals and uid != act.session_uid and act.library is None:
+            del act[blender_export.OWN_UID]
+
+
+@bpy.app.handlers.persistent
 def drop_unused_added_actions(*_args):
     """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY` still uses, as
     it does one that nothing uses."""
@@ -3955,7 +3968,8 @@ def renew_own_uids(*_args):
             blender_export.stamp_own_uid(x)
 
 
-HANDLERS = (("depsgraph_update_post", sync_edited_events), ("save_pre", drop_copied_uids),
+HANDLERS = (("depsgraph_update_post", sync_edited_events),
+            ("depsgraph_update_post", drop_new_copies_uids), ("save_pre", drop_copied_uids),
             ("save_pre", drop_unused_added_actions), ("load_post", renew_own_uids))
 
 
