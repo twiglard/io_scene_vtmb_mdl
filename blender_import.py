@@ -430,8 +430,8 @@ def _event_markers(m, made):
         act = by_index.get(s.blends[0][0])
         if act is None:
             continue
-        events.setdefault(act, []).extend({"event": e.event, "cycle": e.cycle}
-                                          for e in s.events)
+        events.setdefault(act, []).extend({"event": e.event, "cycle": e.cycle, "type": e.type,
+                                           "options": e.options} for e in s.events)
     for act, evs in events.items():
         blender_panel._sync_markers(act, [evs])
     return sum(map(len, events.values()))

@@ -3533,11 +3533,12 @@ def _first_label(arm_obj, act):
 
 def _copied_events(arm_obj, act):
     """The events of an action with no sequence: those the addon's markers on it stood for
-    when it was copied, with the options that the copied action's events have."""
-    was, left = act.get("vtmb_anim_name"), []
-    for seq in arm_obj.get("vtmb_sequences") or ():
+    when it was copied."""
+    left = [dict(e) for e in act.get(MARKED_EVENTS) or ()]
+    # A .blend that an earlier version of the addon saved has them on the armature alone.
+    for seq in () if left else arm_obj.get("vtmb_sequences") or ():
         first = [str(name) for col in list(seq.get("blends") or ())[:1] for name in col[:1]]
-        if first == [was] or was is None and seq.get("action") is not None:
+        if first == [act.get("vtmb_anim_name")]:
             left += [dict(e) for e in seq.get("events") or ()]
     span, rows = _stamped_markers(act)
     out = []
@@ -3597,6 +3598,8 @@ def _write_events(arm_obj, index, events):
 # On an action: its first and last frame, then (event id, frame, 1 where the addon put it
 # there) of each event marker, as they stood after the last sync.
 EVENT_MARKERS = "vtmb_event_markers"
+# On an action: the events those markers stand for, which a copy of the action takes along.
+MARKED_EVENTS = "vtmb_marked_events"
 
 
 def _markers(act):
@@ -3662,11 +3665,16 @@ def _sync_markers(act, event_lists):
     those of the armatures sharing the action, gets one marker. The user's own stay."""
     if act.library is not None:
         return
-    want = collections.Counter()
+    want, marked = collections.Counter(), []
     for events in event_lists:
-        want |= collections.Counter(
-            ("event %d" % int(e.get("event") or 0),
-             blender_export.event_frame(act, float(e.get("cycle") or 0.0))) for e in events)
+        had, want_here = want.copy(), collections.Counter()
+        for e in events:
+            at = ("event %d" % int(e.get("event") or 0),
+                  blender_export.event_frame(act, float(e.get("cycle") or 0.0)))
+            want_here[at] += 1
+            if want_here[at] > had[at]:
+                marked.append(dict(e))
+        want |= want_here
     span, rows = _stamped_markers(act)
     if span:
         ours = [row[3] for row in rows if row[2] and row[3] is not None]
@@ -3700,6 +3708,11 @@ def _sync_markers(act, event_lists):
             act[EVENT_MARKERS] = stamp
         else:
             del act[EVENT_MARKERS]
+    if [dict(e) for e in act.get(MARKED_EVENTS) or ()] != marked:
+        if marked:
+            act[MARKED_EVENTS] = marked
+        else:
+            del act[MARKED_EVENTS]
 
 
 def _sharing_armatures(act, arm_obj=None):
