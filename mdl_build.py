@@ -4082,26 +4082,33 @@ def stamp_sequence_boxes(d, force=False, are_imported=False):
     With `are_imported`, a valid box is widened to the vertices past it, and an unedited
     model keeps its own.
 
+    A sequence that got an animation it didn't blend has `has_old_cell` in its `extra`. Its box
+    is widened the same way where a cell still plays an animation of before, and measured
+    where none does.
+
     Returns how many sequences the bytes actually moved for.
     """
     if not d.seqs:
         return 0
     # Decided before anything is decoded, so an export with nothing to stamp pays for no
     # sweep at all.
-    pending = {}
+    pending, keeps_center = {}, False
     for k, r in enumerate(d.seqs):
         box = struct.unpack_from("<6f", r.raw, 0x1c)
         valid = any(box) and all(box[c] <= box[c + 3] for c in range(3))
-        if valid and not force and not are_imported:
+        has_old_cell = r.extra.get("has_old_cell")
+        if valid and not force and not are_imported and has_old_cell is None:
             continue
-        pending[k] = valid
+        pending[k] = valid and has_old_cell is not False
+        if k == 0:
+            keeps_center = valid and has_old_cell is not None and not force
     if not pending:
         return 0
     want = set()
     for k in pending:
         want.update(_seq_anims(d.seqs[k].raw))
     within = {}
-    if are_imported and not force:
+    if not force:
         for k, valid in pending.items():
             box = struct.unpack_from("<6f", d.seqs[k].raw, 0x1c)
             for i in _seq_anims(d.seqs[k].raw) if valid else ():
@@ -4134,7 +4141,8 @@ def stamp_sequence_boxes(d, force=False, are_imported=False):
         r.raw[0x1c:0x34] = new
         n += 1
         first = first or k == 0
-    if first:
+    # A cell edit leaves the center that the file has.
+    if first and not keeps_center:
         # studiomdl's default when the .qc has no $illumposition: the centre of sequence 0's
         # box, "Only use the 0th sequence; that should be the idle sequence"
         # (simplify.cpp:5379). It is the centre of hull_min/hull_max on 3845 of 4423 shipped
