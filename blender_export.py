@@ -3155,17 +3155,17 @@ def _smooth_normal(faces, vi, at):
 def _corners_at_home(me, home, stash):
     """(vertex, normal shown, normal stashed) of each corner on a face with an area, with the
     vertices at the positions in `home`, {vertex: position}."""
-    scratch = me.copy()
+    mesh_copy = me.copy()
     try:
         for vi, at in home.items():
-            scratch.vertices[vi].co = at
-        scratch.update()
-        shown, dead = _corner_normals(scratch), _dead_loops(scratch)
+            mesh_copy.vertices[vi].co = at
+        mesh_copy.update()
+        shown, dead = _corner_normals(mesh_copy), _dead_loops(mesh_copy)
         return [(loop.vertex_index, shown[loop.index * 3:loop.index * 3 + 3],
                  mdl_mod.unit_normal(stash[loop.vertex_index]))
-                for loop in scratch.loops if loop.index not in dead]
+                for loop in mesh_copy.loops if loop.index not in dead]
     finally:
-        bpy.data.meshes.remove(scratch)
+        bpy.data.meshes.remove(mesh_copy)
 
 
 def _normals_at_angles(me, angles):
