@@ -903,7 +903,8 @@ def _restamp_sequences(obj, written, src, added, dropped, seqlist=None):
     # An animation removed without a sequence still renumbers the blend cells.
     moved = (max(len(dropped["seqs"]), bool(dropped["anim"])) + len(added)
              + len(sl.get("added") or ())
-             + len(sl.get("removed") or ()) + int(sl.get("reordered") or 0))
+             + len(sl.get("removed") or ()) + int(sl.get("reordered") or 0)
+             + len(sl.get("already_in_file") or ()))
     if not moved or not blender_export.same_file(written, src):
         return 0
     waiting = {label for label, _name in sl.get("waiting") or ()}
@@ -3283,6 +3284,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"INFO"}, "appended %d sequence%s: %s"
                         % (len(sl["added"]), "" if len(sl["added"]) == 1 else "s",
                            blender_export.listed(sl["added"])))
+        if sl.get("already_in_file"):
+            self.report({"INFO"}, "written over the sequences of %s that an earlier export of "
+                                  "this scene added: %s"
+                        % (os.path.basename(src), blender_export.listed(sl["already_in_file"])))
         for label, name in (sl.get("waiting") or ())[:3]:
             self.report({"WARNING"}, "not written: sequence %s, which plays %r, an action this "
                                      "export does not write" % (label, name))

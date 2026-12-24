@@ -10508,7 +10508,8 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     The list itself is the scene's as well. `vtmb_seqs_removed` names what a removal
     tombstoned, by `src` where it carries one and else by label, `src` on an entry is the
     file ordinal it came from and is what a reorder is resolved through, and a trailing
-    entry marked `new` is one the scene authored, which `add_sequence` appends. All three
+    entry marked `new` is one the scene authored, which `add_sequence` appends, or which is
+    written over the sequence that `_sequence_already_in_file` finds. All three
     are positive marks rather than absences, the spring-chain rule: a stash shorter than
     the file with nothing tombstoned leaves the trailing records alone. A stash with no
     `src` is one an import before it made, which `old_imports` refuses. An entry whose `src`
@@ -10527,7 +10528,8 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     stash = list(arm_obj.get("vtmb_sequences") or ())
     moves = {"added": [], "removed": [], "reordered": 0, "orphans": [],
              "autolayers_lost": [], "dangling": [], "missing": [], "twice": [],
-             "scene_label": {}, "event_ranges": {}, "events_outside": [], "waiting": []}
+             "scene_label": {}, "event_ranges": {}, "events_outside": [], "waiting": [],
+             "already_in_file": []}
     index = {**(renumbered or {}), **{n: k for k, n in enumerate(anim_names)}}
     seen, carried_twice = set(), set()
     for name in anim_names:
@@ -10621,7 +10623,8 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
             moves["reordered"] = build_mod.reorder_sequences(d, order)
             n += moves["reordered"]
 
-    added = []
+    # The sequences that a scene older than the file does not know of.
+    added, unclaimed = [], d.seqs[len(head):]
     for x in stash[len(head):]:
         cells = [list(col) for col in x.get("blends") or ()]
         first = str(cells[0][0]) if cells and cells[0] else ""
@@ -10640,6 +10643,12 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                 [("leave", "Leave this sequence out",
                   "Sequence %r is not added, and the rest is written as the scene has it"
                   % label)])
+            continue
+        rec = _sequence_already_in_file(unclaimed, anim_names, label, first)
+        if rec is not None:
+            unclaimed.remove(rec)
+            moves["already_in_file"].append(rec.name or "")
+            added.append((rec, x))
             continue
         k = build_mod.add_sequence(d, label, index[first], str(x.get("activity") or ""),
                                    int(x.get("flags") or 0))
@@ -10753,6 +10762,33 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                       for a, c in sorted(_cited_counts(d).items())
                       if c > 1 and was_cited.get(a, 0) < 2]
     return n, out_of_range, moves
+
+
+def _sequence_already_in_file(unclaimed, anim_names, label, anim):
+    """The record of `unclaimed` that an earlier export made of the scene's added sequence
+    `label` of the animation `anim`, or None. Asks where only one of the two agrees."""
+    def played(rec):
+        a = struct.unpack_from("<h", rec.raw, mdl_mod.SEQ_ANIM)[0]
+        return anim_names[a] if 0 <= a < len(anim_names) else None
+
+    agree = [((r.name or "").lower() == label.lower(), played(r) == anim) for r in unclaimed]
+    if (True, True) in agree:
+        return unclaimed[agree.index((True, True))]
+    rec = next((r for r, both in zip(unclaimed, agree) if any(both)), None)
+    if rec is None:
+        return None
+    was = "%r, which plays %r" % (rec.name, played(rec))
+    got = ask("added_sequence_may_be_in_file", label,
+              "the scene adds the sequence %r, which plays %r. The file has a sequence that the "
+              "scene does not know of, %s, and an earlier export of this scene could have made "
+              "it" % (label, anim, was),
+              [("replace", "Write it over the file's",
+                "%s becomes %r with the scene's animation, events and settings, and the file "
+                "gets no other sequence for it" % (was, label)),
+               ("add", "Add it as another sequence",
+                "%s stays as the file has it, and %r is written as a new sequence after it"
+                % (was, label))])
+    return rec if got == "replace" else None
 
 
 def _tombstoned_index(seqs, byord, label, src):
