@@ -8123,14 +8123,18 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     pv = [anchor[parts[o]] for o in order]
     per_edge = (None if sigma is not None
                 else scratch_mod.sigma_edges(obj, vertex, corners, nth))
+    if per_edge:
+        per_edge = {cloth_mod.pair(index[of[a]], index[of[b]]): s
+                    for (a, b), s in per_edge.items() if of[a] in index and of[b] in index}
+        if stamps and per_edge:
+            # An edge a cut made has none, and takes the highest as in `cloth.rebuild`.
+            highest = max(per_edge.values())
+            per_edge = {e: per_edge.get(e, highest) for e in cloth_mod.tri_edges(faces)}
     c = cloth_mod.generate([co[vertex[j]] for j in pv], faces, npin, pv=pv, preset=preset,
                            sigma=sigma, slack=slack, scale=cscale,
                            bend_sigma=obj.get(cloth_mod.nth_cloth_name(
                                "vtmb_cloth_bend_sigma", nth)),
-                           sigma0=per_edge and {
-                               cloth_mod.pair(index[of[a]], index[of[b]]): s
-                               for (a, b), s in per_edge.items()
-                               if of[a] in index and of[b] in index})
+                           sigma0=per_edge)
     if side and not whole:
         # The import had no bit to stamp on an added vertex or one the file's cloth doesn't
         # bind.
@@ -8854,7 +8858,7 @@ def cloth_repin(d, m, obj, e):
     keep = ([q for q in range(npart) if q in pinned]
             + [q for q in range(npart) if q not in pinned])
     me = obj.data
-    vertex, _rest, _rest_b, offsets = e["scene"]
+    vertex, _rest, rest_b, offsets = e["scene"]
     flips = cloth_flip_bits(obj, list(vertex))
     bound = []
     for k in sorted(cl["meshes"]):
@@ -8873,15 +8877,20 @@ def cloth_repin(d, m, obj, e):
             bound.append((k, j, raw & 0x7fff, flip,
                           struct.unpack_from("<H", data, p38_at + j * 2)[0]))
     counts = [struct.unpack_from("<i", x.raw, 0x08)[0] for x in d.bodyparts[bi].kids[mi].kids]
-    added = None
+    added, sigmas = None, {}
     if any(q not in pinned for q in range(co[0x08])):
         keep, added = cloth_at_freed_pins(obj, co, keep, len(pinned), e["scene"], counts,
                                           bound, flips)
+        if obj.get("vtmb_cloth_sigma") is None:
+            pairs = sorted(cloth_mod.tri_edges(added["faces"]))
+            on_edges = cloth_sigma_edges(obj, [vertex[co["pv"][q]] for q in keep], pairs,
+                                         len(pairs), rest_b)
+            sigmas = {pairs[i]: s for i, s in on_edges.items()}
     pv_new = [co["pv"][q] for q in keep]
     pos = [tuple(me.vertices[vertex[v]].co) for v in pv_new]
     try:
         c, bind, _counts = cloth_mod.rebuild(co, keep, pv_new, pos, bound, npin=len(pinned),
-                                             added=added)
+                                             added=added, sigmas=sigmas)
     except cloth_mod.Refused:
         # Its one raise is a face list with no pin.
         return None

@@ -642,7 +642,7 @@ def unpack_object(data, at):
     return out
 
 
-def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
+def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None, sigmas=None):
     """A shipped cloth object regenerated for a survivor set -- (Cloth, bind, counts).
 
     `keep` is the surviving donor particles in the file's own order, which is what keeps the
@@ -685,6 +685,9 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
     face stays where the image still holds it and the image's others are appended, which is
     the corpus rule: over 20 430 shipped faces the face set equals that image with 0
     duplicates and 0 orphans.
+
+    `sigmas` is {ascending pair of new indices: sigma} for a group-0 spring the file has none
+    of, which it doesn't between two pins. One in neither takes the object's highest.
     """
     npart, nfix = obj[0x04], obj[0x08]
     pmap = dict((p, i) for i, p in enumerate(keep))
@@ -728,7 +731,9 @@ def rebuild(obj, keep, pv_new, pos, bound, npin=None, added=None):
                    if a in pmap and b in pmap)
     hi0 = max([(w0 - w1) / 2.0 for _a, _b, w0, w1, _r in obj["springs"][:ns0]] or [1.0])
     sig1 = max([(w0 - w1) / 2.0 for _a, _b, w0, w1, _r in obj["springs"][ns0:]] or [1.0])
-    sigma0 = dict((e, carried.get(e, hi0)) for e in tri_edges(faces))
+    given = {pair(at[a], at[b]): s for (a, b), s in (sigmas or {}).items()
+             if a in at and b in at}
+    sigma0 = {e: carried.get(e, given.get(e, hi0)) for e in tri_edges(faces)}
     slack = None
     rat = []
     for a, b, _w0, _w1, rest2 in obj["springs"][ns0:]:
