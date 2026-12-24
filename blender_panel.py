@@ -5056,12 +5056,14 @@ class VTMB_OT_set_blend(bpy.types.Operator):
             self.report({"ERROR"}, "no animation of this file to name")
             return {"CANCELLED"}
         was_first = _first_sequences(arm_obj, stash)
-        was, cells[self.x][self.y] = cells[self.x][self.y], self.anim
+        # The write below changes the list that the enum's own value is looked up in.
+        now = str(self.anim)
+        was, cells[self.x][self.y] = cells[self.x][self.y], now
         stash[k]["blends"] = cells
-        stash[k]["blend_index"] = _blend_indices(arm_obj, stash[k], self.x, self.y, self.anim)
+        stash[k]["blend_index"] = _blend_indices(arm_obj, stash[k], self.x, self.y, now)
         _write_changed_order(arm_obj, stash, was_first)
         self.report({"INFO"}, "blend %d, %d: %s -> %s"
-                    % (self.x, self.y, was or "(kept)", self.anim))
+                    % (self.x, self.y, was or "(kept)", now))
         return {"FINISHED"}
 
 
