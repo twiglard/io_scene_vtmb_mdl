@@ -7176,13 +7176,15 @@ def is_of_other_import(obj, arm_obj):
     return None not in ids and ids[0] != ids[1]
 
 
-def adopt_objects(arm_obj):
-    """Every mesh and accessory under `arm_obj` given its import id: the file written over the
-    armature's own holds them all, wherever they came from."""
+def adopt_objects(arm_obj, meshes):
+    """Every accessory under `arm_obj`, and each of `meshes`, those in the file written over the
+    armature's own, given its import id, wherever they came from. A mesh left out of that file
+    keeps its id, since its `vtmb_index` counts in the file of its own import."""
     from . import blender_import
-    keys = [key for key, _kind in ACCESSORY_KEYS] + ["vtmb_eyeball", "vtmb_index"]
+    keys = [key for key, _kind in ACCESSORY_KEYS] + ["vtmb_eyeball"]
+    meshes = {o for o in meshes if o.get("vtmb_index") is not None}
     for obj in arm_obj.children_recursive if arm_obj.get(blender_import.IMPORT) else ():
-        if any(obj.get(key) is not None for key in keys):
+        if obj in meshes or any(obj.get(key) is not None for key in keys):
             if is_of_other_import(obj, arm_obj):
                 obj.pop("vtmb_skinrefs", None)
             obj[blender_import.IMPORT] = arm_obj[blender_import.IMPORT]
@@ -13821,7 +13823,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 if (o.get("vtmb_cloth_volume_model") in volume_models_deleted
                         and VOLUME_MESH_KEY not in o):
                     o[VOLUME_MESH_KEY] = None
-            adopt_objects(arm_obj)
+            adopt_objects(arm_obj, [x["object"] for x in appended] + [
+                o for objs in _model_claims(m, source).values() for o in objs])
             if WRITTEN_ANEW_KEY in arm_obj:
                 arm_obj[WRITTEN_ANEW_KEY] = mdl_digest(data)
             if not anim_only:
