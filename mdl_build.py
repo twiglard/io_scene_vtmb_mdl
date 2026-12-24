@@ -3571,7 +3571,9 @@ def copy_flexes(d, bi, mi, origins, carry, copied=None, emptied=(), heads=None, 
     None for a mesh numbered afresh, whose records are left alone. `emptied` holds (flex
     records, {the mesh-local index they name: the `origins` entry}) for each mesh written
     with no vertex, whose vertices other meshes can draw. `heads`, where given, holds the
-    first 20 bytes of the records to copy, and an `origins` entry in `skip` gets none.
+    first 20 bytes of the records to copy, and an `origins` entry in `skip` gets none. Nor
+    does a vertex that a record with the same first 20 bytes named before, in either form: the
+    engine adds up every record, and a second one would move it twice as far.
 
     Returns how many vertices got one, and the `origins` entries of those with no original in
     the file, empty for a model with no flex record."""
@@ -3600,9 +3602,15 @@ def copy_flexes(d, bi, mi, origins, carry, copied=None, emptied=(), heads=None, 
         for fx in kids:
             for j, rec in entries(fx).items():
                 new += [(at, fx, rec) for at in copies.get(vertex.get(j), ())]
-    added = {}
+    added, named = {}, {}
     for (k, j), fx, rec in new:
-        key = (k, bytes(fx.raw[:0x14]), bytes(fx.raw[0x1c:0x20]))
+        head = bytes(fx.raw[:0x14])
+        if (k, head) not in named:
+            named[k, head] = {v for x in meshes[k].kids if bytes(x.raw[:0x14]) == head
+                              for v in flex_entries(x)}
+        if j in named[k, head]:
+            continue
+        key = (k, head, bytes(fx.raw[0x1c:0x20]))
         if key not in added:
             to = next((x for x in meshes[k].kids if (bytes(x.raw[:0x14]), bytes(
                 x.raw[0x1c:0x20])) == key[1:]), None)

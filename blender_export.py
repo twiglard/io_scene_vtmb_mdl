@@ -6441,15 +6441,17 @@ def _is_written_key(recs, off, deltas, local):
     by_mesh = {}
     for k, rec in recs:
         by_mesh.setdefault(k, []).append(rec)
-    if any(len(by_mesh.get(local[vi][0], ())) != 1 for vi in off):
+    if any(local[vi][0] not in by_mesh for vi in off):
         return False
-    entries = {k: build_mod.flex_entries(rec[0]) for k, rec in by_mesh.items()}
+    entries = {k: [(struct.unpack_from("<i", rec.raw, 0x1c)[0] & 0xFFFF,
+                    build_mod.flex_entries(rec)) for rec in of_mesh]
+               for k, of_mesh in by_mesh.items()}
     now = {vi: (delta, ndelta) for vi, delta, ndelta in deltas}
     for vi in off:
         k, j = local[vi]
-        form = struct.unpack_from("<i", by_mesh[k][0].raw, 0x1c)[0] & 0xFFFF
-        want = build_mod._flex_records([(j, *now[vi])], form) if vi in now else None
-        if entries[k].get(j) != want:
+        got = [(form, at[j]) for form, at in entries[k] if j in at]
+        if len(got) != (vi in now) or any(
+                rec != build_mod._flex_records([(j, *now[vi])], form) for form, rec in got):
             return False
     return True
 
