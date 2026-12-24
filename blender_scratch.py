@@ -455,6 +455,35 @@ def _marked_added(me):
             if on} | vertices_with_averaged_tags(me).keys()
 
 
+def mark_vertices_with_cancelled_normals(obj):
+    """Puts in `ADDED_ATTR` the vertices whose stamped normal is zero because a merge averaged
+    opposite ones, on a mesh imported before `TAG_CHECK_ATTR`, so that Blender's normals are
+    written. The 115 shipped zero normals on faces with an area stand where the file has them,
+    beside no file vertex that the mesh lacks."""
+    me, home = obj.data, list(obj.get("vtmb_orig_co") or ())
+    tags = _point_ints(me, "vtmb_orig")
+    normals = _point_vectors(me, export_mod.NORMAL_ATTR, 3)
+    checks = _point_vectors(me, export_mod.TAG_CHECK_ATTR, 3)
+    if not (tags and normals and home) or me.library is not None:
+        return
+    dead = export_mod._dead_loops(me)
+    zero = {loop.vertex_index for loop in me.loops if loop.index not in dead
+            and normals[loop.vertex_index] == (0.0, 0.0, 0.0)
+            and not (checks and checks[loop.vertex_index][0])} - unstamped_vertices(me)
+    if not zero:
+        return
+    tree, claimed = kdtree_of([home[i:i + 3] for i in range(0, len(home), 3)]), set(tags)
+    merged = []
+    for vi in zero:
+        here = {j for _co, j, _d in tree.find_range(me.vertices[vi].co, HOME_TOL)}
+        if tags[vi] not in here or here - claimed:
+            merged.append(vi)
+    if merged and export_mod.ADDED_ATTR not in me.attributes:
+        me.attributes.new(export_mod.ADDED_ATTR, "INT", "POINT")
+    for vi in merged:
+        me.attributes[export_mod.ADDED_ATTR].data[vi].value = 1
+
+
 def settled_normals(me, stash, take_normal=True):
     """The normal each vertex of `me` settles on where the file's vertex order is lost:
     `_settled_normal`'s of the `stash`, and the mean of the scene's for one an edit added."""
@@ -2632,6 +2661,8 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     owners = []
     face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_models": set(),
             "old_model_names": {}, "models_by_number": {}}
+    for obj in mesh_objs:
+        mark_vertices_with_cancelled_normals(obj)
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
         d, arm_obj, mesh_objs, skin_index, scale, owners, face)
     odd_groups = [(dict(stray)[o.name], o) for o in mesh_objs if o.name in dict(stray)]

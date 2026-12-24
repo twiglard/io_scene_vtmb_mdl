@@ -3854,6 +3854,7 @@ def number_joined_vertices(m, source):
     digest, models = mdl_digest(m.d), {(b, i): mo for b, i, _bp, mo in mesh_mod.models_of(m)}
     for key, obj in mesh_objects(m, source).items():
         me, mo = obj.data, models[key]
+        scratch_mod.mark_vertices_with_cancelled_normals(obj)
         tags, home = scratch_mod.stamped_tags(me), list(obj.get("vtmb_orig_co") or ())
         spec, moves = obj.get("vtmb_meshes") or (), slot_moves(obj)[0]
         if (-1 not in (tags or ()) or obj.get(DIGEST_KEY) != digest
