@@ -677,8 +677,17 @@ def _report_other_characters(op, acts, donor=False):
                      "Assign one to this armature or add it as an NLA strip to write it"))
 
 
-def _report_events_past_end(op, rows):
-    """Name each event whose marker was off its action's frames."""
+def _report_synced_events(op, synced):
+    """Name each event in what `sync_armature_events` returned: those whose marker was off its
+    action's frames, and those copied without their options."""
+    rows, unknown = synced
+    if unknown:
+        op.report({"WARNING"},
+                  "events written with no options, since an earlier version of the addon copied "
+                  "the action and neither the scene nor the file has the original's: %s. Remove "
+                  "each and add it again with its options in the Dope Sheet's sidebar, VTMB tab"
+                  % blender_export.listed(
+                      "event %d of %s" % (eid, act.name) for act, eid in unknown))
     if rows:
         op.report({"WARNING"},
                   "events written on the nearest frame of their action, since their markers "
@@ -2533,7 +2542,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 if i < len(was) and getattr(self, prop) != was[i]:
                     context.scene[_ASKED[prop]] = getattr(self, prop)
         target = self.target
-        _report_events_past_end(self, blender_panel.sync_armature_events(
+        _report_synced_events(self, blender_panel.sync_armature_events(
             obj, with_new=self.add_new))
         stamps = contextlib.ExitStack()
         try:
@@ -2621,7 +2630,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         m, act, "" if target == ACTIVE else target): act}
                     adds = [a for a in adds if a is not act]
             if adds and not self.add_new:
-                _report_events_past_end(self, blender_panel.sync_armature_events(
+                _report_synced_events(self, blender_panel.sync_armature_events(
                     obj, with_new=True))
             # Writing an animation and removing it in the same pass is contradictory, and
             # appending its action back is worse: the delete runs last and would leave the
@@ -4400,7 +4409,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                 self.write_vmt, self.write_tth))
 
         _set_answers(self, context)
-        _report_events_past_end(self, blender_panel.sync_armature_events(obj, with_new=True))
+        _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
         scene_actions = _scratch_actions(obj)
         try:
             with blender_export.placed(meshes, obj) as moved:

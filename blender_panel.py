@@ -3535,15 +3535,36 @@ def _first_label(arm_obj, act):
     return _free_label(arm_obj, name)
 
 
-def _copied_events(arm_obj, act):
+def _events_of_animation(stash, act):
+    """The events of the sequences in `stash` whose first animation is the one that `act` was
+    imported from."""
+    alike, exact = [], []
+    for seq in stash:
+        name, index = ([str(x) for col in list(seq.get(key) or ())[:1] for x in col[:1]]
+                       for key in ("blends", "blend_index"))
+        if name == [act.get("vtmb_anim_name")]:
+            alike += (dict(e) for e in seq.get("events") or ())
+            if index == [str(act.get("vtmb_anim_index"))]:
+                exact += (dict(e) for e in seq.get("events") or ())
+    return exact or alike
+
+
+def _file_events(act):
+    """`_events_of_animation` in the file that `act` was imported from."""
+    try:
+        m = mdl_mod.Mdl(str(act.get("vtmb_source")))
+    except (OSError, mdl_mod.UnreadableFile):
+        return []
+    return _events_of_animation(blender_import.sequence_stash(m), act)
+
+
+def _copied_events(arm_obj, act, file_events=()):
     """The events of an action with no sequence: those the addon's markers on it stood for
     when it was copied."""
-    left = [dict(e) for e in act.get(MARKED_EVENTS) or ()]
     # A .blend that an earlier version of the addon saved has them on the armature alone.
-    for seq in () if left else arm_obj.get("vtmb_sequences") or ():
-        first = [str(name) for col in list(seq.get("blends") or ())[:1] for name in col[:1]]
-        if first == [act.get("vtmb_anim_name")]:
-            left += [dict(e) for e in seq.get("events") or ()]
+    left = ([dict(e) for e in act.get(MARKED_EVENTS) or ()]
+            or _events_of_animation(arm_obj.get("vtmb_sequences") or (), act)
+            or list(file_events))
     span, rows = _stamped_markers(act)
     out = []
     for eid, frame, is_addons, _mk in rows:
@@ -3556,20 +3577,31 @@ def _copied_events(arm_obj, act):
         e = {"type": 0, "options": ""} if got is None else left.pop(got)
         if got is None or blender_export.frame_at(span, float(e.get("cycle") or 0.0)) != frame:
             e["cycle"] = cycle
-        out.append({**e, "event": eid})
+        e["event"] = eid
+        # Two sequences of the original that have this event gave it two markers.
+        num_in_sequence = max((sum(_event_key(x) == _event_key(e) for x in seq.get("events") or ())
+                               for seq in arm_obj.get("vtmb_sequences") or ()), default=1)
+        if sum(_event_key(x) == _event_key(e) for x in out) < max(1, num_in_sequence):
+            out.append(e)
     return out
 
 
 def _add_first_sequence(arm_obj, act, label=None):
     """Give an action with no sequence one in the stash, which the export appends, with the
     events a copy took along. With no activity or flags here, they are the action's own or the
-    export's."""
+    export's. Returns the ids of the copied events whose type and options nothing has."""
+    had = [int(mk.name[6:]) for mk in _markers(act)
+           if act.get(EVENT_FRAMES) and not act.get(MARKED_EVENTS)]
+    known = had and _events_of_animation(arm_obj.get("vtmb_sequences") or (), act)
+    file_events = _file_events(act) if had and not known else []
     name = _stash_name(arm_obj, act)
     stash = [dict(x) for x in arm_obj.get("vtmb_sequences") or ()]
     stash.append({"new": 1, "action": act, "label": label or _first_label(arm_obj, act),
                   "groupsize": [1, 1], "blends": [[name]], "params": [], "autolayers": [],
-                  "events": _copied_events(arm_obj, act)})
+                  "events": _copied_events(arm_obj, act, file_events)})
     _write_stash(arm_obj, stash)
+    known = {int(e.get("event") or 0) for e in known or file_events}
+    return [eid for eid in dict.fromkeys(had) if eid not in known]
 
 
 def _follow_renamed_actions(arm_obj):
@@ -3604,6 +3636,9 @@ def _write_events(arm_obj, index, events):
 EVENT_MARKERS = "vtmb_event_markers"
 # On an action: the events those markers stand for, which a copy of the action takes along.
 MARKED_EVENTS = "vtmb_marked_events"
+# On an action that an earlier version of the addon saved, instead of the two above: its first
+# and last frame, then the frame of each event marker. It had none of the user's.
+EVENT_FRAMES = "vtmb_event_frames"
 
 
 def _markers(act):
@@ -3615,9 +3650,24 @@ def _marker_state(act):
                                                      for mk in _markers(act)]
 
 
+def _event_stamp(act):
+    """What `EVENT_MARKERS` holds, made of `EVENT_FRAMES` where an action has that alone."""
+    stamp, frames = list(act.get(EVENT_MARKERS) or ()), list(act.get(EVENT_FRAMES) or ())
+    marks, had = _markers(act), frames[2:]
+    if stamp or not had or not marks:
+        return stamp
+    if len(marks) < len(had):
+        # Nothing says which one was deleted.
+        had = [mk.frame for mk in marks]
+    k = max(range(len(marks) - len(had) + 1),
+            key=lambda k: sum(mk.frame == frame for mk, frame in zip(marks[k:], had)))
+    return frames[:2] + [x for mk, frame in zip(marks[k:], had)
+                         for x in (int(mk.name[6:]), frame, 1)]
+
+
 def _stamped_markers(act):
     """([first, last], [(event id, frame, is the addon's, marker now or None)]) as last synced."""
-    stamp = list(act.get(EVENT_MARKERS) or ())
+    stamp = _event_stamp(act)
     rows = [tuple(stamp[i:i + 3]) for i in range(2, len(stamp), 3)]
     marks, now = _markers(act), {}
     # Blender's Shift+D puts the copies before the other markers and M adds a marker after
@@ -3652,9 +3702,14 @@ def _event_cycles(act, events, outside=None):
     first, last = blender_export.action_frames(act)
     # Blender's Sync Markers retimes the markers too, up to a frame of rounding away.
     slack = 1 if span != [first, last] else 0
-    for k, e in enumerate(events):
-        at = (int(e.get("event") or 0), blender_export.frame_at(span, cycles[k]))
-        n = next((n for n, row in enumerate(rows) if row[:2] == at), None)
+    ats = [(int(e.get("event") or 0), blender_export.frame_at(span, cycle))
+           for e, cycle in zip(events, cycles)]
+    for k, at in enumerate(ats):
+        same = [n for n, row in enumerate(rows) if row[:2] == at]
+        # A copied action can have more markers than events there: a moved one counts first.
+        if len(same) > ats[k:].count(at):
+            same.sort(key=lambda n: rows[n][3] is None or rows[n][3].frame == at[1])
+        n = next(iter(same), None)
         mk = rows.pop(n)[3] if n is not None else None
         if (mk is not None and mk.frame != at[1]
                 and abs(mk.frame - blender_export.event_frame(act, cycles[k])) > slack):
@@ -3712,6 +3767,8 @@ def _sync_markers(act, event_lists):
             act[EVENT_MARKERS] = stamp
         else:
             del act[EVENT_MARKERS]
+    if EVENT_FRAMES in act:
+        del act[EVENT_FRAMES]
     if [dict(e) for e in act.get(MARKED_EVENTS) or ()] != marked:
         if marked:
             act[MARKED_EVENTS] = marked
@@ -3789,25 +3846,28 @@ def _share_new_sequences(arm_obj):
 def _give_marked_actions_sequences(arm_obj, with_new):
     """Give each action of `arm_obj` that has event markers and no sequence one, those that no
     animation of its file has only with `with_new`. An imported action with the addon's own
-    markers had a sequence, which the user removed."""
-    own = arm_obj.get(blender_import.IMPORT)
+    markers had a sequence, which the user removed. Returns [(action, event id)] for each
+    `_add_first_sequence` returns."""
+    own, unknown = arm_obj.get(blender_import.IMPORT), []
     for act in [*blender_export.actions_made_here(arm_obj)[0],
                 *(a for a in bpy.data.actions if a.get("vtmb_source")
                   and a.get(blender_import.IMPORT) == own)]:
         if (_markers(act) and not _action_seqs(arm_obj, act)
                 and can_have_new_sequence(arm_obj, act)
-                and (not act.get(EVENT_MARKERS)
+                and (not _event_stamp(act)
                      if _stash_name(arm_obj, act) == act.get("vtmb_anim_name") else with_new)):
-            _add_first_sequence(arm_obj, act)
+            unknown += [(act, eid) for eid in _add_first_sequence(arm_obj, act)]
+    return unknown
 
 
 def sync_armature_events(arm_obj, with_new):
     """Bring the events `arm_obj` holds and their markers together, for an export, which with
-    `with_new` adds the actions no animation of the file has. [(action, event id, frame)] of
-    each marker that was off its action's frames, whose event is on the nearest of them."""
+    `with_new` adds the actions no animation of the file has. ([(action, event id, frame)] of
+    each marker that was off its action's frames, whose event is on the nearest of them,
+    [(action, event id)] of each copied event whose type and options nothing has)."""
     _follow_renamed_actions(arm_obj)
     _share_new_sequences(arm_obj)
-    _give_marked_actions_sequences(arm_obj, with_new)
+    unknown = _give_marked_actions_sequences(arm_obj, with_new)
     out = []
     names = {str(seq["blends"][0][0]) for seq in arm_obj.get("vtmb_sequences") or ()
              if seq.get("events") and seq.get("blends") and seq["blends"][0]}
@@ -3819,7 +3879,7 @@ def sync_armature_events(arm_obj, with_new):
             _sync_events(arm_obj, act, outside)
             _add_marker_events(arm_obj, act, outside)
             out += [(act, *at) for at in dict.fromkeys(outside)]
-    return out
+    return out, unknown
 
 
 def include_event_markers(arm_obj):
