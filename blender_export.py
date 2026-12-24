@@ -7917,6 +7917,33 @@ def _sides_split_alike(me, corners, vertex, of):
     return [swap.get(t, t) for t in corners]
 
 
+def _ask_about_cloths_scene_lacks(obj):
+    """Asks where the model `obj` was imported from has more cloths than the import stamped,
+    which an older version of the addon did with every one after the first."""
+    from . import blender_panel
+    num_stamped = sum(key.startswith("vtmb_cloth_pin_group") for key in obj.keys())
+    arm = blender_panel.owning_armature(obj)
+    source = arm and arm.get("vtmb_source")
+    if not num_stamped or not source or obj.get("vtmb_index") is None:
+        return
+    try:
+        m = mdl_mod.Mdl(source)
+    except (OSError, ValueError):
+        return
+    models = [mo for _bi, _mi, _bp, mo in mesh_mod.models_of(m)]
+    if mdl_digest(m.d) != obj.get(DIGEST_KEY) or not 0 <= obj["vtmb_index"] < len(models):
+        return
+    num_cloths = sum(c.row == 0 for c in models[obj["vtmb_index"]].cloths)
+    if num_cloths > num_stamped:
+        ask("scene_lacks_a_cloth", obj.name,
+            "%s: the model it was imported from has %d cloths and the scene has %d of them, as "
+            "an older version of the addon imported it. Import the model again to have every "
+            "cloth" % (obj.name, num_cloths, num_stamped),
+            [("without", "Write it without the missing cloth",
+              "the vertices of the cloth the scene lacks follow their bones as the rest of %s "
+              "does, and the rest is written as the scene has it" % obj.name)])
+
+
 def _vertices_on_back(corners, vertex, of):
     """The Blender vertices in each connected part of the triangles `corners` that is the back
     of a part before it: it has a face of that one wound the other way, and none wound alike.
@@ -7962,6 +7989,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     params = scratch_mod.cloth_params(obj, nth)
     if params is None:
         return None
+    if not nth:
+        _ask_about_cloths_scene_lacks(obj)
     preset, sigma, slack, cscale, group = params
     vertex = [vi for run in origins for vi in run]
     co = [tuple(c / scale for c in v.co) for v in obj.data.vertices]
