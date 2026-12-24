@@ -1778,7 +1778,8 @@ def appended_eyes(arm_obj):
         return set(), {}
     objs = blender_export.new_model_objects(m, arm_obj["vtmb_source"], arm_obj)
     try:
-        renamed = blender_export.resolve_eyeball_models(m, arm_obj, objs)
+        renamed = blender_export.resolve_eyeball_models(m, arm_obj, objs,
+                                                        arm_obj["vtmb_source"])
     except blender_export.build_mod.Refused:
         renamed = {}
     return {o.name for o in objs}, renamed

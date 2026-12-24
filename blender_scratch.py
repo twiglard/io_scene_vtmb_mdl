@@ -1695,13 +1695,16 @@ def restamp_models_and_eyeballs(d, arm_obj, face):
     record has in the file written, and each renamed model its name now. An entry whose
     eyeball is gone was answered to draw as an ordinary mesh, and goes."""
     eyes, extra = export_mod.eyeball_objects(arm_obj), {x[0] for x in face["eye_empties"]}
+    moved = face["eyes_moved"]
     for bi, mi, obj in face["owners"]:
         now = _model_name(d.bodyparts[bi].kids[mi])
         was = face["old_model_names"].get((bi, mi), now)
         at = dict(face["eye_at"].get((bi, mi), {}))
         added = eyes.get("", []) if (bi, mi) == (0, 0) else []
         # `scene_face` gives the eyeballs to the first model that had the name.
-        for empty in eyes.pop(was, []) + [o for o in added if o.name not in extra]:
+        mine = [o for o in eyes.pop(was, []) if o.name not in moved]
+        mine += [bpy.data.objects[name] for name, key in moved.items() if key == (bi, mi)]
+        for empty in mine + [o for o in added if o.name not in extra]:
             i = int(empty["vtmb_eyeball"])
             empty["vtmb_eyeball"] = at.setdefault(i, len(at))
             empty["vtmb_eyeball_model"] = now
@@ -1972,6 +1975,22 @@ def _model_name(mr):
     return bytes(mr.raw[:128]).split(b"\0")[0].decode("latin1")
 
 
+def eyes_on_other_objects(arm_obj, eye_meshes, models):
+    """{eyeball empty's name: (bodypart, model)} for each whose model draws the eye no more and
+    one other object from that model does, as after its faces were separated. `models` is
+    {name: (bodypart, model)}."""
+    drawn, out = {}, {}
+    for key, _k, i, name, _mat in eye_meshes:
+        was = str(bpy.data.objects[name].get("vtmb_model") or "")
+        drawn.setdefault((was, i), set()).add(key)
+    for model, objs in export_mod.eyeball_objects(arm_obj).items():
+        for obj in objs if model else ():
+            keys = drawn.get((model, int(obj["vtmb_eyeball"])), ())
+            if len(keys) == 1 and models.get(model) not in keys:
+                out[obj.name], = keys
+    return out
+
+
 def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=(),
                old_model_names=None):
     """The eyeball records and the mouth, written from the scene onto the models written.
@@ -1992,16 +2011,15 @@ def scene_face(d, arm_obj, eye_meshes, bone_index, scale=1.0, emptied_models=(),
     for bi, bp in enumerate(d.bodyparts):
         for mi, mr in enumerate(bp.kids):
             models.setdefault((old_model_names or {}).get((bi, mi), _model_name(mr)), (bi, mi))
+    moved = out["eyes_moved"] = eyes_on_other_objects(arm_obj, eye_meshes, models)
     per = {}
     for model, objs in export_mod.eyeball_objects(arm_obj).items():
-        key = models.get(model) if model else (0, 0)
-        if key in emptied_models:
-            continue
-        if key is None:
-            out["eye_empties"] += [(o.name, model, int(o["vtmb_eyeball"])) for o in objs]
-            continue
-        per.setdefault(key, []).extend((int(o["vtmb_eyeball"]), not model, o.name, o)
-                                       for o in objs)
+        for o in objs:
+            key = moved.get(o.name, models.get(model) if model else (0, 0))
+            if key is None:
+                out["eye_empties"].append((o.name, model, int(o["vtmb_eyeball"])))
+            elif key not in emptied_models:
+                per.setdefault(key, []).append((int(o["vtmb_eyeball"]), not model, o.name, o))
     at, left_out = {}, set()
     for key in sorted(per):
         mr = d.bodyparts[key[0]].kids[key[1]]

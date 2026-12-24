@@ -8620,18 +8620,26 @@ def _eyeball_empty_of_missing_model(m, eyes, i):
     return None
 
 
-def resolve_eyeball_models(m, arm_obj, objs):
+def resolve_eyeball_models(m, arm_obj, objs, source):
     """{empty name: model} for each eyeball empty naming a model that neither `m` nor the
     appended `objs` write: `_renamed_model`'s, else the one of `objs` that came from it and
-    draws the eye. Where several do, asks which."""
+    draws the eye. Where several do, asks which. The same for an empty of a model of `m`
+    whose object doesn't draw the eye any more, as after its faces were separated."""
     models = {mo.name for bp in m.bodyparts for mo in bp.models}
-    models |= {o.name + ".smd" for o in objs}
+    written = {o.name + ".smd" for o in objs}
+    owners = {}
+    for (bi, mi), o in (mesh_objects(m, source) if objs else {}).items():
+        owners.setdefault(m.bodyparts[bi].models[mi].name, []).append(o)
     out = {}
     for obj in arm_obj.children_recursive:
         i, name = obj.get("vtmb_eyeball"), str(obj.get("vtmb_eyeball_model") or "")
-        if i is None or not name or name in models:
+        if i is None or not name or name in written:
             continue
-        now = _renamed_model(m, name)
+        if name in models:
+            has = owners.get(name)
+            if not has or any(_draws_eyeball(o, int(i)) for o in has):
+                continue
+        now = None if name in models else _renamed_model(m, name)
         if now is not None:
             out[obj.name] = now
             continue
@@ -15068,7 +15076,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if got is not None:
             copies_of_picked[name] = got.name, _scene_mesh(got) == _scene_mesh(obj)
     kept_models |= set(already_written)
-    eye_models = resolve_eyeball_models(m, arm_obj, new_objs)
+    eye_models = resolve_eyeball_models(m, arm_obj, new_objs, source)
     # Before the first reader: `read_poses` and `read_bones` both walk the FILE's bone list
     # and refuse by name on one the armature does not have, so a bone deleted in Blender has
     # to leave the description here or it never reaches the writer.
