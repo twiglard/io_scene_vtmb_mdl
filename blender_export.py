@@ -8366,7 +8366,8 @@ def _sides_split_alike(me, corners, vertex, of):
     for t in corners:
         split.setdefault(polygon.get(frozenset(vertex[j] for j in t), t), []).append(t)
     fronts, swap = {}, {}
-    for tris in split.values():
+    # By polygon index, so that each caller takes the same side's diagonals.
+    for _k, tris in sorted(split.items(), key=lambda x: (isinstance(x[0], tuple), x[0])):
         at = {of[j]: j for t in tris for j in t}
         front = fronts.setdefault(frozenset(at), tris)
         if len(tris) > 1 and _outline(tris, of) == set((b, a) for a, b in
@@ -9300,7 +9301,8 @@ def cloth_at_freed_pins(obj, co, keep, npin, scene, rec, bound, flips):
     on_front = {} if isinstance(flips, bool) else {
         vertex[offsets[k] + j]: 1 if flip else -1 for k, j, _q, flip, _n in bound}
     tris = []
-    for corners in (tuple(reversed(t.vertices)) for t in me.loop_triangles):
+    for corners in _sides_split_alike(me, [tuple(reversed(t.vertices)) for t in me.loop_triangles],
+                                      range(len(place)), place):
         t = tuple(stands_on.get(vi) for vi in corners)
         if None in t or len(set(t)) < 3:
             continue
