@@ -776,8 +776,9 @@ def follow_deleted_groups(arm_obj, targets, standing):
 def restamp_bones(d, m, arm_obj, scene, anim_only):
     """After an export over the armature's own file, set every bone name the scene keeps from
     that file to the name just written: each bone's own, the mouth's, a spring bone chain's
-    end and each knockback's. The hitbox and attachment empties name theirs by parenting,
-    which Blender renames and `follow_deleted_bones` moves. After an export with no donor `m`
+    end and each knockback's. Each bone's flags are set to those written too. The hitbox and
+    attachment empties name theirs by parenting, which Blender renames and
+    `follow_deleted_bones` moves. After an export with no donor `m`
     holds only `bones`, `added` and `gone`.
 
     A renamed bone's `vtmb_bone_names_earlier` holds its former names, which an include file
@@ -786,6 +787,8 @@ def restamp_bones(d, m, arm_obj, scene, anim_only):
     gone = {imported[name] for name in getattr(m, "gone", ())}
     for was, now in zip(m.bones, d.bones):
         pb = arm_obj.pose.bones.get(now.name)
+        if pb is not None and "vtmb_bone_flags" in pb:
+            pb["vtmb_bone_flags"] = struct.unpack_from("<i", now.raw, mdl_mod.BONE_FLAGS)[0]
         stamp = None if pb is None else pb.get("vtmb_bone_name")
         if stamp is None or stamp == now.name:
             continue
@@ -14471,6 +14474,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                 m.bones[v[3]].name if v[3] >= 0 else "nothing")
                                for k, v in sorted(poses.items()) if v[3] is not None]
         rebase = build_mod.set_bone_poses(d, poses)
+        # The scene's flags can be older than a hitbox or attachment the file has, and a new
+        # parent can lack its child's. 4 shipped models lack a box's, so only on a change.
+        if any(parent is not None or flags not in (None, m.bones[k].flags)
+               for k, (_pos, _quat, flags, parent) in poses.items()):
+            build_mod.mark_bones_used(d)
         scene["bones"] = len(poses)
         scene["rests_changed"] = [d.bones[k].name for k in rebase["moved"]]
         scene["rebased"] = rebase["anims"]
