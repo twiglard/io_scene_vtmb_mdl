@@ -793,7 +793,7 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
                    sources=None):
     """The `added` argument `cloth.rebuild` takes for the promoted vertices.
 
-    A promoted vertex at the exact position of a particle binds to it, the way a seam's
+    A promoted vertex at the position of a particle binds to it, the way a seam's
     duplicates share one: 18 998 of the 25 564 named shipped particles are named by
     vertices disagreeing about the flip bit. The face set is the particle image of the
     drawn triangles whose corners are all bound, each in the drawn copy with the most flip
@@ -812,10 +812,11 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
         part_of[(k, j)] = pmap[p]
         flip_of[(k, j)] = flip
     at_pos, apv, apos, new = {}, [], [], set()
-    for i, xyz in enumerate(pos):
-        at_pos.setdefault(tuple(xyz), i)
-    for k, j in promote:
-        xyz = tuple(meshes[k][1][j][0])
+    places = cloth_mod.joined_places([tuple(p) for p in pos] + [
+        tuple(meshes[k][1][j][0]) for k, j in promote])
+    for i, xyz in enumerate(places[:len(pos)]):
+        at_pos.setdefault(xyz, i)
+    for (k, j), xyz in zip(promote, places[len(pos):]):
         i = at_pos.get(xyz)
         if i is None:
             w = newoff_of[k] + j

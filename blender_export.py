@@ -10198,7 +10198,7 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     vertex = [vi for run in origins for vi in run]
     co = [tuple(c / scale for c in v.co) for v in obj.data.vertices]
     # Five decimals, as `pin_first` reads the pin group's positions.
-    place = [tuple(round(c, 5) for c in p) for p in co]
+    place = [tuple(round(c, 5) for c in p) for p in cloth_mod.joined_places(co)]
     stamps = scratch_mod.stamped_particles(obj, nth)
     vg = obj.vertex_groups.get(group)
     members = set(v.index for v in obj.data.vertices
