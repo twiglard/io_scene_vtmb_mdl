@@ -2621,7 +2621,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             _report_copy_over_original(self, m, actions, matched)
         written = set(actions.values()) | set(adds)
         if target != NONE:
-            _report_ignored_strips(self, obj, written)
+            _report_ignored_strips(
+                self, obj, written.union(into_includes if chained_actions == "write" else ()))
             if target != ALL:
                 _report_one_action_only(
                     self, [a for i, a in sorted(matched.items()) if a not in written
