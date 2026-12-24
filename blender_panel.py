@@ -3867,6 +3867,18 @@ def drop_copied_uids(*_args):
 
 
 @bpy.app.handlers.persistent
+def drop_unused_added_actions(*_args):
+    """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY` still uses, as
+    it does one that nothing uses."""
+    added = [x for obj in bpy.data.objects if obj.library is None
+             for row in obj.get(blender_export.COPY_ANIMS_KEY) or ()
+             for x in row.get("added") or () if x.get("action")]
+    num_uses = collections.Counter(x["action"] for x in added)
+    for x in [x for x in added if x["action"].users <= num_uses[x["action"]]]:
+        del x["action"]
+
+
+@bpy.app.handlers.persistent
 def renew_own_uids(*_args):
     """After a file is opened, for each action that `drop_copied_uids` left its uid."""
     for act in bpy.data.actions:
@@ -3875,7 +3887,7 @@ def renew_own_uids(*_args):
 
 
 HANDLERS = (("depsgraph_update_post", sync_edited_events), ("save_pre", drop_copied_uids),
-            ("load_post", renew_own_uids))
+            ("save_pre", drop_unused_added_actions), ("load_post", renew_own_uids))
 
 
 def _add_handlers():

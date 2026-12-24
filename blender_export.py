@@ -423,18 +423,25 @@ def set_bone_stamp(row, key, stamp):
         del row[key]
 
 
-def _names_in_copy(m, arm_obj, key):
-    """The names that `key` on the armature has for the file `m` was read from, else None."""
+def _row_of_copy(m, arm_obj, key):
+    """What `key` on the armature has for the file `m` was read from, else None."""
     data = getattr(m, "d", b"")
     rows = [r for r in arm_obj.get(key) or () if r["size"] == len(data)]
-    digest = mdl_digest(data) if rows else None
-    return next(([str(x) for x in r["names"]] for r in rows if r["sha256"] == digest), None)
+    # Hashing a large model takes 45 ms, and an export asks this for each action.
+    if rows and getattr(m, "digest_of", (None,))[0] is not data:
+        m.digest_of = data, mdl_digest(data)
+    return next((r for r in rows if r["sha256"] == m.digest_of[1]), None)
 
 
-def _stamp_names_in_copy(arm_obj, key, data, names):
+def _names_in_copy(m, arm_obj, key):
+    row = _row_of_copy(m, arm_obj, key)
+    return None if row is None else [str(x) for x in row["names"]]
+
+
+def _stamp_names_in_copy(arm_obj, key, data, names, **others):
     digest = mdl_digest(data)
     arm_obj[key] = [*(row.to_dict() for row in arm_obj.get(key) or () if row["sha256"] != digest),
-                    {"sha256": digest, "size": len(data), "names": names}]
+                    {"sha256": digest, "size": len(data), "names": names, **others}]
 
 
 def imported_bone_names(m, arm_obj):
@@ -1906,9 +1913,22 @@ def imported_anim_names(m):
     return [w if w and w not in added else n for n, w in zip(now, was)]
 
 
-def stamp_copy_anims(arm_obj, data, names):
-    """What finds the scene's animations again in `data`, a copy of the armature's file."""
-    _stamp_names_in_copy(arm_obj, COPY_ANIMS_KEY, data, names)
+def added_slots(m):
+    """{action: the index in `m` of the animation that an export added for it}. None where
+    `stamped_anim_names` is None."""
+    arm_obj = getattr(m, "exported_armature", None)
+    row = None if arm_obj is None else _row_of_copy(m, arm_obj, COPY_ANIMS_KEY)
+    return None if row is None else {
+        x["action"]: int(x["anim"]) for x in row.get("added") or () if x.get("action")}
+
+
+def stamp_copy_anims(arm_obj, data, names, actions):
+    """What finds the scene's animations again in `data`, a copy of the armature's file, where
+    `actions` has the action of each animation by index."""
+    added = [{"anim": i, "action": actions[i]} for i, name in enumerate(names)
+             if not name and i in actions]
+    _stamp_names_in_copy(arm_obj, COPY_ANIMS_KEY, data, names,
+                         **({"added": added} if added else {}))
 
 
 def rename_anims_in_copies(arm_obj, renamed):
@@ -5589,9 +5609,11 @@ def name_index(anim_names, action):
     return stamped_index(anim_names, action) if i is None and action.get("vtmb_source") else i
 
 
-def renamed_slot(anim_names, action, arm_obj):
-    """The slot that an action of the armature's file has in a copy of that file by the name it
-    was stamped with, or None. The copy may lack an animation, so the index is no help."""
+def renamed_slot(anim_names, action, arm_obj, added):
+    """The slot that an action has in a copy of the armature's file by `added_slots`, or by the
+    name it was stamped with, else None. The copy may lack an animation the file has."""
+    if action in added:
+        return added[action]
     was = action.get("vtmb_anim_name")
     if (anim_names.count(was) == 1
             and same_file(action.get("vtmb_source"), arm_obj.get("vtmb_source"))):
@@ -5605,7 +5627,8 @@ def slot_in_donor(m, action):
     if stamped_anim_names(m) is None or same_file(action.get("vtmb_source"), m.path):
         return name_index(names, action)
     i = named_index(names, action)
-    return renamed_slot(names, action, m.exported_armature) if i is None else i
+    return (renamed_slot(names, action, m.exported_armature, added_slots(m)) if i is None
+            else i)
 
 
 def resolve_target(m, action, name):
@@ -6183,7 +6206,7 @@ def is_copy_of(act, original):
             and all(act.get(k) == original.get(k) for k in keys))
 
 
-def match_indices(anim_names, source, arm_obj=None, is_copy=False):
+def match_indices(anim_names, source, arm_obj=None, added=None):
     """Which action replaces which animation, as ({index: action}, unwritten, addable).
 
     The name decides, but for `named_for_another_file`; `vtmb_anim_index` answers only for
@@ -6199,12 +6222,12 @@ def match_indices(anim_names, source, arm_obj=None, is_copy=False):
     an action of this file's that matches no animation of it or one made here
     (`actions_made_here`), and the copies of an action that took its slot.
 
-    With `is_copy`, `source` is a copy of the armature's file and `anim_names` are
-    `imported_anim_names`, and `renamed_slot` finds the slot there.
+    With `added`, the `added_slots`, `source` is a copy of the armature's file and
+    `anim_names` are `imported_anim_names`, and `renamed_slot` finds the slot there.
     """
     named, stamped, loose = {}, {}, []
     elsewhere = named_for_another_file(anim_names, source, arm_obj)
-    if is_copy:
+    if added is not None:
         elsewhere = elsewhere + other_imports_actions(arm_obj)
     for act in bpy.data.actions:
         if act in elsewhere:
@@ -6213,8 +6236,8 @@ def match_indices(anim_names, source, arm_obj=None, is_copy=False):
         if i is not None:
             named[i] = act
             continue
-        if is_copy:
-            j = renamed_slot(anim_names, act, arm_obj)
+        if added is not None:
+            j = renamed_slot(anim_names, act, arm_obj, added)
             if j is not None:
                 stamped.setdefault(j, []).append(act)
             continue
@@ -6234,7 +6257,7 @@ def match_indices(anim_names, source, arm_obj=None, is_copy=False):
             acts = [a for a in acts if a != first[0]]
         if j in found:
             unwritten += [(anim_names[j], a.name, found[j].name) for a in acts]
-            copies += [a for a in acts if is_copy_of(a, found[j])]
+            copies += [a for a in acts if is_copy_of(a, found[j]) or a in (added or ())]
         else:
             unwritten += [(anim_names[j], a.name, None) for a in acts]
     # Came from this file and now points at no animation of it -- a rename, or a stamp
@@ -6255,11 +6278,10 @@ def match_indices(anim_names, source, arm_obj=None, is_copy=False):
 
 
 def match_actions(m, source, arm_obj=None):
-    return match_indices(imported_anim_names(m), source, arm_obj,
-                         stamped_anim_names(m) is not None)
+    return match_indices(imported_anim_names(m), source, arm_obj, added_slots(m))
 
 
-def renamed_anims(anim_names, source, arm_obj=None, is_copy=False):
+def renamed_anims(anim_names, source, arm_obj=None, added=None):
     """{index: the name Blender now gives it}.
 
     The index comes off `match_indices`, which is already what decides which action writes
@@ -6275,10 +6297,10 @@ def renamed_anims(anim_names, source, arm_obj=None, is_copy=False):
     renamed and the scene is not the authority any more. An action with no stamp is one an
     import before it made, which `old_imports` refuses.
     """
-    found = match_indices(anim_names, source, arm_obj, is_copy)[0]
+    found = match_indices(anim_names, source, arm_obj, added)[0]
     out = {}
     for i, act in sorted(found.items()):
-        was = act.get("vtmb_anim_name")
+        was = anim_names[i] if act in (added or ()) else act.get("vtmb_anim_name")
         if was is None or str(was) != anim_names[i]:
             continue
         # Blender's suffix, where another character's action already has the name.
@@ -10627,7 +10649,7 @@ def _apply_params(rec, params, names, where):
     return 1 if was != (tuple(idx), tuple(start), tuple(end)) else 0
 
 
-def sequence_actions(anim_names, source, arm_obj, actions=None, is_copy=False):
+def sequence_actions(anim_names, source, arm_obj, actions=None, added=None):
     """{animation index: action} for reading Loops and Activity off, the export's map last.
 
     `match_indices` is what decides which action speaks for which animation everywhere
@@ -10636,7 +10658,7 @@ def sequence_actions(anim_names, source, arm_obj, actions=None, is_copy=False):
     the panel's two fields reach the file on an export that replaces no animation at all;
     an action the export is writing wins over one merely stamped from the same file.
     """
-    out = dict(match_indices(anim_names, source, arm_obj, is_copy)[0])
+    out = dict(match_indices(anim_names, source, arm_obj, added)[0])
     out.update({int(k): v for k, v in (actions or {}).items()})
     return out
 
@@ -10700,7 +10722,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     `event_range`, where they are not all of the action's.
 
     `renumbered` is {action name: animation index} for each action written without Blender's
-    number, which the stash names by its action.
+    number and each of `added_slots`, which the stash names by its action.
 
     Returns (what moved, those cells, what the list edits did).
     """
@@ -10823,7 +10845,8 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                   "Sequence %r is not added, and the rest is written as the scene has it"
                   % label)])
             continue
-        rec = _sequence_already_in_file(unclaimed, anim_names, label, first)
+        rec = _sequence_already_in_file(unclaimed, anim_names, label, first, index[first],
+                                        index[first] in (renumbered or {}).values())
         if rec is not None:
             unclaimed.remove(rec)
             moves["already_in_file"].append(rec.name or "")
@@ -10943,16 +10966,18 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     return n, out_of_range, moves
 
 
-def _sequence_already_in_file(unclaimed, anim_names, label, anim):
+def _sequence_already_in_file(unclaimed, anim_names, label, anim, index, is_added):
     """The record of `unclaimed` that an earlier export made of the scene's added sequence
-    `label` of the animation `anim`, or None. Asks where only one of the two agrees."""
+    `label` of the animation `anim` at `index`, or None. Asks where only one of the two agrees,
+    unless the scene added the animation too (`is_added`), so that its sequence is no other's."""
     def played(rec):
         a = struct.unpack_from("<h", rec.raw, mdl_mod.SEQ_ANIM)[0]
-        return anim_names[a] if 0 <= a < len(anim_names) else None
+        return anim if a == index else anim_names[a] if 0 <= a < len(anim_names) else None
 
     agree = [((r.name or "").lower() == label.lower(), played(r) == anim) for r in unclaimed]
-    if (True, True) in agree:
-        return unclaimed[agree.index((True, True))]
+    for known in [(True, True)] + [(False, True)] * is_added:
+        if known in agree:
+            return unclaimed[agree.index(known)]
     rec = next((r for r, both in zip(unclaimed, agree) if any(both)), None)
     if rec is None:
         return None
@@ -13661,20 +13686,25 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     # the stash by animation NAME, so renaming first makes it refuse the file it is about
     # to write. The records are held by object rather than by index because a drop below
     # renumbers the list.
-    renames = renamed_anims(anim_names, source, arm_obj, is_copy)
+    slots = added_slots(m)
+    renames = renamed_anims(anim_names, source, arm_obj, slots)
     scene["anim_names"], scene["is_donor_a_copy"] = anim_names, is_copy
     pending_renames = [(d.anims[i], i, n) for i, n in sorted(renames.items())]
     donor_anims = list(d.anims)
-    played_by = sequence_actions(anim_names, source, arm_obj, actions, is_copy)
+    played_by = sequence_actions(anim_names, source, arm_obj, actions, slots)
+    of_added = {id(d.anims[i]): act for i, act in
+                (match_actions(m, source, arm_obj)[0] if is_copy else {}).items()}
 
-    added, new_actions, renumbered = [], {}, {}
+    added, new_actions = [], {}
+    renumbered = {act.name: i for act, i in (slots or {}).items()}
     added_names = appended_names(anim_names, [p[0] for p in pending])
     for action, poses, movements, nframes, span in pending:
         rate = float(fps or stored_rate(action) or scene_rate(context.scene))
         i = build_mod.add_animation(d, added_names[action], poses, rate,
                                     int(action.get("vtmb_flags") or 0), movements)
         added.append((i, added_names[action], nframes, len(movements)))
-        new_actions[i], spans[i] = action, span
+        new_actions[i] = of_added[id(d.anims[i])] = action
+        spans[i] = span
         if added_names[action] != action.name:
             renumbered[action.name] = i
     scene["sequences"], scene["blends_out_of_range"], scene["seqlist"] = apply_sequences(
@@ -13723,6 +13753,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scene["renamed_anims"] += [(m.anims[i].name, r.name) for i, r in enumerate(donor_anims)
                                    if id(r) in live and r.name != m.anims[i].name]
     imported_names = [imported_names.get(id(r), "") for r in d.anims]
+    of_added = {i: of_added[id(r)] for i, r in enumerate(d.anims) if id(r) in of_added}
 
     # Before the geometry, so a rebuilt model regenerates no cloth the scene removed.
     cloth_removed = remove_cloth(d, m, source) if write_cloth else []
@@ -14218,7 +14249,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         stamp_copy_bones(d, m, arm_obj, data)
     if (not same_file(arm_obj.get("vtmb_source"), dest)
             and (is_copy or same_file(arm_obj.get("vtmb_source"), source))):
-        stamp_copy_anims(arm_obj, data, imported_names)
+        stamp_copy_anims(arm_obj, data, imported_names, of_added)
     # A save-as leaves the armature describing the donor, which has no such model.
     hulls_dropped = []
     if same_file(source, dest):

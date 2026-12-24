@@ -2637,7 +2637,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             names = [""] * len(d.anims)
             for name, a in export_mod.imported_anims_written(arm_obj, d.actions_written).items():
                 names[a] = name
-            export_mod.stamp_copy_anims(arm_obj, data, names)
+            export_mod.stamp_copy_anims(arm_obj, data, names,
+                                        {a: act for act, a in d.actions_written})
     return {"bytes": len(data), "vtx_bytes": len(vtx),
             "renumbered": is_over_import and bool(mesh_objs),
             "deleted_names": d.file_bones.deleted_names, "deleted_groups": deleted_groups,
