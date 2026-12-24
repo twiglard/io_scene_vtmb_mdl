@@ -5029,6 +5029,10 @@ class VTMB_OT_add_sequence(bpy.types.Operator):
                         % (act.name, name))
             return {"FINISHED"}
         anim = str(stash[k]["blends"][0][0])
+        # Three shipped models have two animations of one name.
+        index = (act.get("vtmb_anim_index") if act.get("vtmb_anim_name") == anim
+                 and blender_export.same_file(arm_obj.get("vtmb_source"), act.get("vtmb_source"))
+                 else None)
         # `new` is the mark `apply_sequences` appends on, and an added sequence has to be
         # last in the stash because `add_sequence` appends the record.
         # A tail field left out is one `_apply_seq_tail` skips on a None, so
@@ -5036,6 +5040,7 @@ class VTMB_OT_add_sequence(bpy.types.Operator):
         stash.append({"new": 1, "src": blender_export.new_sequence_src(), "action": act,
                       "label": name, "activity": "", "flags": _seq_flags(act),
                       "groupsize": [1, 1], "blends": [[anim]],
+                      **({} if index is None else {"blend_index": [[index]]}),
                       "events": [], "params": [], "autolayers": []})
         _write_stash(arm_obj, stash)
         self.report({"INFO"}, "sequence %d appended, %r, blending %s"
