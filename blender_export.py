@@ -9690,9 +9690,11 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     vg = obj.vertex_groups.get(group)
     members = set(v.index for v in obj.data.vertices
                   if vg is not None and any(g.group == vg.index for g in v.groups))
+    has_next, all_pinned = scratch_mod.stamped_particles(obj, nth + 1) is not None, False
     if stamps and not members and not any(stamp != 0 for stamp in stamps):
         # The cloth's faces were separated or deleted, and the object kept its keys.
-        return None
+        return (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
+                if has_next else None)
     # On every shipped model the cloth binds each vertex at a free particle's place, but only
     # some of those at a pin's.
     pin_places = set(place[vi] for vi in members)
@@ -9723,7 +9725,6 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     # A file face stays the cloth's when pins added in the scene hold all its corners: a bend
     # spring across it can still have a free end.
     in_file = set(p for vi, p in zip(vertex, of) if stamps and side and side[vi])
-    has_next, all_pinned = scratch_mod.stamped_particles(obj, nth + 1) is not None, False
     if stamps:
         # On all 58 shipped models with a .dx80.vtx, a face is the cloth's when each corner is
         # a particle that is free or shares a face with a free one.
