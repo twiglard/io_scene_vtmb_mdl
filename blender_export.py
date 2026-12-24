@@ -14704,8 +14704,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         held, place = None, place_of.get((bi, mi))
         if obj.as_pointer() in _scene_mesh_by_object and obj.name in placed:
             held = None if place and place == placed.get(obj.name) else obj.get(PLACEMENT_KEY)
-        elif place and obj.name in placed:
-            # `placed` has moved the scene's own mesh here, so the move is taken off it.
+        elif place and (obj.name in placed or "positions" in mesh_fields or (bi, mi) in rebuild):
+            # The file gets the move with the vertices, so it is taken off the mesh.
             held = [x for row in mathutils.Matrix(place).inverted_safe() for x in row]
         left = edits_left_out(d, m, bi, mi, obj, mesh_fields, write_flexes, held, arm_obj,
                               scale, (bi, mi) in rebuild,
