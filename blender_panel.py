@@ -1771,7 +1771,9 @@ def draw_accessories(lay, context, arm_obj):
         row.prop(arm_obj, '["vtmb_phy_totalmass"]', text="Total mass, kg")
         row.operator("vtmb.unset_phy_value", text="", icon="X").key = "totalmass"
     else:
-        row.label(text="total mass %g kg, studiomdl's default" % blender_export.PHY_TOTALMASS)
+        row.label(text=("total mass: the file's, or %g kg" if arm_obj.get("vtmb_phy_solids")
+                        else "total mass %g kg, studiomdl's default")
+                  % blender_export.PHY_TOTALMASS)
         row.operator("vtmb.set_phy_value", text="Set").key = "totalmass"
     row = lay.row(align=True)
     row.operator("vtmb.add_break", icon="MOD_EXPLODE")
