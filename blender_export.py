@@ -3562,10 +3562,18 @@ def _turned_normals(rel, flat):
     return out
 
 
+def owned_meshes(arm_obj):
+    """The mesh objects of every scene that this armature owns, less its collision hulls. A
+    deleted one that a cloth volume names is still in the blend, in no scene."""
+    from . import blender_panel
+    return [o for o in bpy.data.objects
+            if o.type == "MESH" and not o.get("vtmb_phy_hull") and o.users_scene
+            and blender_panel.owning_armature(o) == arm_obj]
+
+
 def new_model_objects(m, source, arm_obj):
     """The armature's meshes that claim no model of `source`, or are a Shift+D copy of one that
     does, by name."""
-    from . import blender_panel
     if arm_obj is None or not (same_file(arm_obj.get("vtmb_source"), source) or is_own_copy(m)
                                or arm_obj.as_pointer() in armatures_added_to_donor):
         return []
@@ -3575,12 +3583,8 @@ def new_model_objects(m, source, arm_obj):
         got = _one_model(objs) if len(objs) > 1 else None
         if got is not None and got.as_pointer() not in picked_model_objects:
             copies |= set(id(o) for o in objs if o is not got)
-    return sorted((o for o in bpy.data.objects
-                   if o.type == "MESH" and not o.get("vtmb_phy_hull")
-                   and blender_panel.owning_armature(o) == arm_obj
-                   # A deleted mesh object stays in the blend while a cloth volume names it.
-                   and o.users_scene and (id(o) not in claimed or id(o) in copies)),
-                  key=lambda o: o.name)
+    return sorted((o for o in owned_meshes(arm_obj)
+                   if id(o) not in claimed or id(o) in copies), key=lambda o: o.name)
 
 
 def drawn_names(d):
@@ -3708,8 +3712,10 @@ def _has_sharer_numbered_otherwise(obj):
 def _unwritten_twins(obj, objs):
     """The linked duplicates of `obj` that claim its model and are not in `objs`, those the
     export writes."""
+    from . import blender_panel
+    owner = blender_panel.owning_armature(obj)
     return [o for o in _mesh_sharers(obj)
-            if o not in objs and o.parent == obj.parent
+            if o not in objs and blender_panel.owning_armature(o) == owner
             and o.get("vtmb_index") == obj.get("vtmb_index")]
 
 
@@ -6717,10 +6723,11 @@ def ask_about_stale_stamps(m, source, arm_obj, stale, numbers, rewrite):
     """The answer about the objects `stale`, `stale_stamps`'s, or about a file on disk that the
     last export did not write, `numbers` being `numbers_by_name`'s. `rewrite` is whether every
     model is written from the scene, so that none can keep the file's mesh."""
+    from . import blender_panel
     name, digest, said = os.path.basename(source), mdl_digest(m.d), listed_by_reason(stale)
-    writers = {o.parent.name for o in bpy.data.objects if o.type == "MESH" and o.parent is not None
-               and o.parent != arm_obj and o.parent.type == "ARMATURE"
-               and o.get(DIGEST_KEY) == digest}
+    writers = {a.name for a in (blender_panel.owning_armature(o) for o in bpy.data.objects
+                                if o.type == "MESH" and o.get(DIGEST_KEY) == digest)
+               if a not in (None, arm_obj)}
     writers |= {o.name for o in bpy.data.objects
                 if o != arm_obj and o.get(WRITTEN_ANEW_KEY) == digest}
     by_other_import = ("is the file as %s has it, another import of the model in this scene"
@@ -6772,9 +6779,7 @@ def ask_about_stale_stamps(m, source, arm_obj, stale, numbers, rewrite):
 def edited_meshes(arm_obj, scale, content):
     """The armature's mesh objects that differ from the file it came from, and those that no
     model of that file can be compared with. By name."""
-    own, out = arm_obj.get("vtmb_source"), {
-        o.name for o in arm_obj.children
-        if o.type == "MESH" and not o.get("vtmb_phy_hull") and o.users_scene}
+    own, out = arm_obj.get("vtmb_source"), {o.name for o in owned_meshes(arm_obj)}
     if not own or not out:
         return sorted(out)
     try:

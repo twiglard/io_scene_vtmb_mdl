@@ -2254,13 +2254,13 @@ def _model_counts(path):
 def bodypart_objects(obj):
     """`obj` and every object of its bodypart, which the export reads one name off.
 
-    The bodypart is found off the parent's `vtmb_source`, whose model counts turn each
+    The bodypart is found off the armature's `vtmb_source`, whose model counts turn each
     `vtmb_index` into a bodypart index; a name is no key, since two shipped files repeat
-    one. Where that file cannot be read, the siblings sharing `obj`'s current name.
+    one. Where that file cannot be read, the armature's meshes sharing `obj`'s current name.
     """
-    par = obj.parent
-    kids = [o for o in (par.children if par is not None else (obj,))
-            if o.type == "MESH" and o.get("vtmb_index") is not None]
+    par = owning_armature(obj)
+    kids = [o for o in (blender_export.owned_meshes(par) if par is not None else (obj,))
+            if o.get("vtmb_index") is not None]
     if obj not in kids:
         return [obj]
     try:
@@ -2861,7 +2861,7 @@ def draw_shape_key(lay, obj):
                    for j in range(1, len(key.key_blocks)) if _key_stamp(obj, j)[0] == fd)
     at = steps.index((t, key.key_blocks[k].name)) + 1
     col.label(text="step %d of %d of flex %s along its weight" % (at, len(steps), fd))
-    arm_obj = obj.parent if obj.parent is not None and obj.parent.type == "ARMATURE" else None
+    arm_obj = owning_armature(obj)
     writer = _flex_writer(arm_obj, fd)
     if writer:
         col.label(text=writer)
@@ -2951,7 +2951,7 @@ class VTMB_OT_set_key_window(bpy.types.Operator):
         obj["vtmb_flex_targets"], obj[FLEX_AUTHORED] = targets, mine
         self.report({"INFO"}, "key %s is flex %s at window (%s)"
                     % (name, fd, ", ".join("%g" % c for c in t)))
-        arm_obj = obj.parent if obj.parent is not None and obj.parent.type == "ARMATURE" else None
+        arm_obj = owning_armature(obj)
         why = preview_mod.refresh(arm_obj) if arm_obj is not None else None
         if why:
             self.report({"WARNING"}, why)
