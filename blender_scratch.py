@@ -1078,6 +1078,30 @@ def cloth_parts(obj, stamps):
     return list(out.values())
 
 
+def vertices_on_pinned_cloth(obj):
+    """The vertices of each part of the imported cloths that has both a pin and a free particle."""
+    out, nth = set(), 0
+    while True:
+        stamps = stamped_particles(obj, nth)
+        if stamps is None:
+            return out
+        vg = obj.vertex_groups.get(str(
+            obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
+            or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
+        pinned = set() if vg is None else {v.index for v in obj.data.vertices
+                                           if any(g.group == vg.index for g in v.groups)}
+        for part in cloth_parts(obj, stamps) if pinned and any(stamps) else ():
+            if len({pinned.isdisjoint(vs) for vs in part}) == 2:
+                out.update(v for vs in part for v in vs)
+        nth += 1
+
+
+def has_cloth_with_box_off(obj):
+    """Whether the mesh has a cloth an import stamped, pins included, and the Cloth box is
+    unticked."""
+    return not obj.get("vtmb_cloth") and bool(vertices_on_pinned_cloth(obj))
+
+
 def has_pinned_part_file_lacks(obj, counts):
     """Whether a part of the imported cloth that an export wrote rigidly, for want of a pin, is
     joined to a pinned one again or has a pin. `counts` is the number of particles of each cloth
@@ -3042,7 +3066,9 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
                                for bp in d.bodyparts for x in bp.kids),
             "kept": kept, "crowded": crowded,
             "unskinned": unskinned, "dropped": dict(d.dropped),
-            "cloths": cloths, "cloth_flexed": build_mod.flexed_cloth_vertices(
+            "cloths": cloths, "cloth_box_off": [
+                o.name for o in mesh_objs if has_cloth_with_box_off(o)],
+            "cloth_flexed": build_mod.flexed_cloth_vertices(
                 d, export_mod.vtx_mod.Vtx(path, vtx)),
             "stray_groups": stray, "stray_text": face["stray_text"],
             "bound_to_neighbours": face["bound_to_neighbours"],

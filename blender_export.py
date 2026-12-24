@@ -115,6 +115,12 @@ HOME_PARTICLE_KEY = "vtmb_orig_particle"
 # on a face made since. A face cut from another copies its number.
 FACE_ATTR = "vtmb_cloth_face"
 DIGEST_KEY = "vtmb_mdl_sha256"
+# On an object whose Cloth box an export unticked, having written its model without cloth. The
+# box's own toggle takes it off.
+CLOTH_UNTICKED_KEY = "vtmb_cloth_unticked_by_export"
+# True on each vertex of a cloth whose Cloth box the user had unticked when it was exported. A
+# join keeps it, while the joined object's own box is lost.
+BOX_OFF_ATTR = "vtmb_cloth_box_off"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
 # export wrote elsewhere since the file the armature came from was last written.
 COPIES_KEY = "vtmb_copies"
@@ -2749,6 +2755,7 @@ def _stamps(arm_obj, objs):
                     if k.startswith("vtmb_") and k not in (IN_COPIES_KEY, "vtmb_eyeball_radius")}
     return props, {me: {att.name: _read_attribute(att) for att in me.attributes
                         if att.name.startswith("vtmb_") and "@" not in att.name
+                        and att.name != BOX_OFF_ATTR
                         and att.data_type in _ATTRIBUTE_FIELDS} for me in meshes}
 
 
@@ -2802,16 +2809,18 @@ def _show_stamps_of_copy(arm_obj, objs, name):
         row = _plain(row)
 
         def is_as_it_was(k):
+            # This one says who unticked the box, so it goes where the box does.
+            k = "vtmb_cloth" if k == CLOTH_UNTICKED_KEY else k
             return k not in _EDITABLE_STAMPS or (
                 k in row["was"] and _plain(x[k]) == row["was"][k] if k in x
                 else k not in row["was"])
 
-        for k, value in row["set"].items():
-            if is_as_it_was(k):
-                x[k] = value
-        for k in row["gone"]:
-            if k in x and is_as_it_was(k):
-                del x[k]
+        changed = {k: value for k, value in row["set"].items() if is_as_it_was(k)}
+        gone = [k for k in row["gone"] if k in x and is_as_it_was(k)]
+        for k, value in changed.items():
+            x[k] = value
+        for k in gone:
+            del x[k]
         for k in row.get("attributes", ()):
             att = x.attributes.get("%s@%s" % (k, name))
             if att is not None:
@@ -10151,6 +10160,28 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     return out
 
 
+def tick_boxes_of_joined_cloth(objs):
+    """Ticks the Cloth box an export unticked on each of `objs` that a pinned piece of cloth of
+    another model was joined to since. A box the user unticked stays as it is, and so does this
+    one where an export found the piece's own unticked by the user."""
+    from . import blender_scratch as scratch_mod
+    for obj in objs:
+        me, att = _scene_mesh(obj), obj.data.attributes.get(BOX_OFF_ATTR)
+        if CLOTH_UNTICKED_KEY in obj and not obj.get("vtmb_cloth"):
+            off = {vi for vi, x in enumerate(att.data) if x.value} if att else set()
+            if (scratch_mod.vertices_of_other_models(obj.data)
+                    & scratch_mod.vertices_on_pinned_cloth(obj)) - off:
+                obj["vtmb_cloth"] = 1
+        elif me.library is None and scratch_mod.has_cloth_with_box_off(obj):
+            att = me.attributes.get(BOX_OFF_ATTR) or me.attributes.new(
+                BOX_OFF_ATTR, "BOOLEAN", "POINT")
+            att.data.foreach_set("value", [True] * len(me.vertices))
+        if obj.get("vtmb_cloth"):
+            obj.pop(CLOTH_UNTICKED_KEY, None)
+            if me.library is None and BOX_OFF_ATTR in me.attributes:
+                me.attributes.remove(me.attributes[BOX_OFF_ATTR])
+
+
 def needs_cloth(mo, obj):
     """Whether the Cloth box is ticked on the object of a file model that has no cloth."""
     return not mo.cloths and bool(obj.get("vtmb_cloth"))
@@ -15423,6 +15454,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     A `.vtx` with the right checksum that still cannot belong to the .mdl (`vtx_faults`) has no
     parameter: `ask_about_vtx_faults` asks, and with no answer nothing is written.
     """
+    from . import blender_scratch as scratch_mod
     if mismatched_vtx not in ("stop", "rewrite", "animations_only"):
         raise ValueError("mismatched_vtx=%r" % (mismatched_vtx,))
     if mismatched_dx7 not in ("stop", "remake", "keep"):
@@ -16241,7 +16273,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     mesh["written_twice"] = faces_written_twice(m, source, kept_models - emptied, donor_faces,
                                                 appended, scale)
     if write_flexes:
-        from . import blender_scratch as scratch_mod
         # After the geometry, because add_flex bounds every key against the mesh's
         # numvertices as written and a rebuild has just changed it.
         found = mesh_objects(m, source)
@@ -16315,6 +16346,14 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                   if needs_cloth(m.bodyparts[bi].models[mi], o)]
         cloth_not_added = [(o.name, "Cloth from the scene is off") for o in ticked
                            + [x["object"] for x in appended if x["object"].get("vtmb_cloth")]]
+    without_cloth = {name for name, *_row in cloth_removed}
+    cloth_box_off = [] if anim_only else [
+        obj.name for obj, rec in [
+            (o, d.bodyparts[bi].kids[mi])
+            for (bi, mi), o in sorted(model_objects_with_stale(m, source).items())]
+        + [(x["object"], d.bodyparts[x["bodypart"]].kids[0]) for x in appended]
+        if not rec.extra.get("cloth") and obj.name not in without_cloth
+        and scratch_mod.has_cloth_with_box_off(obj)]
     put_in_file_letters(d, texts_in_file)
     # The scene's own name may have letters the file can't hold.
     for i, (rec, was) in enumerate(zip(donor_anims, anim_names)):
@@ -16475,7 +16514,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for (bi, mi), o in mesh_objects(m, source).items():
             if (m.bodyparts[bi].models[mi].cloths and o.get("vtmb_cloth")
                     and not d.bodyparts[bi].kids[mi].extra.get("cloth")):
-                o["vtmb_cloth"] = 0
+                o["vtmb_cloth"], o[CLOTH_UNTICKED_KEY] = 0, 1
         if mesh["new_meshes"]:
             widen_skin_table(d, arm_obj)
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
@@ -16575,6 +16614,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "cloth_flexed": flexed_cloth_vertices(d, dest, data),
             "cloth_added": [(x["name"], x["model"], x["particles"], x["pinned"], x["rigid"])
                             for x in cloth_added], "cloth_not_added": cloth_not_added,
+            "cloth_box_off": cloth_box_off,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],
             "hulls_dropped": sorted(o.name for o in hulls_dropped),

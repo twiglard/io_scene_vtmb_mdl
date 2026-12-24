@@ -764,6 +764,7 @@ def _cloth_on_set(obj, value):
     """Stores 0 rather than deleting the key: absent is a scene imported before the import
     stamped it, which the export refuses, and 0 is the box unticked, which removes it."""
     obj[CLOTH] = 1 if value else 0
+    obj.pop(blender_export.CLOTH_UNTICKED_KEY, None)
 
 
 _PRESET_ITEMS = []              # Blender frees a dynamic items list it does not own

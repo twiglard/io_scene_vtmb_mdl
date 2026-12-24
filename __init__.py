@@ -2166,6 +2166,13 @@ def _report_normals_past_limit(op, rows):
                   % (name, num, blender_export.build_mod.MAXSTUDIOVERTS))
 
 
+def _report_cloth_box_off(op, r):
+    for name in r["cloth_box_off"]:
+        op.report({"WARNING"}, "%s: the mesh has the particles and pins of a cloth, but its Cloth "
+                               "box is unticked, so all of it is drawn rigidly. Tick the box to "
+                               "have it simulated" % name)
+
+
 def _report_flexed_cloth(op, r):
     for model, stuck, moved in r.get("cloth_flexed") or ():
         op.report({"WARNING"}, "model %s: %d of the %d vertices its shape keys move are drawn "
@@ -2890,6 +2897,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 m, obj, arm_scale, blender_import.Content(paths.roots(
                     obj.get("vtmb_source") or src, *_prefs(context))), _mesh_fields(self))
             blender_export.pick_model_claimants(m, src)
+            blender_export.tick_boxes_of_joined_cloth([
+                *blender_export.mesh_objects(m, src).values(),
+                *blender_export.new_model_objects(m, src, obj)])
             blender_export.number_joined_vertices(m, src)
             objs = (list(blender_export.mesh_objects(m, src).values())
                     + blender_export.new_model_objects(m, src, obj))
@@ -3567,6 +3577,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, why in r.get("cloth_not_added") or []:
             self.report({"WARNING"}, "%s: the Cloth box is on and no cloth is written, since "
                                      "%s" % (name, why))
+        _report_cloth_box_off(self, r)
         _report_flexed_cloth(self, r)
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
@@ -4673,6 +4684,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
 
         _set_answers(self, context)
         _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
+        blender_export.tick_boxes_of_joined_cloth(meshes)
         scene_actions = _scratch_actions(obj)
         try:
             with blender_export.placed(meshes, obj) as moved:
@@ -4757,6 +4769,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"INFO"}, "%s: cloth over %d particles, %d of them pinned%s"
                         % (name, npart, npin, "" if not nrigid else
                            "; %d vertices connected to no pinned one stay rigid" % nrigid))
+        _report_cloth_box_off(self, r)
         _report_flexed_cloth(self, r)
         for name, copies in r.get("seams") or ():
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "
