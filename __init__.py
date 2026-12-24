@@ -852,14 +852,22 @@ def _new_animations(op, arm_obj, addable):
     return [a for a in addable if a in played or a.get("vtmb_source")]
 
 
+def _match_actions(path, arm_obj):
+    """`match_actions` off the cached file, for the dialog's redraws."""
+    if not _base_anims(path):
+        return blender_export.match_indices([], path, arm_obj)
+    m = _cached_mdl(path)
+    m.exported_armature = arm_obj
+    return blender_export.match_actions(m, path, arm_obj)
+
+
 def _active_lands(op, context, act):
     """How the export writes the active action, by the tests execute() makes: "replace"
     over an animation of the file, "append" as a new one, None where it is not written."""
     path = _base_path(op, context)
     if blender_export.from_another_file(act, path):
         return None
-    found, _unwritten, addable = blender_export.match_indices(
-        [n for n, _ in _base_anims(path)], path, _export_armature(context))
+    found, _unwritten, addable = _match_actions(path, _export_armature(context))
     adds = _new_animations(op, _export_armature(context), addable) if op.add_new else []
     if op.target == ALL:
         return "replace" if act in found.values() else ("append" if act in adds else None)
@@ -997,6 +1005,8 @@ def _restamp_renamed_anims(obj, written, src, renames, anim_names):
             continue
         act["vtmb_anim_name"] = now
         n += 1
+    blender_export.rename_anims_in_copies(obj, {anim_names[i]: now for i, now in renames.items()
+                                                if anim_names.count(anim_names[i]) == 1})
     stash = [dict(x) for x in obj.get("vtmb_sequences") or ()]
     cells = 0
     for seq in stash:
@@ -1116,8 +1126,7 @@ def _matches(op, context):
     (animation, action, kept) triples it would leave out, with the actions it could add."""
     path = _base_path(op, context)
     anims = _base_anims(path)
-    hits, unwritten, addable = blender_export.match_indices([n for n, _ in anims], path,
-                                                            _export_armature(context))
+    hits, unwritten, addable = _match_actions(path, _export_armature(context))
     return [(anims[i][0], a.name) for i, a in sorted(hits.items())], unwritten, addable
 
 
@@ -3214,8 +3223,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                               list(s.get("event_range") or ()))
                   for s in obj.get("vtmb_sequences") or ()}
         # First, since a stash read off the written file has the new names already.
-        _restamp_renamed_anims(obj, self.filepath, src, r["scene"]["names_by_renamed_index"],
-                               [a.name for a in m.anims])
+        _restamp_renamed_anims(
+            obj, self.filepath, obj.get("vtmb_source") if r["scene"]["is_donor_a_copy"] else src,
+            r["scene"]["names_by_renamed_index"], r["scene"]["anim_names"])
         stamped = _restamp_sequences(obj, self.filepath, src, r["added"],
                                      gone["seqs"], sl)
         _restamp_event_ranges(obj, self.filepath, src, sl.get("event_ranges") or {}, events)
