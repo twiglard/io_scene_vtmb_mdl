@@ -37,7 +37,9 @@ import hashlib
 import importlib
 import json
 import os
+import struct
 import traceback
+import zlib
 
 import bpy
 from bpy_extras.io_utils import ExportHelper, ImportHelper
@@ -375,7 +377,7 @@ def _write_changed_images(op, context, arm_obj, dirs, names, told):
         written = list(mat.get("vtmb_written_image") or ())
         was_written = len(written) == 3 and written[0] == name
         is_imported = bool(mat.get("vtmb_search_paths"))
-        px = (_image_rgba(img) if was_written or _has_new_image(mat, img)
+        px = (_image_rgba(img, content) if was_written or _has_new_image(mat, img)
               or has_own_vmt and not is_imported else None)
         if px is None:
             continue
@@ -391,7 +393,8 @@ def _write_changed_images(op, context, arm_obj, dirs, names, told):
         is_free, is_usable = not there or is_own_texture, _has_usable_sides(*px[:2])
         if op.write_tth and has_own_vmt and is_free and is_usable:
             _point_vmt_at_image(op, mat, vmt, vmt_write.texture_path(dirs[0], name))
-            said += _write_tths(context, dirs, op.filepath, [name], True, op.tth_format)
+            said += _write_tths(context, dirs, op.filepath, [name], True, op.tth_format,
+                                content=content)
             continue
         if left_out[:2] != [name, now]:
             mat["vtmb_unwritten_image"] = [name, now, there]
@@ -563,7 +566,7 @@ def _write_missing_vmts(op, context, arm_obj, dirs, renamed, drawn, eyes, told):
             + ("; found no .vmt of %s" % blender_export.listed(others) if others else "")
             + _write_vmts(context, dirs, op.filepath, names, True, texts)
             + _write_tths(context, dirs, op.filepath, with_image, op.write_tth, op.tth_format,
-                          told))
+                          told, content))
 
 
 def _base_image(mat):
@@ -587,8 +590,8 @@ def _base_image(mat):
 
 
 def _alpha_in_file(img):
-    """The alpha channel in the file of an image the import had ignore it, bottom-up. Blender
-    reads 1 for every pixel of such an image."""
+    """(w, h, the alpha channel bottom-up) of the file of an image the import had ignore it.
+    Blender reads 1 for every pixel of such an image."""
     import numpy as np
 
     same = img.copy()
@@ -596,9 +599,50 @@ def _alpha_in_file(img):
         same.alpha_mode = "STRAIGHT"
         a = np.empty(len(same.pixels), dtype=np.float32)
         same.pixels.foreach_get(a)
-        return a.reshape(-1, max(same.channels, 1))[:, -1]
+        return (*same.size, a.reshape(-1, max(same.channels, 1))[:, -1])
     finally:
         bpy.data.images.remove(same)
+
+
+def _alpha_of_import(img, content):
+    """`_alpha_in_file` of the `.tth` that the import read `img` from, or None."""
+    import numpy as np
+
+    source = img.get("vtmb_source") or ""
+    if content is None or not source.endswith(".tth"):
+        return None
+
+    def read(path):
+        return content.read(path.split("!", 1)[1]) if "!" in path else _bytes_at(path)
+
+    try:
+        t = tth.Tth(read(source))
+        _level, w, h, mip = t.top_mip(read(source[:-1] + "z"))
+        rgba = np.frombuffer(tth.decode(w, h, t.format, mip), np.uint8)
+    except (TypeError, ValueError, zlib.error, struct.error):
+        return None
+    return w, h, rgba[3::4].reshape(h, w)[::-1].ravel().astype(np.float32) / 255.0
+
+
+def _dropped_alpha(img, content):
+    """(the alpha channel of `img`, bottom-up, or None for an opaque one, what to say of it).
+
+    Blender fills the alpha of an image that ignores it with 1, and Image > Pack and Image >
+    Save write that into the file. The texture the import read still has the channel."""
+    size, note = tuple(img.size), ""
+    w, h, alpha = _alpha_in_file(img)
+    if (alpha == 1.0).all() and _is_repainted(img):
+        got = _alpha_of_import(img, content)
+        if got is None:
+            return None, "is opaque, and the texture it was imported from can't be read"
+        w, h, alpha = got
+        note = "has the alpha of the texture it was imported from"
+    if (alpha == 1.0).all():
+        return None, ""
+    if (w, h) != size:
+        return None, ("is opaque, since its alpha channel is %dx%d and the image is %dx%d"
+                      % (w, h, *size))
+    return alpha, note
 
 
 def _has_usable_sides(w, h):
@@ -606,8 +650,9 @@ def _has_usable_sides(w, h):
     return not (w & (w - 1) or h & (h - 1))
 
 
-def _image_rgba(img):
-    """(w, h, top-down RGBA bytes) for an image with pixels, else None.
+def _image_rgba(img, content=None, notes=None):
+    """(w, h, top-down RGBA bytes) for an image with pixels, else None. `content` is where to
+    read a dropped alpha channel, and the list `notes` takes what to say of one.
 
     `Image.pixels` is bottom-up, and on a byte buffer it is the file's own bytes over 255
     with no colour transform -- 0 of 48 channels move over a round trip through it. A
@@ -629,9 +674,11 @@ def _image_rgba(img):
         # `vtmb_average` is on each image the import put on a material.
         if (ch == 4 and img.alpha_mode == "NONE" and "vtmb_average" in img
                 and (a[:, :, 3] == 1.0).all()):
-            alpha = _alpha_in_file(img)
-            if len(alpha) == w * h:
+            alpha, note = _dropped_alpha(img, content)
+            if alpha is not None:
                 a[:, :, 3] = alpha.reshape(h, w)
+            if note and notes is not None:
+                notes.append(note)
         a = a[::-1]
         out = np.ones((h, w, 4), dtype=np.float32)
         if ch == 1:
@@ -650,9 +697,10 @@ def _image_rgba(img):
         return None
 
 
-def _write_tths(context, dirs, dest, names, enabled, fmt="auto", told=None):
+def _write_tths(context, dirs, dest, names, enabled, fmt="auto", told=None, content=None):
     """The `.tth`/`.ttz` pair for each material the export just added. The set `told` takes
-    each name whose missing texture the returned text is enough to explain.
+    each name whose missing texture the returned text is enough to explain. `content` is
+    `_image_rgba`'s.
 
     Same directory and same stem as the `.vmt` beside it, because that file's
     `$basetexture` names exactly this path and nothing else in the `.mdl` says where an
@@ -662,11 +710,11 @@ def _write_tths(context, dirs, dest, names, enabled, fmt="auto", told=None):
         return ""
     where = os.path.join(paths.content_root(dest) or os.path.dirname(dest),
                          paths.MATERIALS_DIR)
-    got, blank = [], []
+    got, blank, notes = [], [], {}
     for name in names:
         mat = bpy.data.materials.get(name)
         img = _base_image(mat) if mat is not None else None
-        px = _image_rgba(img) if img is not None else None
+        px = _image_rgba(img, content, notes.setdefault(name, [])) if img is not None else None
         if px is None:
             blank.append(name)
         else:
@@ -703,6 +751,11 @@ def _write_tths(context, dirs, dest, names, enabled, fmt="auto", told=None):
                 "are not powers of two: resize the image" % blender_export.listed(odd))
     if wrote:
         out += "; wrote %d .tth/.ttz under %s" % (len(wrote), where)
+    noted = ["%s %s" % (name, notes[name][0]) for name in wrote if notes[name]]
+    if noted:
+        out += ("; the .tth of %s. Blender drops the alpha channel of an imported image at Image > "
+                "Pack and Image > Save: to write another one, set the image's Alpha to Straight "
+                "and paint it" % ", of ".join(noted))
     if kept:
         out += "; %d pair%s already existed and %s left alone" % (
             len(kept), "" if len(kept) == 1 else "s",
@@ -3912,7 +3965,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      dict(_copied_vmts(self, context, obj, dirs, mats),
                                           **eye_vmts))
                 extra += _write_tths(context, dirs, self.filepath, mats, self.write_tth,
-                                     self.tth_format, told)
+                                     self.tth_format, told,
+                                     blender_import.Content(_roots(context, obj, self.filepath)))
         extra += _write_missing_vmts(self, context, obj, out_dirs, scene["renamed_materials"],
                                      () if r.get("only_animations")
                                      else drawn_materials - set(scene["added_materials"]), eyes,
@@ -4719,7 +4773,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                dict(_copied_vmts(self, context, obj, dirs, mats), **eye_vmts))
             told = set()
             said += _write_tths(context, dirs, self.filepath, mats, self.write_tth,
-                                self.tth_format, told)
+                                self.tth_format, told,
+                                blender_import.Content(_roots(context, obj, self.filepath)))
             _follow_vmts(self, context, obj, dirs, mats)
             said += _write_changed_images(self, context, obj, dirs, mats, told)
             if said:
