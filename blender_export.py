@@ -78,6 +78,9 @@ REST_EPS = 1e-4
 REST_POS_EPS = 1e-3
 REST_POS_REL = 1e-4
 REST_QUAT_EPS = 2e-3
+# On a pose bone, the file's own rest at import (`unit_rests`), which the file no longer holds
+# after an edit was exported in place.
+FILE_REST_KEY = "vtmb_file_rest"
 # A v2531 bone is a position and a quaternion; there is no scale field anywhere in
 # `mstudiobone_t`. So a scaled pose bone cannot be written, and a collapsed one is worse
 # than unwritable: `local_from_world` inverts a parent's matrix to take its children back
@@ -1778,6 +1781,21 @@ def stashed_matrix(arm_obj, name, key):
     return mathutils.Matrix([tuple(v[i * 4:i * 4 + 4]) for i in range(4)])
 
 
+def unit_rests(m, stamped=lambda b: None):
+    """[the 3x4 model-space rest of each bone of `m`, file units], composed off unit
+    quaternions. `stamped` gives the rest to take for a bone, or None for its record's."""
+    out = []
+    for b in m.bones:
+        rows = stamped(b)
+        if rows is None:
+            norm = math.sqrt(sum(x * x for x in b.quat)) or 1.0
+            rows = mdl_mod.mat_from_quat_pos(tuple(x / norm for x in b.quat), b.pos)
+            if b.parent >= 0:
+                rows = mdl_mod.mat_mul(out[b.parent], rows)
+        out.append(rows)
+    return out
+
+
 def has_import_ends(arm_obj, name):
     """True when the bone's stored head and tail equal the importer's stash exactly. False
     where there is no stash."""
@@ -1876,6 +1894,9 @@ def read_bones(m, arm_obj, scale, blind=None):
     where Blender draws it turned from it by more than REST_EPS, 0.15 on a bone at the 1e-4
     floor 288 units out, and the bones below it then keep theirs. A bone whose parent is
     written turned that far from what Blender draws is taken against the written one.
+
+    In the armature's own file, or a copy of it, a record can hold an edit of an earlier export
+    that the scene no longer has. Such a bone gets the rest the import read back.
     """
     dbs = arm_obj.data.bones
     bmap = bone_map(m, arm_obj)
@@ -1886,6 +1907,15 @@ def read_bones(m, arm_obj, scale, blind=None):
         raise SceneRefused("armature has no bone %s" % listed(missing))
     file_of = {bmap[b.name]: k for k, b in enumerate(m.bones) if b.name in bmap}
     rest_of_kept = {}
+    is_own = same_file(arm_obj.get("vtmb_source"), m.path) or is_own_copy(m)
+
+    def stamped_file_rest(b):
+        pb = arm_obj.pose.bones.get(bmap.get(b.name, ""))
+        v = pb.get(FILE_REST_KEY) if pb is not None and b.name not in added else None
+        return None if v is None else [list(v[i:i + 4]) for i in (0, 4, 8)]
+
+    rests_now = unit_rests(m)
+    rests_at_import = unit_rests(m, stamped_file_rest) if is_own else rests_now
     # {file bone index: its model-space rest, file units}, and the bones where the two agree.
     file_rest, written_rest, at_file_rest = {-1: None}, {-1: None}, {-1}
 
@@ -1895,6 +1925,9 @@ def read_bones(m, arm_obj, scale, blind=None):
 
     def is_turned(a, b, eps=REST_EPS):
         return any(abs(a[i][j] - b[i][j]) > eps for i in range(3) for j in range(3))
+
+    def is_apart(a, b):
+        return any(abs(x - y) > REST_EPS for r, s in zip(a, b) for x, y in zip(r, s))
 
     def record_in(above, rows):
         """(pos, quat) that puts a bone at `rows` under a parent at `above`."""
@@ -1927,9 +1960,12 @@ def read_bones(m, arm_obj, scale, blind=None):
             rest_of_kept[k] = own if b.parent < 0 else rest(b.parent) @ own
         return rest_of_kept[k]
 
+    has_earlier_edit = any(map(is_apart, rests_now, rests_at_import))
     out = {}
     for k, b in enumerate(m.bones):
         file_rest[k] = compose(file_rest[b.parent], b.pos, b.quat)
+        if has_earlier_edit:
+            file_rest[k] = rests_at_import[k]
         if b.name not in bmap:
             written_rest[k] = compose(written_rest[b.parent], b.pos, b.quat)
             if b.parent in at_file_rest:
@@ -1969,6 +2005,14 @@ def read_bones(m, arm_obj, scale, blind=None):
                          for i in range(4) for j in range(4))
                      or pk not in at_file_rest and not parent_turned and was_drawn_turned(pk)
                      and is_turned(compose(above, b.pos, b.quat), _rows(now, scale)))
+        if has_earlier_edit and not moved and parent is None and b.name not in added:
+            old, new = (compose(None, *record_in(rests[pk] if pk >= 0 else None, rests[k]))
+                        for rests in (rests_now, rests_at_import))
+            if is_apart(old, new):
+                moved = True
+                pos, quat = record_in(rests_at_import[pk] if pk >= 0 else None,
+                                      rests_at_import[k])
+                quat = with_sign_of(b, quat)
         if not moved and parent is None:
             # Blender's own pos and quat are the file's to within the bound above, and
             # writing them for new flags alone hands `rebase_carried` a bone that reads as

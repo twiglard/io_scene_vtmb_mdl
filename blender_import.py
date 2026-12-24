@@ -288,9 +288,11 @@ def build_armature(context, m, name, scale, root_motion=True):
     springs = {}
     for s in m.springbones:
         springs.setdefault(s.bone, []).append(s)
+    file_rests = export_mod.unit_rests(m)
     for b in m.bones:
         pb = arm_obj.pose.bones[b.name]
         stamp_bone(pb, b, dbs, m.bones[b.parent].name if b.parent >= 0 else None)
+        pb[export_mod.FILE_REST_KEY] = [x for row in file_rests[b.index] for x in row]
         if b.surfaceprop != m.surfaceprop:
             pb["vtmb_surfaceprop"] = b.surfaceprop
         for nth, sb in enumerate(springs.get(b.index, ()), 1):
