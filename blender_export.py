@@ -5780,7 +5780,8 @@ def stamp_import_ids():
 
 def skipped_actions(arm_obj, source):
     """The actions an export of `source` leaves out, by `from_another_file`: those the armature
-    plays, then the ones of its import that were edited and that it does not play."""
+    plays, then the ones of its import that it does not play and that were edited, or written
+    into an included model before."""
     from . import blender_import
     if arm_obj is None:
         return []
@@ -5788,7 +5789,38 @@ def skipped_actions(arm_obj, source):
     return [a for a in played if from_another_file(a, source)] + [
         a for a in bpy.data.actions
         if a.get(blender_import.IMPORT) == own and a not in played
-        and from_another_file(a, source) and is_imported_for(a, arm_obj) and is_edited(a)]
+        and from_another_file(a, source) and is_imported_for(a, arm_obj)
+        and (INCLUDE_DIGEST in a or is_edited(a))]
+
+
+# On an action written into an included model: `mdl_digest` of that file as it was before this
+# scene first wrote into it.
+INCLUDE_DIGEST = "vtmb_include_digest"
+
+
+def include_edits(actions, content):
+    """Those of `actions` to write into the included models they came from: the edited ones, any
+    played one that an earlier version of the addon imported, since nothing says whether it was
+    edited, and any written before into a file that was put back since. Another would replace
+    what an export of another character wrote into the file."""
+    digests = {}
+
+    def is_put_back(act):
+        inc, had = act["vtmb_source"], act.get(INCLUDE_DIGEST)
+        if had is not None and inc not in digests:
+            try:
+                digests[inc] = mdl_digest(_read_include(inc, content).d)
+            except (mdl_mod.UnreadableFile, TypeError):
+                digests[inc] = None
+        return had is not None and digests[inc] == had
+
+    return [a for a in actions if a.get(FILE_DIGEST) is None or is_edited(a) or is_put_back(a)]
+
+
+def _read_include(inc, content):
+    """A loose copy an earlier export wrote shadows the pack, as it does in the engine."""
+    path, blob = content.find(inc.split("!", 1)[1]) if "!" in inc else (inc, None)
+    return mdl_mod.Mdl(path or inc, blob)
 
 
 def _include_dest(inc, source, content):
@@ -5850,7 +5882,7 @@ def _include_claimant(claim, anim_name, played):
     why = []
     for a in claim:
         if a != act and original(a) == a:
-            why.append("%s is left out, since %s, which the armature plays, takes %s"
+            why.append("%s is left out, since the armature plays %s as %s"
                        % (a.name, act.name, anim_name))
         elif a != act:
             why.append("%s is a copy of %s, and an include gets no new animation. Copy into "
@@ -5935,9 +5967,11 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                          root_motion_in_keys=True, actions=None):
     """`write_include_actions`'s rows and [(include path, bytes)], writing nothing, so a
     question any include raises comes before any file is written. `actions` are the ones to
-    write, all of `skipped_actions` by default."""
+    write, the `include_edits` of `skipped_actions` by default."""
     groups, played = {}, armature_actions(arm_obj)
-    for act in skipped_actions(arm_obj, source) if actions is None else actions:
+    if actions is None:
+        actions = include_edits(skipped_actions(arm_obj, source), content)
+    for act in actions:
         groups.setdefault(act["vtmb_source"], []).append(act)
     out, files = [], []
     with ActionSampler(context, arm_obj) as sampler:
@@ -5945,9 +5979,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
             dest = _include_dest(inc, source, content)
             names_acts = [a.name for a in acts]
             try:
-                # A loose copy an earlier export wrote shadows the pack, as it does in the engine.
-                path, blob = content.find(inc.split("!", 1)[1]) if "!" in inc else (inc, None)
-                m = mdl_mod.Mdl(path or inc, blob)
+                m = _read_include(inc, content)
             except (mdl_mod.UnreadableFile, TypeError) as exc:
                 out.append((inc, [], _with_actions(
                     "it cannot be read: %s" % getattr(exc, "reason", exc), names_acts)))
@@ -5968,9 +6000,21 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                     "the writer does not reproduce it: %s" % listed(bad, "; "), names_acts)))
                 continue
             names = [a.name for a in m.anims]
+            now = mdl_digest(m.d)
+            was = next((a[INCLUDE_DIGEST] for a in bpy.data.actions if INCLUDE_DIGEST in a
+                        and a.get("vtmb_source") == inc), now)
             slots = {}
             for act in acts:
                 slots.setdefault(stamped_index(names, act), []).append(act)
+            for act in bpy.data.actions:
+                if act in acts or act.get("vtmb_source") != inc:
+                    continue
+                index = stamped_index(names, act) if act in played else None
+                if index is not None and index in slots:
+                    slots[index].append(act)
+                # The file was put back, which it no longer shows once this export wrote it.
+                if act.get(INCLUDE_DIGEST) == now:
+                    act[FILE_DIGEST] = ""
             edits, wrote, why = {}, [], []
             for index, claim in sorted(slots.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
                 if index is None:
@@ -5978,7 +6022,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                     continue
                 act, others = _include_claimant(claim, names[index], played)
                 why += others
-                if act is None:
+                if act not in acts:
                     continue
                 if not sampler.assign(act):
                     why.append(unwritable_text([act.name]))
@@ -6000,6 +6044,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 edits[index] = {"poses": poses, "movements": movements,
                                 "fps": stored_rate(act), "flags": act.get("vtmb_flags")}
                 wrote.append((names[index], act.name))
+                act[INCLUDE_DIGEST] = was
             if edits:
                 d = build_mod.apply_anims(build_mod.from_bytes(bytes(m.d)), edits, inc)
                 drop = leave_out_parts_not_carried(d)
