@@ -3096,10 +3096,12 @@ def _restamp_cloth(me, mo, nvert, nth, copies, only=None):
     _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_flip", nth), "value", 1,
                 {b: j for b, j in own.items() if b in only},
                 {j: [flip] for j, (_p, flip) in bound.items()})
-    particles = [bound[own[b]][0] if b in own else None for b in range(len(me.vertices))]
+    particles, flips = zip(*[bound[own[b]] if b in own else (None, False)
+                             for b in range(len(me.vertices))])
     _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_side", nth), "value", 1,
                 {b: b for b in only},
-                [[x] for x in blender_import.cloth_side_stamps(me, particles, c.faces)])
+                [[x] for x in blender_import.cloth_side_stamps(me, particles, c.faces,
+                                                               flips)])
 
 
 def _stamp_added_slots(obj, added):
@@ -7792,13 +7794,17 @@ def cloth_flip_bits(obj, origins, nth=0):
     meshes set it on some vertices and not others, so the import stamps it per vertex. A scene
     carrying neither the attribute nor the object key has said nothing and the file's own bit
     stands: `blender_scratch.flip_flags` answers True there, which is right for a sheet
-    authored from nothing and would set every flip in the file on a donor.
+    authored from nothing and would set every flip in the file on a donor. A vertex the import
+    found on no cloth has no bit of its own, so its value is None until the user sets one.
     """
     from . import blender_scratch as scratch_mod
     name = cloth_mod.nth_cloth_name("vtmb_cloth_flip", nth)
     if obj.data.attributes.get(name) is None and obj.get(name) is None:
         return None
-    return scratch_mod.flip_flags(obj, origins, nth)
+    flips, side = scratch_mod.flip_flags(obj, origins, nth), scratch_mod.cloth_sides(obj, nth)
+    if side is None or isinstance(flips, bool):
+        return flips
+    return [flip or (None if not side[vi] else False) for flip, vi in zip(flips, origins)]
 
 
 def cloth_flip_moves(cl, offsets, flips, col):
@@ -7832,8 +7838,8 @@ def cloth_flip_moves(cl, offsets, flips, col):
                 skipped += 1
                 continue
             raw = struct.unpack_from("<H", data, p34_at + j * 2)[0]
-            want = flips if isinstance(flips, bool) else bool(flips[off + j])
-            if want != bool(raw & 0x8000):
+            want = flips if isinstance(flips, bool) else flips[off + j]
+            if want is not None and want != bool(raw & 0x8000):
                 out.append((k, j, want))
         if skipped:
             other.append((k, skipped))
@@ -7942,6 +7948,15 @@ def _ask_about_cloths_scene_lacks(obj):
             [("without", "Write it without the missing cloth",
               "the vertices of the cloth the scene lacks follow their bones as the rest of %s "
               "does, and the rest is written as the scene has it" % obj.name)])
+
+
+def _written_vertices(rec):
+    """The vertices of a model's record, as the file will hold them."""
+    filetype = struct.unpack_from("<i", rec.raw, 0x9c)[0]
+    return mdl_mod.decode_vertices(
+        filetype, rec.extra["verts"], 0,
+        len(rec.extra["verts"]) // mdl_mod.VERTEX_STRIDE[filetype],
+        struct.unpack_from("<3f", rec.raw, 0xa0), struct.unpack_from("<3f", rec.raw, 0xac))
 
 
 def _vertices_on_back(corners, vertex, of):
@@ -8056,32 +8071,23 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
         front = [vi not in back for vi in vertex] if back else None
     else:
         front = flips
-    windings, num_front = {}, {}
+    windings, votes = {}, {}
     for t in corners:
         f = vtxr_mod._canon(of[j] for j in t)
-        if len(set(f)) == 3:
-            num_front[f] = max(num_front.get(f, 0), sum(front[j] for j in t) if front else 0)
-            seen = windings.setdefault(frozenset(f), [])
-            if f not in seen:
-                seen.append(f)
-    # The shipped face list holds the copy of a two-sided face whose corners had the flip bit
-    # at import. An edit of the bits turns the normals and must leave the faces alone.
-    for seen in windings.values():
-        seen.sort(key=num_front.get, reverse=True)
-        if num_front[seen[0]] > num_front[seen[-1]]:
-            del seen[1:]
-    if front:
-        # A freed pin is on no listed face, and its bit alone says which side it is on.
-        num_on_front = {}
-        for t in corners:
-            f = frozenset(of[j] for j in t)
-            num_on_front[f] = max(num_on_front.get(f, 0), sum(
-                front[j] or not whole and flips[j] for j in t))
-        for f, seen in windings.items():
-            # Drawn from the back alone, so it is listed the way its neighbours are.
-            if len(seen) == 1 and num_on_front[f] < 2:
-                a, b, c = seen[0]
-                seen[0] = a, c, b
+        if len(set(f)) < 3:
+            continue
+        # The shipped face list holds the copy of a two-sided face whose corners had the flip
+        # bit at import. A freed pin is on no listed face, so its bit alone says which side it
+        # is on, and an unbound one is on neither.
+        vote = sum(1 if front[j] or not whole and flips[j] else
+                   0 if side and not side[vertex[j]] else -1 for j in t) if front else 0
+        both = [f, (f[0], f[2], f[1])]
+        seen = windings.setdefault(frozenset(f), [])
+        if vote and abs(vote) > votes.get(frozenset(f), 0):
+            votes[frozenset(f)] = abs(vote)
+            seen[:] = both[vote < 0:][:1]
+        elif not votes.get(frozenset(f)):
+            seen += [w for w in both[:1 + bool(front)] if w not in seen]
     kept = _faces_wound_alike(windings)
     listed, sides = set(kept.values()), {True: set(), False: set()}
     for t in corners:
@@ -8138,8 +8144,10 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     if side and not whole:
         # The import had no bit to stamp on an added vertex or one the file's cloth doesn't
         # bind.
-        normals = cloth_mod.face_normals([co[vertex[j]] for j in pv], faces)
-        flips = [cloth_mod.needs_flip_bit(normals[index[p]], obj.data.vertices[vi].normal)
+        written = _written_vertices(d.bodyparts[bi].kids[mi])
+        normals = cloth_mod.face_normals([written[j].pos for j in pv], faces)
+        drawn_with = cloth_mod.summed_normals(vertex, [v.normal for v in written])
+        flips = [cloth_mod.needs_flip_bit(normals[index[p]], drawn_with[vi])
                  if p in index and (not side[vi] or stamps and stamps[vi] is None) else flip
                  for flip, vi, p in zip(flips, vertex, of)]
     # A pin beside no free particle stays unbound, as on the shipped objects, so a triangle
@@ -8510,7 +8518,7 @@ def _changes_to_later_cloths(obj, cl, scene, ident=None):
                     for km, j, _want in cloth_flip_moves(cl, offsets, flips, col)[0])
             if isinstance(on_first, list):
                 # The import stamps no flip of this object into the first one's attribute.
-                n += sum(data[own_at + j] == col and on_first[offsets[km] + j]
+                n += sum(data[own_at + j] == col and bool(on_first[offsets[km] + j])
                          for km, ((own_at, _p34, _p38), nv) in cl["meshes"].items()
                          for j in range(nv))
             if n:
@@ -8787,27 +8795,36 @@ def apply_cloth(d, m, source, edits=None):
     return out
 
 
-def cloth_at_freed_pins(obj, co, keep, npin, scene, counts, bound, flips):
+def cloth_at_freed_pins(obj, co, keep, npin, scene, rec, bound, flips):
     """What the scene's mesh adds to the cloth object `co` where its pin group lost particles:
     (`keep` without the freed ones on no cloth face, `added` for `cloth.rebuild`).
 
     As on the shipped models, the cloth binds each vertex at a free particle's place, and its
     faces are those with each corner on a particle that is free or shares a face with a free
-    one. `keep` holds its `npin` pins first, `counts` is each mesh's vertex count, and `bound`
-    and `flips` are `cloth_repin`'s.
+    one. `keep` holds its `npin` pins first, `rec` is the model's record, and `bound` and
+    `flips` are `cloth_repin`'s.
     """
     me, (vertex, _rest, _rest_b, offsets) = obj.data, scene
     place = [tuple(round(c, 5) for c in v.co) for v in me.vertices]
     free, stands_on = set(keep[npin:]), {vertex[v]: q for q, v in enumerate(co["pv"])}
     stands_on.update((vertex[offsets[k] + j], q) for k, j, q, _flip, _n in bound)
     free_at = {place[vertex[co["pv"][q]]]: q for q in free}
-    written = [(k, j, vertex[offsets[k] + j]) for k, n in enumerate(counts) for j in range(n)]
+    written = [(k, j, vertex[offsets[k] + j]) for k, x in enumerate(rec.kids)
+               for j in range(struct.unpack_from("<i", x.raw, 0x08)[0])]
     for _k, _j, vi in written:
         if vi not in stands_on and place[vi] in free_at:
             stands_on[vi] = free_at[place[vi]]
     me.calc_loop_triangles()
-    tris = [[stands_on.get(vi) for vi in reversed(t.vertices)] for t in me.loop_triangles]
-    tris = [vtxr_mod._canon(t) for t in tris if None not in t and len(set(t)) == 3]
+    on_front = {} if isinstance(flips, bool) else {
+        vertex[offsets[k] + j]: 1 if flip else -1 for k, j, _q, flip, _n in bound}
+    tris = []
+    for corners in (tuple(reversed(t.vertices)) for t in me.loop_triangles):
+        t = tuple(stands_on.get(vi) for vi in corners)
+        if None in t or len(set(t)) < 3:
+            continue
+        most = sum(on_front.get(vi, 0) for vi in corners)
+        # One drawn from the back is listed the way its neighbours are.
+        tris += [vtxr_mod._canon(t)] * (most >= 0) + [vtxr_mod._canon(t[::-1])] * (most <= 0)
     moved = set(q for t in tris if free.intersection(t) for q in t)
     windings = {frozenset(f[2:5]): [vtxr_mod._canon(f[2:5])] for f in co["faces"]}
     in_file = set(windings)
@@ -8821,15 +8838,16 @@ def cloth_at_freed_pins(obj, co, keep, npin, scene, counts, bound, flips):
     keep = [q for q in keep if q in on_face or q not in free]
     at = {q: i for i, q in enumerate(keep)}
     faces = [tuple(at[q] for q in wound[f]) for f in windings]
-    normals = cloth_mod.face_normals(
-        [me.vertices[vertex[co["pv"][q]]].co for q in keep], faces)
+    in_model = _written_vertices(rec)
+    normals = cloth_mod.face_normals([in_model[co["pv"][q]].pos for q in keep], faces)
+    drawn_with = cloth_mod.summed_normals(vertex, [v.normal for v in in_model])
     have, new = set((k, j) for k, j, _q, _flip, _n in bound), []
     for k, j, vi in written:
         q = stands_on.get(vi)
         if (k, j) not in have and q in moved:
             flip = flips if isinstance(flips, bool) else (
                 bool(flips and flips[offsets[k] + j])
-                or cloth_mod.needs_flip_bit(normals[at[q]], me.vertices[vi].normal))
+                or cloth_mod.needs_flip_bit(normals[at[q]], drawn_with[vi]))
             new.append((k, j, at[q], flip))
     return keep, {"pv": [], "pos": [], "faces": faces, "bound": new}
 
@@ -8868,19 +8886,16 @@ def cloth_repin(d, m, obj, e):
             if data[own_at + j] == 0xff:
                 continue
             raw = struct.unpack_from("<H", data, p34_at + j * 2)[0]
-            if flips is None:
+            flip = flips[off + j] if isinstance(flips, list) else flips
+            if flip is None:
                 flip = bool(raw & 0x8000)
-            elif isinstance(flips, bool):
-                flip = flips
-            else:
-                flip = bool(flips[off + j])
             bound.append((k, j, raw & 0x7fff, flip,
                           struct.unpack_from("<H", data, p38_at + j * 2)[0]))
     counts = [struct.unpack_from("<i", x.raw, 0x08)[0] for x in d.bodyparts[bi].kids[mi].kids]
     added, sigmas = None, {}
     if any(q not in pinned for q in range(co[0x08])):
-        keep, added = cloth_at_freed_pins(obj, co, keep, len(pinned), e["scene"], counts,
-                                          bound, flips)
+        keep, added = cloth_at_freed_pins(obj, co, keep, len(pinned), e["scene"],
+                                          d.bodyparts[bi].kids[mi], bound, flips)
         if obj.get("vtmb_cloth_sigma") is None:
             pairs = sorted(cloth_mod.tri_edges(added["faces"]))
             on_edges = cloth_sigma_edges(obj, [vertex[co["pv"][q]] for q in keep], pairs,

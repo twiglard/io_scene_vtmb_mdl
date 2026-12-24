@@ -724,7 +724,8 @@ def _with_rigid(outcome, rigid):
     return out
 
 
-def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file_faces):
+def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file_faces,
+                   sources=None):
     """The `added` argument `cloth.rebuild` takes for the promoted vertices.
 
     A promoted vertex at the exact position of a particle binds to it, the way a seam's
@@ -735,8 +736,9 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
     copy whose corners have none is the back of the sheet, so a face drawn from the back
     alone is listed the other way round, as its neighbours are.
 
-    The bit of a promoted vertex follows from those faces and its own normal, `file_faces`
-    being the file's, over indices into `keep`. Where one bool covers the model it is that.
+    The bit of a promoted vertex follows from those faces and the normals of its copies,
+    `file_faces` being the file's, over indices into `keep`, and `sources` `_rebuild_cloth`'s.
+    Where one bool covers the model it is that.
     """
     whole = isinstance(flips, bool)
     pmap = dict((p, i) for i, p in enumerate(keep))
@@ -765,7 +767,9 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
     tris = _bound_tris(cl, meshes)
     if flips is not None:
         for k, j in promote:
-            flip_of[(k, j)] = flips if whole else bool(flips[newoff_of[k] + j])
+            flip = flips if whole else flips[newoff_of[k] + j]
+            if flip is not None:
+                flip_of[(k, j)] = flip
     left = set(promote) - set(flip_of)
     while left:
         votes = {}
@@ -807,9 +811,14 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
         in_file = {frozenset(f): f for f in file_faces}
         normals = cloth_mod.face_normals([*pos, *apos],
                                          [in_file.get(frozenset(f), f) for f in faces])
+        copy_of = {(k, j): newoff_of[k] + j if sources is None else sources[newoff_of[k] + j]
+                   for k, (_material, verts, _tris) in enumerate(meshes)
+                   for j in range(len(verts))}
+        drawn_with = cloth_mod.summed_normals(
+            copy_of.values(), [v[1] for _material, verts, _tris in meshes for v in verts])
         for k, j in promote:
             flip_of[(k, j)] = cloth_mod.needs_flip_bit(normals[part_of[(k, j)]],
-                                                       meshes[k][1][j][1])
+                                                       drawn_with[copy_of[(k, j)]])
     return {"pv": apv, "pos": apos, "faces": faces,
             "bound": [(k, j, part_of[(k, j)], flip_of[(k, j)]) for k, j in promote]}
 
@@ -834,7 +843,7 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
     that carry one, 0 carrying a lower one.
 
     `flips` is the scene's normal flip per WRITTEN model-local vertex, a bool covering every
-    one of them, or None to keep the bit the file carries.  Bit 15 of +0x34 is a per-vertex
+    one of them, or None to keep the bit the file carries, in the list too.  Bit 15 of +0x34 is a per-vertex
     authored fact the scene holds as an attribute, so a rebuild reading the donor's would
     discard an edit made in the same session as the geometry one.  `sources` is the scene
     vertex each written one comes from, in the same order, or None.
@@ -888,12 +897,9 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
                 n38 = struct.unpack_from("<H", data, p38_at + o * 2)[0]
             if raw & 0x7fff not in alive:
                 continue
-            if flips is None:
+            flip = flips[newoff_of[k] + j] if isinstance(flips, list) else flips
+            if flip is None:
                 flip = bool(raw & 0x8000)
-            elif isinstance(flips, bool):
-                flip = flips
-            else:
-                flip = bool(flips[newoff_of[k] + j])
             bound.append((k, j, raw & 0x7fff, flip, n38))
     if not promote:
         # Deleting one copy of a seam's vertex can leave faces on its particle undrawn.
@@ -910,7 +916,7 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None):
     index = {p: i for i, p in enumerate(keep)}
     added = _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips,
                            [[index[p] for p in f[2:5]] for f in obj["faces"]
-                            if index.keys() >= set(f[2:5])]) if promote else None
+                            if index.keys() >= set(f[2:5])], sources) if promote else None
     try:
         c, bind, counts = cloth_mod.rebuild(obj, keep, pv_new, pos, bound, added=added)
     except cloth_mod.Refused as e:

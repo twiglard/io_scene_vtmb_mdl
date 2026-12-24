@@ -1351,19 +1351,23 @@ def cloth_particle_stamps(model, nvert, nth=0):
     return out
 
 
-def cloth_side_stamps(me, particles, faces):
+def cloth_side_stamps(me, particles, faces, flips):
     """Per vertex of the mesh `me`, 0 where `particles` has None for it, else 1 where a triangle
     drawing it is wound as one of the cloth's `faces` and -1 where it is on the back of a
-    two-sided sheet, whose file lists the faces of one side."""
+    two-sided sheet, whose file lists the faces of one side. One on both is on the front where
+    `flips`, the flip bit per vertex, is set."""
     me.calc_loop_triangles()
     listed = {vtxr_mod._canon(f) for f in faces}
-    out = [0 if p is None else -1 for p in particles]
+    front, back = set(), set()
     for t in me.loop_triangles:
-        if (all(particles[v] is not None for v in t.vertices)
-                and vtxr_mod._canon(particles[v] for v in reversed(t.vertices)) in listed):
-            for v in t.vertices:
-                out[v] = 1
-    return out
+        if all(particles[v] is not None for v in t.vertices):
+            f = vtxr_mod._canon(particles[v] for v in t.vertices)
+            if (f[0], f[2], f[1]) in listed:
+                front.update(t.vertices)
+            elif f in listed:
+                back.update(t.vertices)
+    return [0 if p is None else 1 if v in front and (flips[v] or v not in back) else -1
+            for v, p in enumerate(particles)]
 
 
 def _stamp_cloth(obj, model, verts, nth=0):
@@ -1452,13 +1456,13 @@ def _stamp_cloth(obj, model, verts, nth=0):
         obj[named("vtmb_cloth_flip")] = 1
     if flipped:
         att = obj.data.attributes.new(named("vtmb_cloth_flip"), "BOOLEAN", "POINT")
-        att.data.foreach_set("value", [bool(flipped.get(i))
-                                       for i in range(len(obj.data.vertices))])
+        flips = [bool(flipped.get(i)) for i in range(len(obj.data.vertices))]
+        att.data.foreach_set("value", flips)
         att = obj.data.attributes.new(named("vtmb_cloth_particle"), "INT", "POINT")
         att.data.foreach_set("value", cloth_particle_stamps(model, nvert, nth))
         att = obj.data.attributes.new(named("vtmb_cloth_side"), "INT", "POINT")
         att.data.foreach_set("value", cloth_side_stamps(
-            obj.data, [bound.get(i) for i in range(nvert)], c.faces))
+            obj.data, [bound.get(i) for i in range(nvert)], c.faces, flips))
     return out + _stamp_cloth(obj, model, verts, nth + 1)
 
 

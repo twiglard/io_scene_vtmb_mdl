@@ -324,6 +324,15 @@ def face_normals(pos, faces):
     return out
 
 
+def summed_normals(sources, normals):
+    """{source vertex: the sum of the normals of the vertices written from it}. The scene holds
+    one flip bit per source vertex, so its copies share one."""
+    out = {}
+    for s, n in zip(sources, normals):
+        out[s] = tuple(x + y for x, y in zip(out.get(s, (0.0, 0.0, 0.0)), n))
+    return out
+
+
 def needs_flip_bit(face_normal, normal):
     """Whether a vertex with `normal` needs bit 15 of +0x34 set for the cloth to draw it with
     that normal. `face_normal` is its particle's, of `face_normals`."""
