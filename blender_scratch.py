@@ -1633,9 +1633,11 @@ def restamp_actions(d, arm_obj, path, data):
     stash set to its sequences. Of those the file has not got, only one added in the scene
     whose action is still there stays in the stash, as after a donor export."""
     from . import blender_import
-    export_mod.rename_anims_in_copies(arm_obj, {
-        name: d.anims[a].name for name, a in export_mod.imported_anims_written(
-            arm_obj, d.actions_written).items()})
+    renamed = {}
+    for (was, _i), a in sorted(
+            export_mod.imported_anims_written(arm_obj, d.actions_written).items()):
+        renamed.setdefault(was, []).append(d.anims[a].name)
+    export_mod.rename_anims_in_copies(arm_obj, renamed)
     for act, a in d.actions_written:
         if not act.get("vtmb_source"):
             act["vtmb_source"] = path
@@ -2786,7 +2788,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
         export_mod.stamp_copy_bones(d, None, arm_obj, data)
         if arm_obj.get("vtmb_source"):
             names = [""] * len(d.anims)
-            for name, a in export_mod.imported_anims_written(arm_obj, d.actions_written).items():
+            for (name, _i), a in export_mod.imported_anims_written(
+                    arm_obj, d.actions_written).items():
                 names[a] = name
             export_mod.stamp_copy_anims(arm_obj, data, names,
                                         {a: act for act, a in d.actions_written})

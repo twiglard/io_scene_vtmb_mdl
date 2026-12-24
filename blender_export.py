@@ -2335,11 +2335,14 @@ def stamp_copy_anims(arm_obj, data, names, actions):
 
 
 def rename_anims_in_copies(arm_obj, renamed):
-    """Follow an in-place export, after which the stamps have the names `renamed` gives."""
+    """Follow an in-place export. `renamed` is {a stamp's name before it: the names after it of
+    the animations that had that one, in the file's order}."""
     copies = [row.to_dict() for row in arm_obj.get(COPY_ANIMS_KEY) or ()]
     if copies and renamed:
         for row in copies:
-            row["names"] = [renamed.get(str(was), str(was)) for was in row["names"]]
+            names = [str(was) for was in row["names"]]
+            now = {was: iter(to) for was, to in renamed.items() if names.count(was) == len(to)}
+            row["names"] = [next(now[was]) if was in now else was for was in names]
         arm_obj[COPY_ANIMS_KEY] = copies
 
 
@@ -2362,14 +2365,15 @@ def stash_sequences(arm_obj, m, srcs, left=()):
 
 
 def imported_anims_written(arm_obj, written):
-    """{the stamp's name of an animation of the armature's file: its index in the file written}
-    from the (action, index) pairs an export wrote, copies of an action left out."""
+    """{the stamp's (name, index) of an animation of the armature's file: its index in the file
+    written} from the (action, index) pairs an export wrote, copies of an action left out."""
     acts = {}
     for act, a in written:
         if (act.get("vtmb_anim_name") is not None
                 and same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source"))):
-            acts.setdefault(str(act["vtmb_anim_name"]), {})[act] = a
-    return {name: by_act[first_of_copies(by_act, name)] for name, by_act in acts.items()}
+            was = str(act["vtmb_anim_name"]), int(act.get("vtmb_anim_index", -1))
+            acts.setdefault(was, {})[act] = a
+    return {was: by_act[first_of_copies(by_act, was[0])] for was, by_act in acts.items()}
 
 
 def _plain(value):
@@ -6548,14 +6552,27 @@ def name_index(anim_names, action):
 
 def renamed_slot(anim_names, action, arm_obj, added):
     """The slot that an action has in a copy of the armature's file by `added_slots`, or by the
-    name it was stamped with, else None. The copy may lack an animation the file has."""
+    name it was stamped with, else None. The copy may lack an animation the file has, so equal
+    names are paired in order, where the copy has as many as the scene's actions or the file."""
     if action in added:
         return added[action]
-    was = action.get("vtmb_anim_name")
-    if (anim_names.count(was) == 1
-            and same_file(action.get("vtmb_source"), arm_obj.get("vtmb_source"))):
-        return anim_names.index(was)
-    return None
+    was, own = action.get("vtmb_anim_name"), arm_obj.get("vtmb_source")
+    slots = [k for k, name in enumerate(anim_names) if name == was]
+    if not slots or not same_file(action.get("vtmb_source"), own):
+        return None
+    if len(slots) == 1:
+        return slots[0]
+    index = int(action.get("vtmb_anim_index", -1))
+    indexes = sorted({int(a.get("vtmb_anim_index", -1)) for a in bpy.data.actions
+                      if a.get("vtmb_anim_name") == was and same_file(a.get("vtmb_source"), own)})
+    if len(indexes) != len(slots):
+        # An import can leave out animations of the file.
+        try:
+            indexes = [k for k, anim in enumerate(mdl_mod.Mdl(own).anims) if anim.name == was]
+        except (OSError, mdl_mod.UnreadableFile):
+            return None
+    return (slots[indexes.index(index)] if len(indexes) == len(slots) and index in indexes
+            else None)
 
 
 def slot_in_donor(m, action):
@@ -7170,7 +7187,7 @@ def match_indices(anim_names, source, arm_obj=None, added=None):
     With `added`, the `added_slots`, `source` is a copy of the armature's file and
     `anim_names` are `imported_anim_names`, and `renamed_slot` finds the slot there.
     """
-    named, stamped, loose = {}, {}, []
+    named, stamped, loose, unwritten = {}, {}, [], []
     elsewhere = named_for_another_file(anim_names, source, arm_obj)
     if added is not None:
         elsewhere = elsewhere + other_imports_actions(arm_obj)
@@ -7185,6 +7202,9 @@ def match_indices(anim_names, source, arm_obj=None, added=None):
             j = renamed_slot(anim_names, act, arm_obj, added)
             if j is not None:
                 stamped.setdefault(j, []).append(act)
+            elif (act.get("vtmb_anim_name") in anim_names
+                  and same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source"))):
+                unwritten.append((act["vtmb_anim_name"], act.name, None))
             continue
         if not same_file(act.get("vtmb_source"), source):
             continue
@@ -7194,7 +7214,7 @@ def match_indices(anim_names, source, arm_obj=None, added=None):
         else:
             stamped.setdefault(j, []).append(act)
 
-    found, unwritten, copies = dict(named), [], []
+    found, copies = dict(named), []
     for j, acts in sorted(stamped.items()):
         first = acts if len(acts) == 1 else [a for a in acts if has_own_uid(a)]
         if j not in found and len(first) == 1:

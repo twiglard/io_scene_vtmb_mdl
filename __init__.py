@@ -1199,8 +1199,9 @@ def _restamp_renamed_anims(obj, written, src, renames, anim_names):
             continue
         act["vtmb_anim_name"] = now
         n += 1
-    blender_export.rename_anims_in_copies(obj, {anim_names[i]: now for i, now in renames.items()
-                                                if anim_names.count(anim_names[i]) == 1})
+    blender_export.rename_anims_in_copies(obj, {
+        was: [renames.get(i, was) for i, name in enumerate(anim_names) if name == was]
+        for was in {anim_names[i] for i in renames}})
     stash = [dict(x) for x in obj.get("vtmb_sequences") or ()]
     cells = 0
     for seq in stash:
