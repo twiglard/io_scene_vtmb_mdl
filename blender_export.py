@@ -9802,6 +9802,15 @@ def _triangle_places(obj, scale, points):
                                for t in obj.data.loop_triangles)
 
 
+def is_placed_as_in_file(m, obj, scale):
+    """Whether each vertex of the mesh object `obj` stands at a vertex of `m`."""
+    from . import blender_scratch as scratch_mod
+    at = [v.pos for _bi, _mi, _bp, mo in mesh_mod.models_of(m) for v in m.vertices(mo)]
+    points = scratch_mod.kdtree_of(at)
+    return bool(at) and all(
+        points.find(v.co / scale)[2] <= build_mod.PLACED_POSITION_TOL for v in obj.data.vertices)
+
+
 def faces_written_twice(m, source, kept_models, donor_faces, appended, scale):
     """[(object, other object, count)] for each model of `kept_models`, written as the file has
     it, that has faces `object` lacks and `other object`, of another bodypart, has in the same
@@ -15397,7 +15406,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "stray_groups": [], "stray_text": [], "bound_to_neighbours": 0,
             "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
-            "left_out_meshes": [], "edits_left_out": [], "turned_normals": []}
+            "left_out_meshes": [], "edits_left_out": [], "turned_normals": [],
+            "placed_as_in_file": []}
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
     scene_objs = mesh_objects(m, source)
@@ -15508,6 +15518,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["tangents"] += t
     mesh["models"] = len(cells)
     mesh["in_place"] = [scene_objs[key].name for key in sorted(cells)]
+    # An export without a donor may have put them where they stand before this one kept them.
+    mesh["placed_as_in_file"] = [
+        o.name for o in map(bpy.data.objects.get, placed)
+        if (o in anew and o not in new_objs or o.as_pointer() in _ignored_stale_objects)
+        and is_placed_as_in_file(m, o, scale)]
     bone_index = bone_indices(m, arm_obj)
     cloth_maps, numbering, flexes_left_out, remade_cloth = {}, {}, set(), set()
     flex_sources = {}

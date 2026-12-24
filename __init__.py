@@ -982,6 +982,8 @@ def _report_placed(op, moved, mesh=None):
         rebuilt | {row["name"] for row in mesh.get("appended") or ()}
     for row in moved:
         name = row["object"]
+        if mesh and name in mesh["placed_as_in_file"]:
+            continue
         has_normals = name in whole or "normals" in mesh["fields"]
         if name not in whole and "positions" not in mesh["fields"]:
             op.report({"WARNING"}, "%s is moved in Object mode, but Positions is not "
