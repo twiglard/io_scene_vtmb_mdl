@@ -2967,15 +2967,21 @@ def model_number(digest, index):
 
 
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0,
-                  placed=(), emptied=(), kept_models=()):
+                  placed=(), emptied=(), kept_models=(), ownerless=()):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
     `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, an origin None for a
     vertex the scene has not got, with (slot, skinref) for each new mesh. `emptied` holds the
     models written with no mesh for an object with no faces, and `kept_models` those written
-    as the file had them. [(object, why not)]."""
+    as the file had them. `ownerless` names `ownerless_models`' objects, which a later export
+    writes once they are parented back. [(object, why not)]."""
     w = mdl_mod.Mdl(source, data)
     written = {(bi, mi): mo for bi, mi, _bp, mo in mesh_mod.models_of(w)}
     jobs = []
+
+    def emptied_job(obj, key):
+        n = len(obj.get("vtmb_meshes") or ())
+        return obj, written.get(key), 1.0, ([[]] * n, [None] * n, ()), range(n), ()
+
     for key, obj in sorted(mesh_objects(m, source).items()):
         if key in numbering:
             wrote = ("positions", "normals")
@@ -2988,9 +2994,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
             # `faceless_emptied`'s objects are in `mesh_objects`, and their models are as empty.
             if obj.as_pointer() in _faceless_objects_left_out or key in emptied:
                 jobs = [job for job in jobs if job[0] != obj]
-                n = len(obj.get("vtmb_meshes") or ())
-                jobs.append((obj, written.get(key), 1.0, ([[]] * n, [None] * n, ()), range(n),
-                             ()))
+                jobs.append(emptied_job(obj, key))
     for row in appended:
         if row["stamped"]:
             jobs.append((row["object"], written.get((row["bodypart"], 0)), scale,
@@ -2998,6 +3002,13 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
     unchanged = {obj for key, obj in mesh_objects(m, source).items()
                  if key in kept_models and key in written}
     digest, left, stamped = mdl_digest(data), [], []
+    flat = mesh_mod.models_of(m)
+    for obj in map(bpy.data.objects.get, ownerless):
+        key = tuple(flat[obj["vtmb_index"]][:2])
+        if key in written and written[key].meshes:
+            obj[DIGEST_KEY] = digest
+        else:
+            jobs.append(emptied_job(obj, key))
     from . import blender_import
     own_id = m.exported_armature.get(blender_import.IMPORT)
     objs = [job[0] for job in jobs]
@@ -4648,7 +4659,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                     if new_faces else "")),
                 _keep_file_mesh_choice(obj.name)]) == "keep":
             return None
-    elif new_faces and asked is None:
+    elif new_faces and asked is None and count:
         if ask("mesh_count_changed", obj.name,
                "%s: the file's own vertex numbering could not be recovered -- %s -- and the "
                "scene has %s, which names no mesh of the file" % (obj.name, why, new_faces),
@@ -13684,9 +13695,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     dup_models, dup_clash = duplicate_models(m, source)
     if dup_clash:
         raise build_mod.Refused(_shared_model_text(*dup_clash[0]))
-    ownerless = (ownerless_models(m, source)
-                 if not anim_only and (rewrite or blanks_here(arm_obj, source)) else [])
-    if ownerless:
+    ownerless = ownerless_models(m, source)
+    if ownerless and not anim_only and (rewrite or blanks_here(arm_obj, source)):
         ask("mesh_under_no_armature", None, stray_text([("mesh", n) for n in ownerless]),
             [LEAVE_STRAY_OBJECTS_CHOICE])
     faceless_emptied, kept_models = ((set(), set()) if anim_only else
@@ -14283,7 +14293,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         scene["cloth_volumes"], scene["cloth_volumes_unread"] = vol["changed"], vol["unread"]
         scene["cloth_two_bone"] = vol.get("two_bone") or []
         volumes_written = vol.get("written") or ()
-        volume_models_deleted = vol.get("deleted") or ()
+        volume_models_deleted = set(vol.get("deleted") or ()) - {
+            bpy.data.objects[n]["vtmb_index"] for n in ownerless}
         volume_centres = vol.get("centres")
     eyes = apply_appended_eyes(d, m, arm_obj, scale, appended, eye_models)
     if eyes["used"]:
@@ -14559,7 +14570,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             widen_skin_table(d, arm_obj)
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale, placed,
-                                          faceless_emptied, kept_models - faceless_emptied)
+                                          faceless_emptied, kept_models - faceless_emptied,
+                                          ownerless)
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(m, arm_obj, source, face, appended,
                                                        eyes["at"])
