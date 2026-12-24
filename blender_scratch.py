@@ -2335,10 +2335,9 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
         build_mod.add_sequence(d, label, a, act.get("vtmb_activity", activity),
                                int(act.get("vtmb_seq_flags", 0)))
     # Sequence 0 is the one a prop plays by itself, and an added event must not change it.
-    if seqs["added"]:
-        imported = seqs["written"] - seqs["added"]
-        build_mod.reorder_sequences(d, list(range(imported)) + sorted(
-            range(imported, len(d.seqs)), key=lambda k: build_mod._seq_anims(d.seqs[k].raw)[0]))
+    if seqs["added"] and seqs["added"] == seqs["written"]:
+        build_mod.reorder_sequences(d, sorted(
+            range(len(d.seqs)), key=lambda k: build_mod._seq_anims(d.seqs[k].raw)[0]))
     d.seq_srcs = [next((src for rec, src in src_of if rec is r), "") for r in d.seqs]
     return len(written), moved, unfitted, unkeepable, seqs
 
