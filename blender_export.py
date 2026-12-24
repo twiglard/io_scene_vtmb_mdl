@@ -6785,10 +6785,10 @@ def is_keying_bones(action, bones):
     from . import blender_import
     for fc in blender_import.action_fcurves(action):
         if fc.data_path.startswith('pose.bones["'):
-            end = fc.data_path.find('"]', 12)
+            name = curve_bone(fc.data_path)
             # A malformed path counts as a match: dropping the action would be a silent
             # narrowing, and exporting one too many is visible in the count.
-            if bones is None or end < 0 or fc.data_path[12:end] in bones:
+            if bones is None or name is None or name in bones:
                 return True
     return False
 
