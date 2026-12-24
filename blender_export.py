@@ -12159,6 +12159,11 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     return n, out_of_range, moves
 
 
+def label_in_file(label):
+    """The lower-case label a file has for the scene's `label`, with its plain letters."""
+    return (plain_text(label) or label).lower()
+
+
 def _sequence_already_in_file(unclaimed, anim_names, label, anim, index, is_added):
     """The record of `unclaimed` that an earlier export made of the scene's added sequence
     `label` of the animation `anim` at `index`, or None. Asks where only one of the two agrees,
@@ -12168,7 +12173,8 @@ def _sequence_already_in_file(unclaimed, anim_names, label, anim, index, is_adde
         a = struct.unpack_from("<h", rec.raw, mdl_mod.SEQ_ANIM)[0]
         return anim if a == index else anim_names[a] if 0 <= a < len(anim_names) else None
 
-    agree = [((r.name or "").lower() == label.lower(), played(r) == anim) for r in unclaimed]
+    agree = [((r.name or "").lower() == label_in_file(label), played(r) == anim)
+             for r in unclaimed]
     for known in [(True, True)] + [(False, True)] * is_added:
         if known in agree:
             return unclaimed[agree.index(known)]
@@ -12226,7 +12232,7 @@ def match_sequences(d, m, arm_obj, head, removals, anim_names):
     sequence counts as its label does."""
     keys = [(x.get("src"), str(x.get("label") or "")) for x in head]
     keys += [(src, label) for label, src in removals]
-    keys = [(None if src is None else int(src), label.lower()) for src, label in keys]
+    keys = [(None if src is None else int(src), label_in_file(label)) for src, label in keys]
     seqs, names = list(d.seqs), [(r.name or "").lower() for r in d.seqs]
     srcs = _names_in_copy(m, arm_obj, COPY_SEQS_KEY)
     if srcs is not None:
