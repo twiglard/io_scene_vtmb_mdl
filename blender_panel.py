@@ -4737,6 +4737,61 @@ def _write_stash(arm_obj, stash):
     arm_obj["vtmb_sequences"] = [dict(x) for x in stash]
 
 
+def _first_sequences(arm_obj, stash):
+    """{action: the entry of `stash` whose flags and activity it holds, else None}: the first
+    that plays it as its first blend, else the first with it in the grid, as an export has it."""
+    of_action, of_name, of_index = {}, {}, {}
+    for k, seq in enumerate(stash):
+        names = [str(v) for col in seq.get("blends") or () for v in col]
+        indices = [v for col in seq.get("blend_index") or () for v in col]
+        for cell, name in enumerate(names):
+            rank = (cell > 0, k)
+            if not cell and seq.get("action") is not None:
+                of_action[seq["action"]] = rank
+                continue
+            of_name[name] = min(rank, of_name.get(name, rank))
+            if cell < len(indices):
+                at = name, indices[cell]
+                of_index[at] = min(rank, of_index.get(at, rank))
+    acts = [act for act in bpy.data.actions if act.library is None]
+    own = {act for act in acts
+           if blender_export.same_file(arm_obj.get("vtmb_source"), act.get("vtmb_source"))}
+    out = {}
+    for act in acts:
+        name, ranks = _stash_name(arm_obj, act), [of_action.get(act)]
+        if act in own or not act.get("vtmb_source"):
+            # Three shipped models have two animations of one name.
+            exact = of_index.get((name, act.get("vtmb_anim_index"))) if act in own else None
+            ranks.append(exact or of_name.get(name))
+        ranks = [rank for rank in ranks if rank is not None]
+        out[act] = stash[min(ranks)[1]] if ranks else None
+    return out
+
+
+def _write_changed_order(arm_obj, stash, was_first):
+    """Write `stash` after a sequence was moved, removed or given another animation.
+    `was_first` is `_first_sequences` before that. An action whose sequence is another one now
+    leaves its flags and activity with the old one and gets those of the new."""
+    is_first = _first_sequences(arm_obj, stash)
+    keys = (("vtmb_seq_flags", "flags"), ("vtmb_activity", "activity"))
+    moved = [(act, was, is_first[act]) for act, was in was_first.items()
+             if is_first[act] is not was]
+    for act, was, _now in moved:
+        for key, field in keys if was is not None else ():
+            had, has = was.get(field), act.get(key)
+            if has is None or has == had:
+                continue
+            was[field] = has
+            for other, seq in is_first.items():
+                if seq is was and other.get(key) == had:
+                    other[key] = has
+    for act, _was, now in moved:
+        for key, field in keys if now is not None else ():
+            if now.get(field) is not None:
+                act[key] = now[field]
+    _write_stash(arm_obj, stash)
+
+
 def _file_anims(arm_obj):
     """The animation names the file carries, as a blend cell has to spell them.
 
@@ -4757,6 +4812,19 @@ def _file_anims(arm_obj):
     out += [str(x["blends"][0][0]) for x in arm_obj.get("vtmb_sequences") or ()
             if x.get("action") is not None]
     return sorted(set(out))
+
+
+def _blend_indices(arm_obj, seq, x, y, name):
+    """`blend_index` of `seq` with the file's index of the animation `name` at `x`, `y`, and
+    -1 for a cell with no index known."""
+    out = [[-1] * len(col) for col in seq["blends"]]
+    for col, had in zip(out, seq.get("blend_index") or ()):
+        col[:len(had)] = list(had)[:len(col)]
+    out[x][y] = min((act["vtmb_anim_index"] for act in bpy.data.actions
+                     if act.get("vtmb_source") == arm_obj.get("vtmb_source")
+                     and act.get("vtmb_anim_index") is not None
+                     and (act.get("vtmb_anim_name") or act.name) == name), default=-1)
+    return out
 
 
 def _anim_items(self, context):
@@ -4900,11 +4968,12 @@ class VTMB_OT_remove_sequence(bpy.types.Operator):
         if k is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
+        was_first = _first_sequences(arm_obj, stash)
         gone = stash.pop(k)
         label = str(gone.get("label") or "")
         if gone.get("new"):
             # Never written, so there is nothing for the export to remove.
-            _write_stash(arm_obj, stash)
+            _write_changed_order(arm_obj, stash, was_first)
             self.report({"INFO"}, "dropped %r, which this scene had added" % label)
             return {"FINISHED"}
         src = gone.get("src")
@@ -4915,7 +4984,7 @@ class VTMB_OT_remove_sequence(bpy.types.Operator):
         for x in stash:
             x["autolayers"] = [str(v) for v in x.get("autolayers") or ()
                                if str(v) != label]
-        _write_stash(arm_obj, stash)
+        _write_changed_order(arm_obj, stash, was_first)
         self.report({"INFO"}, "sequence %d, %r, marked for removal on the next export"
                     % (k, label))
         return {"FINISHED"}
@@ -4944,8 +5013,9 @@ class VTMB_OT_move_sequence(bpy.types.Operator):
             self.report({"ERROR"}, "a sequence the scene added is appended by the export, "
                                    "so it cannot be moved before one the file has")
             return {"CANCELLED"}
+        was_first = _first_sequences(arm_obj, stash)
         stash[k], stash[j] = stash[j], stash[k]
-        _write_stash(arm_obj, stash)
+        _write_changed_order(arm_obj, stash, was_first)
         self.report({"INFO"}, "sequence %r is now %d of %d"
                     % (str(stash[j].get("label") or ""), j, len(stash)))
         return {"FINISHED"}
@@ -4990,9 +5060,11 @@ class VTMB_OT_set_blend(bpy.types.Operator):
         if not self.anim or self.anim == "~none":
             self.report({"ERROR"}, "no animation of this file to name")
             return {"CANCELLED"}
+        was_first = _first_sequences(arm_obj, stash)
         was, cells[self.x][self.y] = cells[self.x][self.y], self.anim
         stash[k]["blends"] = cells
-        _write_stash(arm_obj, stash)
+        stash[k]["blend_index"] = _blend_indices(arm_obj, stash[k], self.x, self.y, self.anim)
+        _write_changed_order(arm_obj, stash, was_first)
         self.report({"INFO"}, "blend %d, %d: %s -> %s"
                     % (self.x, self.y, was or "(kept)", self.anim))
         return {"FINISHED"}
@@ -5032,6 +5104,7 @@ class VTMB_OT_resize_blends(bpy.types.Operator):
             self.report({"ERROR"}, "this sequence's first blend names no animation, so a "
                                    "new cell has nothing to copy")
             return {"CANCELLED"}
+        was_first = _first_sequences(arm_obj, stash)
         was = sum(min(len(c), self.gy) for c in cells[:self.gx])
         out = []
         for x in range(self.gx):
@@ -5040,7 +5113,7 @@ class VTMB_OT_resize_blends(bpy.types.Operator):
             out.append([c or fill for c in col])
         stash[k]["blends"] = out
         stash[k]["groupsize"] = [self.gx, self.gy]
-        _write_stash(arm_obj, stash)
+        _write_changed_order(arm_obj, stash, was_first)
         self.report({"INFO"}, "sequence %d blends %d x %d, %d cell(s) filled with %s"
                     % (k, self.gx, self.gy, self.gx * self.gy - was, fill))
         return {"FINISHED"}

@@ -12408,34 +12408,23 @@ def _cited_counts(d):
 
 
 def _first_citers(d, actions):
-    """{sequence index: [action, ...]}, each animation going to the first sequence naming it.
+    """{sequence index: [action, ...]}, each animation going to the first sequence that has it
+    as its first blend, else to the first naming it.
 
-    The import stamps `vtmb_seq_flags` and `vtmb_activity` from the first sequence citing
-    each animation, so that is the one sequence an action can be read back into. Handing
-    the value to every citer instead would let one sequence's flags overwrite another's on
-    a plain re-export, which is the one thing this must not cost. A blend grid is the first
-    citer of every animation in it, so its sequence gets all of their actions -- eight on
-    andrei's `run`, 591 animations over 23 shipped models.
+    The import stamps `vtmb_seq_flags` and `vtmb_activity` from that sequence, so it is the
+    one an action can be read back into. A grid's sequence gets the actions of all its cells
+    that no sequence starts with: eight on andrei's `run`, 591 animations over 23 models.
     """
     if not actions:
         return {}
-    out, taken = {}, set()
+    first, others, out = {}, {}, {}
     for k, rec in enumerate(d.seqs):
-        gx, gy = struct.unpack_from("<ii", rec.raw, mdl_mod.SEQ_GROUPSIZE)
-        # The whole grid and in the stash's own order, which is what `_first_seq` walks
-        # on the way in -- a grid's second row citing an animation first is what decides
-        # which sequence that animation's action was stamped from.
-        for x in range(max(0, min(gx, 16))):
-            for y in range(max(0, min(gy, 16))):
-                at = mdl_mod.SEQ_ANIM + x * 0x20 + y * 2
-                if at + 2 > len(rec.raw):
-                    continue
-                a = struct.unpack_from("<h", rec.raw, at)[0]
-                if a in taken:
-                    continue
-                taken.add(a)
-                if a in actions:
-                    out.setdefault(k, []).append(actions[a])
+        # A grid keeps its cells column by column, as the stash and `Seq.blends` do.
+        for cell, a in enumerate(build_mod._seq_anims(rec.raw)):
+            (others if cell else first).setdefault(a, k)
+    for a, k in {**others, **first}.items():
+        if a in actions:
+            out.setdefault(k, []).append(actions[a])
     return out
 
 

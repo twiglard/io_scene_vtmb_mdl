@@ -1550,23 +1550,15 @@ def _rest_local_inv(m, arm_obj):
     return out
 
 
-def _first_seq(src, _cache={}):
-    """animation index -> the first sequence citing it.
-
-    The scratch exporter writes one sequence per action, so first-citer is the pairing
-    a re-export reproduces. It is also the pairing `apply_sequences` reads back and the
-    one `_event_markers` puts the markers on, so an action edited in the panel reaches
-    the sequence it was stamped from. An animation no sequence names gets nothing.
-    """
-    got = _cache.get(src.path)
-    if got is None:
-        got = {}
-        for s in src.seqs:
-            for row in s.blends:
-                for i in row:
-                    got.setdefault(i, s)
-        _cache[src.path] = got
-    return got
+def _first_seq(src):
+    """animation index -> the first sequence that has it as its first blend, else the first
+    citing it. `_first_citers` of the export reads an action back into the same one. An
+    animation no sequence names gets nothing."""
+    first, others = {}, {}
+    for s in src.seqs:
+        for cell, i in enumerate(i for row in s.blends for i in row):
+            (others if cell else first).setdefault(i, s)
+    return {**others, **first}
 
 
 def build_actions(m, arm_obj, wanted, scale, root_motion=True):
@@ -1577,7 +1569,7 @@ def build_actions(m, arm_obj, wanted, scale, root_motion=True):
     # Indexing pose.bones here rather than per key keeps a mangled bone name an immediate
     # KeyError instead of a curve on a data path that resolves to nothing.
     paths = [(b.name, arm_obj.pose.bones[b.name].path_from_id()) for b in m.bones]
-    made = []
+    made, first_seqs = [], {}
     for src, a in wanted:
         action = bpy.data.actions.new(action_name(m, src, a))
         action.use_fake_user = True
@@ -1633,7 +1625,9 @@ def build_actions(m, arm_obj, wanted, scale, root_motion=True):
                     c += 1
         action["vtmb_fps"] = a.fps
         action["vtmb_flags"] = a.flags
-        seq = _first_seq(src).get(a.index)
+        if src not in first_seqs:
+            first_seqs[src] = _first_seq(src)
+        seq = first_seqs[src].get(a.index)
         action["vtmb_seq_flags"] = seq.flags if seq is not None else 0
         # Stamped even when it is empty: absent means "the scene never said", and
         # the export needs that apart from "cleared", or a donor's own activity
