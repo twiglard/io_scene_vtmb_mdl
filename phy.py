@@ -800,6 +800,7 @@ def keyvalues(blocks):
         for k, v in pairs:
             if '"' in k or '"' in v or "\0" in k or "\0" in v:
                 raise PhyError(f"a quote or NUL in {k!r} {v!r}")
+            _latin1(k), _latin1(v)
             out.append(f'"{k}" "{v}"\n')
         out.append("}\n")
     return "".join(out).encode("latin-1") + b"\0"

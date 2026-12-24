@@ -76,9 +76,11 @@ def write_vmt(path, text, overwrite=False):
     """
     if os.path.exists(path) and not overwrite:
         return False
+    # Before the open, which empties the file: the text can have a letter Latin-1 lacks.
+    data = text.replace("\n", "\r\n").encode("latin1")
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
         os.makedirs(parent)
-    with open(path, "w", encoding="latin1", newline="\r\n") as f:
-        f.write(text)
+    with open(path, "wb") as f:
+        f.write(data)
     return True

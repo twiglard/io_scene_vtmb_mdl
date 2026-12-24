@@ -27,6 +27,7 @@ import random
 import struct
 import tempfile
 import types
+import unicodedata
 import zlib
 
 import bpy
@@ -203,6 +204,196 @@ def ask(site, instance, text, choices):
     if got not in offered:
         raise SceneRefused("%s: the answer %r is none of %s" % (text, got, ", ".join(offered)))
     return got
+
+
+# The events whose options name a file, and those whose options name a bone.
+EVENTS_NAMING_A_FILE = {4100, 4102, 4150, 4151, 4154, 4155, 5005, *range(5111, 5121)}
+_EVENTS_NAMING_A_BONE = {2070, 2071, 5118}
+_PLAIN_LETTERS = dict(zip(
+    "\u0142\u0141\u0111\u0110\u00f8\u00d8\u0131\u00f0\u00d0\u00df\u00e6\u00c6\u0153"
+    "\u0152\u00fe\u00de\u0127\u0126",
+    "l L d D o O i d D ss ae AE oe OE th Th h H".split()))
+# {text in the scene: the plain letters the running export writes for it}.
+_plain_texts = {}
+
+
+def letters_outside(text, is_file_name=False):
+    """The letters of `text` past Latin-1, which the file can't hold, or past ASCII in the name
+    of a file."""
+    return [c for c in dict.fromkeys(text) if ord(c) > (0x7f if is_file_name else 0xff)]
+
+
+def letters_text(letters, is_file_name=False):
+    return "%s the letter%s %s" % (
+        "the game finds no file whose name has" if is_file_name else "the file can't hold",
+        "" if len(letters) == 1 else "s", listed([repr(c) for c in letters]))
+
+
+def plain_text(text, is_file_name=False):
+    """`text` with a plain letter for each of `letters_outside`, or None where one has none."""
+    out = ""
+    for c in unicodedata.normalize("NFC", text):
+        if letters_outside(c, is_file_name):
+            c = _PLAIN_LETTERS.get(c) or "".join(
+                x for x in unicodedata.normalize("NFKD", c) if not unicodedata.combining(x))
+        out += c
+    return out if out and not letters_outside(out, is_file_name) else None
+
+
+def in_file_letters(what, text, was=None, taken=(), is_file_name=False, leave=None):
+    """`text`, or, where it has `letters_outside`, what the user picks: the plain letters,
+    `was`, the text in the file, or None for `leave`, a (label, description)."""
+    letters = letters_outside(text, is_file_name)
+    if not letters or text == was:
+        return text
+    if text in _plain_texts and _plain_texts[text] not in taken:
+        return _plain_texts[text]
+    plain, choices = plain_text(text, is_file_name), []
+    said = "%s %r: %s" % (what, text, letters_text(letters, is_file_name))
+    if plain is not None and plain not in taken:
+        choices.append(("plain", "Write %r" % plain,
+                        "The files have the plain letters wherever they hold this name, and "
+                        "the scene keeps its own"))
+    if was is not None and was != plain and not letters_outside(was, is_file_name):
+        choices.append(("leave", "Keep the old %r" % was,
+                        "The change of this name is not written, and the rest is"))
+    elif was is None and leave is not None:
+        choices.append(("leave", *leave))
+    if not choices:
+        raise SceneRefused(said + ". Give it another name")
+    if ask("letters_outside_file", "%s/%s" % (what, text), said, choices) == "leave":
+        return was
+    _plain_texts[text] = plain
+    return plain
+
+
+def _file_texts(d):
+    """(what it names, its record or `d`, the attribute or `extra` key that holds it, the names
+    it must differ from, whether the game opens a file by it) of each text a scene sets, except
+    the names of bones and materials."""
+    for what, recs, is_file_name in (
+            ("attachment", d.attachments, False), ("hitbox set", d.hitboxsets, False),
+            ("include", d.includes, True), ("animation", d.anims, False),
+            ("sequence", d.seqs, False), ("flex", d.flexdescs, False),
+            ("flex controller", d.flexcontrollers, False),
+            ("pose parameter", d.poseparams, False), ("bodypart", d.bodyparts, False)):
+        names = [r.name for r in recs]
+        for r in recs:
+            yield what, r, "name", names, is_file_name
+    for what, recs, key in (("activity", d.seqs, "activity"),
+                            ("flex controller type", d.flexcontrollers, "type"),
+                            ("surface property", d.bones, "surfaceprop")):
+        for r in recs:
+            yield what, r, key, (), False
+    yield "surface property", d, "surfaceprop", (), False
+    yield "name in the file", d, "name", (), True
+
+
+def _file_text(rec, key):
+    return getattr(rec, key) if hasattr(rec, key) else rec.extra.get(key)
+
+
+def texts_of_file(d):
+    """{(id of a record, key): (the record, its text)}, for `put_in_file_letters`."""
+    return {(id(r), key): (r, _file_text(r, key)) for _what, r, key, _n, _f in _file_texts(d)}
+
+
+def put_in_file_letters(d, in_file=None):
+    """Asks about each text of `d` with `letters_outside`. `in_file` is a donor's
+    `texts_of_file`, from before the scene's edits."""
+    for what, rec, key, taken, is_file_name in _file_texts(d):
+        text = _file_text(rec, key)
+        if not text or not letters_outside(text, is_file_name):
+            continue
+        new = in_file_letters(what, text, (in_file or {}).get((id(rec), key), (None, None))[1],
+                              taken, is_file_name)
+        if hasattr(rec, key):
+            setattr(rec, key, new)
+        else:
+            rec.extra[key] = new
+
+
+def model_name_in_file_letters(name, was=None):
+    """`name`, or the user's answer about its letters. Asked without the ending, so that an
+    added object's bodypart, which has that name, brings up no second question."""
+    stem, end = os.path.splitext(name)
+    stem_was = was and os.path.splitext(was)[0]
+    got = in_file_letters("model", stem, stem_was)
+    return was if was and got == stem_was != stem else got + end
+
+
+@contextlib.contextmanager
+def names_in_file_letters(op, arm_obj, objs, dirs_in_file=()):
+    """Asks about the path, the material directories, the materials and the bones that have
+    `letters_outside`, and gives them the names picked for one export. `dirs_in_file` are the
+    donor's material directories."""
+    from . import blender_scratch as scratch
+
+    _plain_texts.clear()
+    name = scratch.embedded_name(op.filepath)
+    over = letters_outside(name, True)
+    if over:
+        stem, end = os.path.splitext(op.filepath)
+        plain = plain_text(os.path.basename(stem), True)
+        plain = plain and os.path.join(os.path.dirname(stem), plain) + end
+        choices = [("leave", "Save it under that name",
+                    "The game can't load the model until its files are renamed. The name inside "
+                    "the .mdl has plain letters")]
+        if (plain and not letters_outside(scratch.embedded_name(plain), True)
+                and not os.path.exists(plain)):
+            choices.insert(0, ("plain", "Save it as %r" % os.path.basename(plain),
+                               "Each file of the model is saved under that name"))
+        if ask("letters_outside_path", name, "the model's path %r: %s"
+               % (name, letters_text(over, True)), choices) == "plain":
+            op.filepath = plain
+        plain = plain_text(name, True)
+        if plain is not None:
+            _plain_texts[name] = plain
+            if getattr(op, "model_name", "") == name:
+                op.model_name = plain
+    dirs, new_dirs = [x for x in op.cdtexture.split(";") if x.strip()], []
+    known = paths_mod.cdtexture_list(";".join(dirs_in_file))
+    for x in dirs:
+        got = x if paths_mod.cdtexture_list(x)[0] in known else in_file_letters(
+            "material directory", x, is_file_name=True, leave=(
+                "Leave it out", "The file's list has no such directory")
+            if len(dirs) > 1 else None)
+        new_dirs += [got] if got else []
+    if new_dirs != dirs:
+        op.cdtexture = ";".join(new_dirs)
+    swapped, renamed, bones = [], [], arm_obj.data.bones
+    held = [str(x) for x in arm_obj.get("vtmb_skin_materials") or ()]
+    try:
+        used = {mat for o in objs for mat in o.data.materials if mat is not None}
+        for mat in sorted(used, key=lambda x: x.name):
+            was = vmt_names(mat)
+            if mat.library is not None or mat.name in was:
+                continue
+            free = [x for x in was if x not in {o.name for o in used}]
+            new = in_file_letters("material", mat.name, free[-1] if free else None,
+                                  bpy.data.materials, True)
+            if new != mat.name:
+                swapped.append((mat, mat.name, new))
+                _swap_names(mat, new)
+        taken = {b.name for b in bones} | {g.name for o in objs for g in o.vertex_groups}
+        for name in [b.name for b in bones] if arm_obj.data.library is None else ():
+            pb = arm_obj.pose.bones.get(name)
+            was = pb.get("vtmb_bone_name") if pb is not None else None
+            new = in_file_letters("bone", name, was if was and (was == name or was not in bones)
+                                  else None, taken)
+            if new != name:
+                renamed.append((name, new))
+                bones[name].name = new
+        yield
+    finally:
+        for was, new in reversed(renamed):
+            bones[new].name = was
+        for mat, was, _new in reversed(swapped):
+            _swap_names(mat, was)
+        back = {new: was for _mat, was, new in swapped}
+        names = [str(x) for x in arm_obj.get("vtmb_skin_materials") or ()]
+        if names != held and any(x in back for x in names):
+            arm_obj["vtmb_skin_materials"] = [back.get(x, x) for x in names]
 
 
 def _leave_action_out_choice(name):
@@ -3114,7 +3305,8 @@ def append_models(d, objs, bone_index, family, added, scale=1.0, shown=None):
                             _shown_skin_ref(shown or {}, obj, name))
             meshes.append((ref, verts, tris))
             slots.append((slot, ref, len(verts)))
-        bi = build_mod.add_model(d, meshes, bodypart=obj.name, model=obj.name + ".smd")
+        bi = build_mod.add_model(d, meshes, bodypart=obj.name,
+                                 model=model_name_in_file_letters(obj.name + ".smd"))
         d.faces.pop()
         for k, (_r, _v, tris) in enumerate(meshes):
             faces[(bi, 0, k)] = list(tris)
@@ -3702,10 +3894,12 @@ def renamed_models(m, source):
     return out
 
 
-def _model_name_within_field(name):
+def _model_name_within_field(name, was=None):
     """`name`, or after asking, the first 127 bytes of it, which `mstudiomodel_t.name`
-    holds with its terminator. Blender 5.3 keeps a datablock name of 200 bytes."""
-    b = name.encode("latin-1", "replace")
+    holds with its terminator, or what `model_name_in_file_letters` gives. `was` is the name
+    in the file. Blender 5.3 keeps a datablock name of 200 bytes."""
+    name = model_name_in_file_letters(name, was)
+    b = name.encode("latin-1")
     if len(b) <= 127:
         return name
     cut = b[:127].decode("latin-1")
@@ -12087,13 +12281,30 @@ def _apply_knockbacks(rec, kbs, bones):
     return n
 
 
-def _events_within_field(events, label):
+def _events_within_field(events, label, in_file=()):
     """`events`, each whose options are past the 63 bytes `mstudioevent_t.options` holds
-    with its terminator cut to them, after asking."""
+    with its terminator cut to them, or have `letters_outside`, after asking. `in_file` are
+    the records the sequence has in the file."""
     limit = mdl_mod.EVENT_OPTIONS_LEN - 1
+    was = [(struct.unpack_from("<i", r, 4)[0],
+            bytes(r[12:]).split(b"\0")[0].decode("latin1")) for r in in_file]
     out = []
     for k, e in enumerate(events):
-        opt = str(e.get("options") or "").encode("latin1", "replace")
+        event, text = int(e.get("event") or 0), str(e.get("options") or "")
+        new = text
+        if event in _EVENTS_NAMING_A_BONE:
+            new = ";".join(_plain_texts.get(x, x) for x in text.split(";"))
+        if (event, new) not in was:
+            new = in_file_letters(
+                "sequence %r: event %d's options" % (label, event), new,
+                was[k][1] if len(was) == len(events) and was[k][0] == event else None,
+                is_file_name=event in EVENTS_NAMING_A_FILE,
+                leave=("Leave the event out", "The sequence is written without the event"))
+        if new is None:
+            continue
+        if new != text:
+            e = {"cycle": e.get("cycle"), "event": event, "type": e.get("type"), "options": new}
+        opt = new.encode("latin1")
         if len(opt) > limit:
             cut = opt[:limit].decode("latin1")
             ask("event_options_too_long", "%s/%d" % (label, k),
@@ -12116,7 +12327,8 @@ def _apply_events(rec, events):
     """
     if events is None:
         return 0
-    out = build_mod.encode_events(_events_within_field(events, rec.name),
+    out = build_mod.encode_events(_events_within_field(events, rec.name,
+                                                       rec.extra.get("events") or ()),
                                   "sequence %r: " % rec.name)
     if out == list(rec.extra.get("events") or []):
         return 0
@@ -13695,7 +13907,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
             v = o.get("vtmb_phy_" + key)
             return float(v) if v is not None else default
 
-        name = str(o.get("vtmb_phy_name") or "%s_phy" % stem)
+        name = str(o.get("vtmb_phy_name") or "%s_phy" % (plain_text(stem) or "model"))
         solid = {"name": name, "origin": (0.0, 0.0, 0.0), "angles": (0.0, 0.0, 0.0),
                  "mass": num1("mass", phy_mod.masses([vol], [1.0], totalmass)[0]),
                  "surfaceprop": _text_prop(o, "surfaceprop", d.surfaceprop or ""),
@@ -14396,7 +14608,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     remodelled = {} if anim_only else renamed_models(m, source)
     models_named_anew = []
     for (bi, mi), name in sorted(remodelled.items()):
-        written = _model_name_within_field(name)
+        written = _model_name_within_field(name, m.bodyparts[bi].models[mi].name)
         build_mod.set_model_name(d, bi, mi, written)
         if written != m.bodyparts[bi].models[mi].name:
             models_named_anew.append((written, (bi, mi)))
@@ -14503,6 +14715,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             pending.append((action, poses, tuple(movements), len(frames), (a, b)))
 
     d = build_mod.apply_anims(d, edits, source)
+    texts_in_file = texts_of_file(d)
 
     scene = {"bones": 0, "materials": 0, "sequences": 0, "springs": 0,
              "spring_ends": 0, "spring_switched": 0, "spring_unclaimed": [],
@@ -15083,6 +15296,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                   if needs_cloth(m.bodyparts[bi].models[mi], o)]
         cloth_not_added = [(o.name, "Cloth from the scene is off") for o in ticked
                            + [x["object"] for x in appended if x["object"].get("vtmb_cloth")]]
+    put_in_file_letters(d, texts_in_file)
     # Before `before_write`, which writes `.vmt` files: Cancel in a question about the hulls
     # or the `.phy` writes nothing.
     hulls = built = collision = None

@@ -158,6 +158,15 @@ class _ClothStop(Refused):
 
 
 
+def file_text(text, what="the text"):
+    """`text` in Latin-1, as the file holds it."""
+    try:
+        return text.encode("latin1")
+    except UnicodeEncodeError as e:
+        raise Refused("%s %r: the file can't hold the letter %r"
+                      % (what, text, text[e.start])) from None
+
+
 class Out(object):
     """Chunks in emission order, plus the fixups whose values layout decides.
 
@@ -192,7 +201,7 @@ class Out(object):
         so their strings have to land after the seqdesc, and everything does."""
         if text not in self.poolat:
             self.poolat[text] = len(self.pool)
-            self.pool += text.encode("latin1") + b"\0"
+            self.pool += file_text(text) + b"\0"
         return ("strings", self.poolat[text])
 
     def build(self):
@@ -1379,7 +1388,7 @@ def emit(d, checksum=None, drop=False):
     hdr = bytearray(d.hdr)
     struct.pack_into("<i", hdr, 0, 0x54534449)          # 'IDST'
     struct.pack_into("<i", hdr, 4, M.VERSION)
-    hdr[12:140] = d.name.encode("latin1")[:127].ljust(128, b"\0")
+    hdr[12:140] = file_text(d.name, "the name in the file")[:127].ljust(128, b"\0")
     o.add("hdr", hdr)
 
     def count(off, n):
@@ -3367,7 +3376,7 @@ def add_model(d, meshes, bodypart="studio", model="model", is_new_bodypart=True)
         radius = max([radius] + [sum(x * x for x in v[0]) ** 0.5 for v in verts])
 
     moraw = bytearray(224)
-    moraw[0:128] = model.encode("latin1")[:127].ljust(128, b"\0")
+    moraw[0:128] = file_text(model, "model")[:127].ljust(128, b"\0")
     struct.pack_into("<f", moraw, 0x84, radius)
 
     mo = Rec(moraw, None, recs,
@@ -3603,7 +3612,7 @@ def set_model_name(d, bi, mi, name):
     4567 model names is 69.
     """
     r = d.bodyparts[bi].kids[mi]
-    b = name.encode("latin-1", "replace")
+    b = file_text(name, "model")
     if len(b) > 127:
         raise Refused("model name %r is %d bytes, and the field holds 127 plus a "
                       "terminator" % (name, len(b)))
@@ -4215,7 +4224,8 @@ def encode_events(events, where=""):
     """
     out = []
     for e in events or []:
-        opt = str(e.get("options") or "").encode("latin1", "replace")
+        opt = file_text(str(e.get("options") or ""),
+                        "%sevent %d's options" % (where, int(e.get("event") or 0)))
         if len(opt) > M.EVENT_OPTIONS_LEN - 1:
             raise Refused("%sevent %d options is %d bytes and the field holds %d plus a "
                           "terminator" % (where, int(e.get("event") or 0), len(opt),

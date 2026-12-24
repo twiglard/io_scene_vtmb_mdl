@@ -150,7 +150,7 @@ def _write_vmts(context, dirs, dest, names, enabled, texts=None):
     if not enabled:
         return "; write %s to finish them" % ", ".join(
             (paths.MATERIALS_DIR + "/" + r).replace("\\", "/") for r in rel)
-    wrote, kept, left = [], [], []
+    wrote, kept, left, odd = [], [], [], []
     for name, r in zip(names, rel):
         if name in (texts or {}) and texts[name] is None:
             left.append((paths.MATERIALS_DIR + "/" + r).replace("\\", "/"))
@@ -158,8 +158,13 @@ def _write_vmts(context, dirs, dest, names, enabled, texts=None):
         path = os.path.join(where, r)
         text = ((texts or {}).get(name)
                 or vmt_write.vmt_text(vmt_write.texture_path(dirs[0], name)))
-        (wrote if vmt_write.write_vmt(path, text) else kept).append(r)
+        try:
+            (wrote if vmt_write.write_vmt(path, text) else kept).append(r)
+        except UnicodeEncodeError as exc:
+            odd.append("%s, for the letter %r" % (name, text[exc.start]))
     out = ""
+    if odd:
+        out += "; no .vmt written with a letter that it can't hold: " + ", ".join(odd)
     if wrote:
         out += "; wrote %d .vmt under %s" % (len(wrote), where)
     if kept:
@@ -1465,16 +1470,30 @@ _renamed_materials = []
 
 
 def _reads_edits(execute):
-    """An export's `execute` with `_edits_in_data` and `imported_material_names` around it. A
-    message box it returns opens after the user's mode is back."""
+    """An export's `execute` with `_edits_in_data`, `imported_material_names` and
+    `names_in_file_letters` around it. A message box it returns opens after the user's mode is
+    back."""
     @functools.wraps(execute)
     def run(self, context):
         obj = _export_armature(context)
-        names = (blender_export.imported_material_names(
-            context, blender_export.armature_meshes(context.scene, obj), obj)
-            if obj else contextlib.nullcontext(()))
-        with _edits_in_data(context), names as _renamed_materials[:]:
-            got = execute(self, context)
+        if obj is None:
+            return execute(self, context)
+        meshes = blender_export.armature_meshes(context.scene, obj)
+        dirs_in_file = (_donor_cdtextures(_base_path(self, context))
+                        if hasattr(self, "source") and self.cdtexture else ())
+        with _edits_in_data(context), blender_export.imported_material_names(
+                context, meshes, obj) as _renamed_materials[:]:
+            _set_answers(self, context)
+            try:
+                with blender_export.names_in_file_letters(self, obj, meshes, dirs_in_file):
+                    got = execute(self, context)
+            except blender_export.Question as exc:
+                got = _question(self, context, exc)
+            except blender_export.SceneRefused as exc:
+                self.report({"ERROR"}, "refused: %s" % exc)
+                got = {"CANCELLED"}
+            finally:
+                blender_export.answers = {}
         return got() if callable(got) else got
     return run
 
@@ -1587,7 +1606,7 @@ def _refused():
     """Every module's `Refused`, looked up at the raise: `register` reloads the modules, and
     a tuple built at import would keep the classes the reload replaced."""
     return (mdl_build.Refused, mdl_rebuild.Refused, blender_scratch.Refused,
-            bone_templates.Refused, cloth.Refused, mdl.UnreadableFile)
+            bone_templates.Refused, cloth.Refused, mdl.UnreadableFile, phy.PhyError)
 
 
 class VTMB_AddonPreferences(bpy.types.AddonPreferences):

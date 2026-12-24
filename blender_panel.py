@@ -3934,7 +3934,13 @@ class VTMB_OT_add_event(bpy.types.Operator):
         if arm_obj is None and added_to is None:
             self.report({"ERROR"}, "no imported sequence names this action")
             return {"CANCELLED"}
-        if len(self.options.encode("latin1", "replace")) > 63:
+        is_file_name = self.event_id in blender_export.EVENTS_NAMING_A_FILE
+        over = blender_export.letters_outside(self.options, is_file_name)
+        if over:
+            self.report({"ERROR"}, "options %r: %s" % (
+                self.options, blender_export.letters_text(over, is_file_name)))
+            return {"CANCELLED"}
+        if len(self.options) > 63:
             self.report({"ERROR"}, "options is over 63 bytes and the field holds 63 "
                                    "plus a terminator")
             return {"CANCELLED"}
