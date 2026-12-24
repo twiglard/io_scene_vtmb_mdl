@@ -221,6 +221,8 @@ _PLAIN_LETTERS = dict(zip(
     "l L d D o O i d D ss ae AE oe OE th Th h H".split()))
 # {text in the scene: the plain letters the running export writes for it}.
 _plain_texts = {}
+# {the name a bone has during the running export: the scene's, which an unassigned action keys}.
+_scene_bone_names = {}
 
 
 def letters_outside(text, is_file_name=False):
@@ -390,8 +392,10 @@ def names_in_file_letters(op, arm_obj, objs, dirs_in_file=()):
             if new != name:
                 renamed.append((name, new))
                 bones[name].name = new
+                _scene_bone_names[new] = name
         yield
     finally:
+        _scene_bone_names.clear()
         for was, new in reversed(renamed):
             bones[new].name = was
         for mat, was, _new in reversed(swapped):
@@ -1306,11 +1310,12 @@ def bone_name_history(arm_obj):
     claims, out = _stash_claims(arm_obj), {}
     for pb in arm_obj.pose.bones:
         was = str(pb.get("vtmb_bone_name") or "")
+        in_scene = _scene_bone_names.get(pb.name, pb.name)
         if not was or _one_claimant(was, claims[was]) != pb.name:
-            out[pb.name] = None, {pb.name}
+            out[pb.name] = None, {pb.name, in_scene}
             continue
         names = [*map(str, pb.get("vtmb_bone_names_earlier") or ()), was]
-        out[pb.name] = names[0], {pb.name, *names,
+        out[pb.name] = names[0], {pb.name, in_scene, *names,
                                   *map(str, pb.get(COPY_BONE_NAMES_KEY) or ())}
     return out
 
