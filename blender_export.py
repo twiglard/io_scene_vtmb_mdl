@@ -11389,9 +11389,14 @@ def _eye_material(d, raw, off, name, added):
     The import stamps "" where the index names no texture: walkie_talki1 and sabbat_hand
     hold iris 8 and 10, glint 9, on 4 textures. Resolving "" appended a texture named "".
     """
-    name = str(name or "")
+    name, names = str(name or ""), {r.name for r in d.textures}
     if not name:
         return struct.unpack_from("<i", raw, off)[0]
+    if name not in names:
+        # The empty still has the name a material was renamed from.
+        now = [mat.name for mat in bpy.data.materials if name in vmt_names(mat)]
+        if len(now) == 1 and now[0] in names:
+            name = now[0]
     return _material_index(d, name, added)
 
 
