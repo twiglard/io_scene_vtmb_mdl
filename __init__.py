@@ -3313,6 +3313,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            r["dx7_not_written"]))
         for name in r["stale"]:
             self.report({"WARNING"}, "%s still describes the old geometry" % name)
+        for suffix, line in r["foreign_beside"]:
+            self.report({"WARNING"}, "%s It was there before the export, which has none to write. "
+                                     "%s" % (line, {
+                ".dx80.vtx": "The game draws no geometry for this model with it",
+                ".dx7_2bone.vtx": "The game opens it only under -dxlevel 70, and draws no "
+                                  "geometry for this model with it",
+                ".phy": "The game loads it as this model's collision and ragdoll"}[suffix]))
         _report_answered_hulls(self, r)
         phy = r.get("phy")
         if phy is not None and "left_out" in phy:

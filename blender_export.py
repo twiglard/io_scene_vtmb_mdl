@@ -13209,6 +13209,25 @@ def stale_flavours(dest, data, written=("dx80",), dx7_elsewhere=None):
             for p in left]
 
 
+def foreign_companions(dest, data, but):
+    """[(suffix, `mismatched_vtx_line`)] of each file the game opens with the .mdl at `dest`,
+    which the running export gives the bytes `data`, that has another model's checksum. The
+    suffixes `but` are left out."""
+    want, out = struct.unpack_from("<I", data, 8)[0], []
+    for suffix, at in ((".dx80.vtx", 0x10), (".dx7_2bone.vtx", 0x10), (".phy", 0x0C)):
+        path = os.path.splitext(phy_path(dest))[0] + suffix
+        if suffix in but or not _export_has_file(path):
+            continue
+        try:
+            head = _export_file_bytes(path)[at:at + 4]
+        except OSError:
+            continue
+        got = struct.unpack("<I", head)[0] if len(head) == 4 else None
+        if got != want:
+            out.append((suffix, mismatched_vtx_line(path, got, want)))
+    return out
+
+
 def cut_vtx_lods(source, dest, written=(), carry=True):
     """Every `.vtx` beside the written model turned down to one LOD. One row per file.
 
@@ -15943,8 +15962,13 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                         carry=not touched)
     eye_flags = vtx_eye_flags(d, dest)
     no_vtx = missing and not _export_has_file(vtx_path(dest))
+    is_phy_left_out = hulls_alone and built is None
     if phy_rewrite is not None and phy_rewrite["data"] is not None:
         _keep_unwritten(phy_path(dest), phy_rewrite["data"])
+    foreign_beside = [] if is_over_source else foreign_companions(
+        dest, data, {".%s.vtx" % f for f, *_r in mismatched}
+        | ({".phy"} if is_phy_left_out or _source_key(phy_path(dest)) in _unwritten_files
+           else set()))
     write_files([*_unwritten_files.values(), (dest, data)])
     deleted_groups = groups_of_deleted_bones(
         [scene_objs[k] for k in sorted(reskinned)] + [x["object"] for x in appended],
@@ -16079,6 +16103,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "includes": [r.name for r in d.includes],
             # `drops` with the rest: a model or eye mesh written with no mesh moves every
             # flavour's tree, so a .vtx this pass did not rewrite no longer matches.
+            "foreign_beside": foreign_beside,
             "stale": (stale_flavours(dest, data, [x["flavour"] for x in touched + remade],
                                      source_dx7 if is_over_source else None)
                       if (revised or removed or added_bones or cloth_removed or drops
@@ -16091,7 +16116,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],
             "hulls_dropped": sorted(o.name for o in hulls_dropped),
             "hull_pieces": sorted(_hull_pieces) if hulls or built is not None else [],
-            "phy": phy_left_out(arm_obj, source, dest, content) if hulls_alone and built is None
+            "phy": phy_left_out(arm_obj, source, dest, content) if is_phy_left_out
+            else None if ".phy" in dict(foreign_beside) and not (phy_rewrite or {}).get("error")
             else phy_report(source, dest, removed, renamed, bool(revised or moved_models),
                             phy_rewrite, content)}
 
