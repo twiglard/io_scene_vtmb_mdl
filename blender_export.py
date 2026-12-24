@@ -140,6 +140,10 @@ class Question(SceneRefused):
         self.site, self.key, self.choices = site, key, list(choices)
 
 
+class ExportWithoutDonor(SceneRefused):
+    """The user's answer to run the export with no donor instead."""
+
+
 answers = {}
 # The answers the scene remembers, used only where the question offers them.
 remembered_answers = {}
@@ -5831,26 +5835,124 @@ def stale_stamps(m, source):
 WRITTEN_ANEW_KEY = "vtmb_written_without_donor"
 
 
-def _stale_stamps_text(m, stale, source, arm_obj):
-    said = listed_by_reason(stale)
-    if arm_obj.get(WRITTEN_ANEW_KEY):
-        return ("%s on disk was written by an export without a donor, which numbers the vertices "
-                "anew, and this scene has the numbers of the file before it: %s. "
-                "Re-import the model, or go on exporting it without a donor"
-                % (os.path.basename(source), said))
-    digest = mdl_digest(m.d)
+def is_other_than_written(m, source, arm_obj):
+    """Whether `m`, read from the armature's own file, is not what the last export wrote there,
+    where one without a donor has numbered the scene's records anew."""
+    return (same_file(arm_obj.get("vtmb_source"), source)
+            and arm_obj.get(WRITTEN_ANEW_KEY) not in (None, mdl_digest(m.d)))
+
+
+def solids_by_name(source, arm_obj, content):
+    """{(hull object, stamp): number} of the solid in the donor's `.phy` with the hull's imported
+    name or its bone's, -1 for one with none. Empty where that file cannot be read."""
+    try:
+        data = donor_phy(source, content)[1]
+        names = [] if data is None else [n.lower() for n in phy_mod.solid_names(data)]
+    except phy_mod.PhyError:
+        return {}
+    return {(o, "vtmb_phy_solid"): next((names.index(n) for n in (
+        str(o.get("vtmb_phy_name")).lower(), o.parent_bone.lower()) if n in names), -1)
+        for o in hull_objects(arm_obj)}
+
+
+def numbers_by_name(m, source, arm_obj, content):
+    """{(object, stamp): number} of the record in `m` with the name of each mesh, cloth volume
+    and collision hull, -1 for a hull with none. None where the meshes number the vertices of
+    another file, a name is no model's or two models', or an eyeball or a volume was added or
+    deleted, since an export without a donor numbers those that are left anew."""
+    models = [mo for bp in m.bodyparts for mo in bp.models]
+    names, digest = [mo.name for mo in models], mdl_digest(m.d)
+    meshes = [o for o in bpy.data.objects if o.type == "MESH" and _is_model_owner(o, m, source)
+              and o.get("vtmb_index") is not None]
+    if any(o.get(DIGEST_KEY) != digest or names.count(o.get("vtmb_model")) != 1 for o in meshes):
+        return None
+    at = {o["vtmb_index"]: names.index(o["vtmb_model"]) for o in meshes}
+    volumes = [o for o in arm_obj.children_recursive
+               if o.get("vtmb_cloth_volume_model") is not None and VOLUME_MESH_KEY not in o]
+    out = {(o, key): at.get(o[key], -1) for key, objs in (
+        ("vtmb_index", meshes), ("vtmb_cloth_volume_model", volumes)) for o in objs}
+    have = {(out[o, "vtmb_cloth_volume_model"], stamp, o[stamp]) for o in volumes
+            for stamp in ("vtmb_cloth_capsule", "vtmb_cloth_sphere") if stamp in o}
+    if have != {(gi, stamp, k) for gi in at.values() for stamp, records in (
+            ("vtmb_cloth_capsule", models[gi].clothcapsules),
+            ("vtmb_cloth_sphere", models[gi].clothspheres)) for k in range(len(records))}:
+        return None
+    eyes = eyeball_objects(arm_obj)
+    if any(len(eyes.get(names[gi], ())) != len(models[gi].eyeballs) for gi in at.values()):
+        return None
+    return {**out, **solids_by_name(source, arm_obj, content)}
+
+
+def renumber_by_name(m, source, arm_obj, numbers):
+    """Stamps the scene with `numbers`, `numbers_by_name`'s, as an import of `m` would."""
+    for (obj, key), number in numbers.items():
+        obj[key] = number
+    arm_obj["vtmb_bodyparts"] = [{"name": bp.name, "models": [mo.name for mo in bp.models]}
+                                 for bp in m.bodyparts]
+    del arm_obj[WRITTEN_ANEW_KEY]
+    number_joined_vertices(m, source)
+
+
+def models_without_object(m, source):
+    """The (bodypart index, model index) keys of the models with a vertex that no mesh object of
+    the scene is paired with."""
+    found = mesh_objects(m, source)
+    return {(bi, mi) for bi, mi, _bp, mo in mesh_mod.models_of(m)
+            if mo.numvertices and (bi, mi) not in found}
+
+
+def ask_about_stale_stamps(m, source, arm_obj, stale, numbers, rewrite):
+    """The answer about the objects `stale`, `stale_stamps`'s, or about a file on disk that the
+    last export did not write, `numbers` being `numbers_by_name`'s. `rewrite` is whether every
+    model is written from the scene, so that none can keep the file's mesh."""
+    name, digest, said = os.path.basename(source), mdl_digest(m.d), listed_by_reason(stale)
     writers = {o.parent.name for o in bpy.data.objects if o.type == "MESH" and o.parent is not None
                and o.parent != arm_obj and o.parent.type == "ARMATURE"
                and o.get(DIGEST_KEY) == digest}
-    if writers:
-        return ("%s on disk is the file as %s has it, another import of the model in this scene, "
+    keep = ("keep", "Keep the file's mesh",
+            "The model of each object named is written as the file has it, %sand the rest "
+            "as the scene has it" % ("" if arm_obj.get(WRITTEN_ANEW_KEY)
+                                     else "and so is a model that no object has, "))
+    without_donor = ("without_donor", "Export without a donor",
+                     "Every mesh is written as the scene has it, with its vertices numbered "
+                     "anew, and nothing is taken from %s" % name)
+    if is_other_than_written(m, source, arm_obj):
+        is_before = any(o.get(DIGEST_KEY) == digest for o in arm_obj.children_recursive)
+        text = ("%s on disk is not the file this scene's last export wrote there. %s. Re-import "
+                "the model to edit the file on disk"
+                % (name, "It is the one from before an export without a donor, which numbered "
+                   "the models anew" if is_before else
+                   "Nothing in the scene says which of its models, vertices and collision "
+                   "solids are which"))
+        paired = {n for (_obj, key), n in (numbers or {}).items() if key == "vtmb_index"}
+        flat = [mo for bp in m.bodyparts for mo in bp.models]
+        is_paired = bool(numbers) and not (rewrite and any(
+            mo.numvertices and gi not in paired for gi, mo in enumerate(flat)))
+        choices = [("by_name", "Pair the scene with the file by name",
+                    "Each mesh, cloth volume and collision hull is written as the scene has it, "
+                    "to the record of its name, and a model that no object has the name of is "
+                    "written as the file has it")] * is_paired + [without_donor]
+    elif arm_obj.get(WRITTEN_ANEW_KEY):
+        text = ("%s on disk was written by an export without a donor, which numbers the vertices "
+                "anew, and this scene has the numbers of the file before it: %s. "
+                "Re-import the model, or go on exporting it without a donor" % (name, said))
+        choices = [keep, without_donor]
+    elif writers:
+        text = ("%s on disk is the file as %s has it, another import of the model in this scene, "
                 "and %s has the numbers of the file before it: %s. Export it without a donor to "
                 "another file to keep its edits, or re-import the model"
-                % (os.path.basename(source), listed(sorted(writers)), arm_obj.name, said))
-    return ("%s on disk is not the file this scene's vertex numbering was taken from: %s. "
-            "Ctrl+Z after an export leaves the file written, and a .blend saved before an "
-            "export describes the file as it was. Re-import the model"
-            % (os.path.basename(source), said))
+                % (name, listed(sorted(writers)), arm_obj.name, said))
+        choices = [without_donor if rewrite else keep]
+    else:
+        text = ("%s on disk is not the file this scene's vertex numbering was taken from: %s. "
+                "Ctrl+Z after an export leaves the file written, and a .blend saved before an "
+                "export describes the file as it was. Re-import the model" % (name, said))
+        choices = [keep, without_donor]
+    if not rewrite:
+        return ask("stale_stamps", None, text, choices)
+    return ask("stale_stamps_with_new_vtx", None, text + ". A new .vtx is being written, which "
+               "can hold no triangle of the file's mesh for these objects' models",
+               [c for c in choices if c is not keep])
 
 
 def edited_meshes(arm_obj, scale, content):
@@ -14057,28 +14159,24 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     old = old_imports(m, source, arm_obj)
     if old:
         raise build_mod.Refused(_old_import_text(old))
-    stale = stale_stamps(m, source)
-    stale_emptied = set()
-    if stale and not rewrite:
-        ask("stale_stamps", None, _stale_stamps_text(m, stale, source, arm_obj),
-            [("keep", "Keep the file's mesh",
-              "The model of each object named is written as the file has it, and the rest "
-              "as the scene has it")])
-    elif stale:
-        ask("stale_stamps_with_new_vtx", None,
-            _stale_stamps_text(m, stale, source, arm_obj)
-            + ". A new .vtx is being written, which can hold no triangle of the file's mesh for "
-            "these objects' models",
-            [("empty", "Write each named object's model with no vertex",
-              "The model of each object named is written with no mesh, vertex, shape key or "
-              "eyeball, so the game draws nothing of it, and the rest is written as the scene "
-              "has it")])
-    if stale:
+    stale, numbers, answer, unpaired = stale_stamps(m, source), {}, None, set()
+    if is_other_than_written(m, source, arm_obj):
+        numbers = numbers_by_name(m, source, arm_obj, content)
+    if stale or numbers is None or any(o.get(key, -1) != n for (o, key), n in numbers.items()):
+        answer = ask_about_stale_stamps(m, source, arm_obj, stale, numbers, rewrite)
+    if answer == "without_donor":
+        raise ExportWithoutDonor("the answer is to export without a donor")
+    if answer == "by_name":
+        renumber_by_name(m, source, arm_obj, numbers)
+        unpaired = models_without_object(m, source)
+    elif answer == "keep":
         names = {n for n, _why in stale}
+        if not arm_obj.get(WRITTEN_ANEW_KEY):
+            unpaired = models_without_object(m, source)
+            for (obj, key), n in solids_by_name(source, arm_obj, content).items():
+                obj[key] = n
         _ignored_stale_objects.update(o.as_pointer() for o in mesh_objects(m, source).values()
                                       if o.name in names)
-    if stale and rewrite:
-        stale_emptied = ignored_stale_models(m, source)
     stray = stray_accessories(arm_obj)
     kept_stray_empties, accessories_written, volumes_written = [], {}, ()
     volume_models_deleted, volume_centres = (), None
@@ -14110,7 +14208,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                      ask_about_faceless_meshes(
                                          m, source, rewrite or blanks_here(arm_obj, m)))
     if not rewrite:
-        kept_models |= ignored_stale_models(m, source)
+        kept_models |= ignored_stale_models(m, source) | unpaired
     # Before `bone_map` raises on an unresolvable one, and before the appends make each copy
     # a bone of the file in its own right.
     dup_bones = duplicate_bones(m, arm_obj)
@@ -14746,7 +14844,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if rewrite:
         faceless_emptied |= ask_to_empty_kept_models(d, kept_models)
     # Before the flexes, since add_flex stops first on a mesh past 32767 vertices.
-    emptied = models_past_vertex_limit(d) | stale_emptied | faceless_emptied
+    emptied = models_past_vertex_limit(d) | faceless_emptied
     emptied_names = set()
     for bi, mi in emptied:
         mr = d.bodyparts[bi].kids[mi]

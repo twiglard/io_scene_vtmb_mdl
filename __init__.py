@@ -1415,6 +1415,19 @@ def _question(op, context, exc):
     return show
 
 
+def _export_without_donor(op, arm_obj):
+    """Runs the export with no donor in place of `op`, the one with a donor, with the options
+    the two share."""
+    names = {"filepath", *EXPORT_OT_vtmb_mdl_scratch.__annotations__}
+    values = {k: v for k, v in _op_values(op).items() if k in names}
+    values.update(scale=float(arm_obj.get("vtmb_scale", 1.0) or 1.0), forget_answers=False,
+                  cdtexture=op.cdtexture or _scratch_cdtexture(arm_obj))
+    if op.root_motion == "keep":
+        values["root_motion"] = "per_action"
+    with _reports_to(op):
+        return bpy.ops.export_scene.vtmb_mdl_scratch("EXEC_DEFAULT", **values)
+
+
 # Text lines and choices together that keep a box within 1000 pixels of window height.
 _QUESTION_ROWS = 23
 
@@ -2571,6 +2584,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     missing_vtx=missing_vtx)
         except blender_export.Question as exc:
             return _question(self, context, exc)
+        except blender_export.ExportWithoutDonor:
+            return functools.partial(_export_without_donor, self, obj)
         except _refused() as exc:
             self.report({"ERROR"}, "refused: %s" % exc)
             return {"CANCELLED"}
