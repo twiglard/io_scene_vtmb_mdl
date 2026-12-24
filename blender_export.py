@@ -10009,13 +10009,15 @@ def cloth_sigma_edges(obj, pv, springs, ns0, pos, nth=0):
     at = {cloth_mod.pair(*tuple(e.vertices)): e.index for e in me.edges}
     keys, missed = cloth_mod.edge_keys(pv, springs, ns0, pos, set(at))
     out = {q: buf[at[k]] for q, k in keys.items() if buf[at[k]] != cloth_mod.SIGMA_UNSET}
-    lacking = {q: springs[q][:2] for q in missed if max(springs[q][:2]) < len(pv)}
+    # `kept_cloth_scene` numbers a file vertex that the object lacks past the object's own.
+    places = {p: tuple(me.vertices[v].co) for p, v in enumerate(pv) if v < len(me.vertices)}
+    lacking = {q: springs[q][:2] for q in missed if places.keys() >= {*springs[q][:2]}}
     if lacking:
         near = cloth_mod.adjacency([s[:2] for s in springs[:ns0]], len(pv))
         given = cloth_mod.sigmas_of_cut_edges(
             {cloth_mod.pair(*springs[q][:2]): s for q, s in out.items()},
-            [(a, b, w) for a, b in lacking.values() for w in near[a] & near[b]],
-            [tuple(me.vertices[v].co) for v in pv])
+            [(a, b, w) for a, b in lacking.values() for w in near[a] & near[b] & places.keys()],
+            places)
         out.update((q, given[cloth_mod.pair(*ab)]) for q, ab in lacking.items()
                    if cloth_mod.pair(*ab) in given)
     return out
