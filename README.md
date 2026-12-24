@@ -13,55 +13,104 @@ To try it, put this directory under Blender's `scripts/addons/` as `io_scene_vtm
 
 ## What it does
 
-**Import** — skeletons, meshes, UVs, vertex weights, textures and animations, including
-the chained models a character's animations actually live in. It reads the game's `.vpk`
-archives directly and decodes `.tth`/`.ttz` textures itself, so a plain GOG install with
-the Unofficial Patch works with no extraction step.
+### Import
 
-**Export**, two separate operators:
+*File > Import > VTMB Model (.mdl)*, or drag a `.mdl` into the 3D view. It reads:
 
-- *File > Export > VTMB Model (.mdl)* rebuilds a `.mdl` from its own decoded records,
-  using an existing file as the donor. Animations come from Blender's poses; vertex
-  positions, normals, UVs and weights are optional. Vertex and face counts may change: a
-  mesh that moved is rebuilt whole and its `.dx80.vtx` rewritten beside the model, while a
-  mesh that did not keeps the file's vertices. Even with nothing edited, the first export
-  lays the file out again, so its size changes and its content does not; a second export
-  writes the same bytes as the first. Geometry is written to `.dx80.vtx` only, so
-  a `.dx7_2bone.vtx`, `.dx90.vtx` or `.sw.vtx` beside the model goes stale and is named in
-  a warning — the engine asks for `.dx80.vtx` first and tests only the flavour it loaded.
-  An export that changes how many meshes a model has or deletes bones remakes the
-  `.dx7_2bone.vtx` beside the `.mdl` it writes as well, and so does an export of a changed
-  model to another file.
-  **The addon writes one LOD and nothing else.** Every export cuts every `.vtx` flavour
-  beside the model to LOD 0, so the model draws its full mesh at every distance and never
-  swaps to a coarse one; the lower LODs and any shadow LOD leave the file.
-- *File > Export > VTMB Model, no donor (.mdl)* authors a `.mdl` **and** its matching
-  `.dx80.vtx` from the scene alone, with no donor file at all.
+- the skeleton, meshes, UVs, vertex weights, materials and textures
+- animations and sequences, with their events, blend grids and root motion
+- flexes, as shape keys, with the flex controllers and rules that drive them
+- collision and ragdoll from the `.phy`, one wire mesh object per solid
+- eyeballs, mouths, attachments, hitboxes, spring bones, cloth and skin families
 
-Both paths have been confirmed in game.
+It reads the game's `.vpk` archives directly and decodes `.tth`/`.ttz` textures itself, so a
+plain GOG install with the Unofficial Patch works with no extraction step.
 
-The donor path also edits the parts of a model that have no geometry: bones added,
-renamed or deleted (with the animations re-based onto the new bind and everything indexing
-a bone renumbered), an animation replaced, appended or deleted, materials renamed with a
-`.vmt` and a `.tth`/`.ttz` pair written beside the model on request, cloth gravity and
-stiffness taken from the scene.
+Most of a character's animations are in other models, which its `.mdl` includes. *Chained
+models* imports those too. A player character has well over a thousand of them and takes a
+while, so use *Name filter* or turn *Chained models* off when you need only a few.
 
-**Bone sets** — *Add > VTMB > Bone set...* drops a skeleton into the scene, or merges one
-onto the armature already there. Each template is a small `.json` under `templates/`
-holding bone **names and hierarchy** plus a named proportion generator; nothing in it is a
-coordinate copied out of a shipped model. Merging is by bone name and applying twice adds
-nothing, so `human-core` + `human-hands` + `human-hair` compose, and `wing-pair` lands on
-either `human-core` or `quadruped`.
+### Export onto an existing file
 
-The two `anims-human-*` templates carry no bones at all — only the chain of included models
-a character reads its animations through. That chain is what turns a bare armature into
-something that walks, and the engine joins it **by bone name, case-insensitively**, so a
-generated skeleton of the right names plays the game's own animations at its own limb
-lengths. Rename a bone and it silently stops animating.
+*File > Export > VTMB Model (.mdl)* starts from the file the model was imported from, called the
+donor. What you changed in the scene is written, and the rest of the file is carried over. Take
+this one to edit a shipped model.
 
-Adding a template is dropping a file in `templates/`. Every one is validated against the
-schema before it ships, and packing refuses any field tagged as measured off a shipped
-file.
+- The skeleton, materials and sequences follow the scene where it differs from the file. Bones
+  can be added, renamed, moved, reparented and deleted.
+- Animations are written from the actions. *Add the rest as new* appends the actions the file
+  has no animation for, and *Delete* removes one animation from the file.
+- *Positions*, *Normals*, *UVs* and *Weights* are off by default, and so is *Shape keys as
+  flexes*. Tick what you edited; the report after the export warns about edits whose option was
+  off. A changed set of triangles is always written, so vertex and face counts may change.
+- A new mesh object on the armature is added to the model as a bodypart of its own.
+- *Write .vmt for new materials* and *Write .tth/.ttz for new materials* write the files a new
+  material needs. A material or texture file that no export of the scene wrote is never
+  overwritten.
+- The `.dx80.vtx` and, where the model has collision, the `.phy` are written beside the `.mdl`.
+  The `.dx7_2bone.vtx`, which the game opens only under `-dxlevel 70`, is remade when the edit
+  requires it or when you tick *Also rewrite .dx7_2bone.vtx*.
+
+An edited action of an included model belongs to that other file. The export asks whether to
+skip it or to write it there, which changes the animation for every model that includes the file.
+*Copy into this model*, under *Object Data > VTMB animations*, makes a copy that goes into the
+model you are exporting.
+
+### Export without a donor
+
+*File > Export > VTMB Model, no donor (.mdl)* writes the `.mdl`, `.dx80.vtx`, `.dx7_2bone.vtx`
+and, if the scene has collision hulls, the `.phy` from the scene alone. Take this one for a model
+made in Blender.
+
+It writes the same things as the list under *Import*, and every action of the armature becomes an
+animation. It also has options to fit a collision hull to the mesh and hitboxes to the skin, and
+to write a `.vmt` and `.tth` for every material.
+
+An imported model can be exported this way too, but it loses what the scene doesn't hold:
+procedural bones, IK chains and bone controllers. The vertices are numbered anew. If you
+write over the file you imported, import it again before exporting onto it.
+
+### Questions during an export
+
+When the scene holds something that can't be written as it stands, a message box says what it is
+and offers the possible ways to go on. Cancelling writes no file. Tick *Remember* to have the
+same answer given next time. Remembered answers are saved in the `.blend`; the *Questions*
+section of the export dialog lists them and has *Forget the remembered answers*.
+
+An export started from a Python script opens no message box. It stops, and the error lists the
+answers it accepts.
+
+### Editing in Blender
+
+The panels are named **VTMB** and appear in these places once a model is imported, or once *Mark
+as a VTMB model* is pressed on your own armature:
+
+- **Object Data of the armature**: material directories, surface property and chained models;
+  skin families; collision, with *Hull from weights*, *Check for dents*, mass, joint limits and
+  the pieces a prop breaks into; attachments and hitboxes; cloth capsules and spheres; eyeballs
+  and mouth; flex controllers and rules, with a preview in the viewport.
+- **Object properties of a mesh**: cloth, bodypart, eyeball, hitbox and collision hull.
+- **Object Data of a mesh**: the flex that a shape key belongs to, and its window.
+- **Bone properties**: bone settings and spring bone chains.
+- **Material properties**: material settings.
+- **Dope Sheet sidebar, VTMB tab**: root motion, frame rate, looping and activity; adding,
+  renaming, moving and removing sequences; blend grids; events, which are markers of the action.
+
+### Bone sets
+
+*Add > VTMB > Bone set...* puts a skeleton into the scene, or merges one onto the armature
+already there. Merging is by bone name and applying twice adds nothing, so `human-core`,
+`human-hands` and `human-hair` can be combined, and `wing-pair` goes on either `human-core` or
+`quadruped`. *Add > VTMB > Bones from a .mdl...* does the same with the bones of a model file.
+
+The two `anims-human-*` templates carry no bones, only the chain of included models a character
+reads its animations through. The engine matches those **by bone name, ignoring case**, so a
+generated skeleton with the right names plays the game's own animations at its own limb lengths.
+A bone you rename no longer gets them.
+
+A template is a small `.json` file under `templates/` holding bone names, hierarchy and the name
+of a proportion generator. None of them has a coordinate copied out of a shipped model. To add
+your own, put a file in that directory.
 
 ## Requirements
 
@@ -72,60 +121,70 @@ refuse cleanly.
 
 ## Setup
 
-Install the `.zip` through *Edit > Preferences > Add-ons > Install from Disk*, then set
-two fields in the add-on's preferences:
+Put this directory under `scripts/addons/` as described above, enable **VTMB Model (MDL v2531)**
+in *Edit > Preferences > Add-ons*, and check the fields in its preferences:
 
-- **Game root** — the directory holding `Vampire/`.
-- **Mod dirs** — the mod directory names to search, in engine precedence order, e.g.
-  `Unofficial_Patch`.
-
-Nothing else needs configuring. Loose files beat packed ones and later mod directories
-win, matching how the engine itself resolves a path.
+- **Game root**: the directory holding `Vampire/` and the mod directories. Set this one.
+- **Mod dirs**: the directories to search, separated by semicolons. The default is
+  `Unofficial_Patch;Vampire`. The first one listed wins, and within each directory loose files
+  win over packed ones.
+- **Extracted content**: optional, a directory with `models/` and `materials/` that is searched
+  last.
 
 ## Limits
 
-Stated up front, because hitting one should not be how it gets discovered.
+### Of the game and the format
 
-**The format cannot express these.**
+- 20 000 vertices per model. The renderer draws nothing for a model with more. A vertex on a UV
+  seam or a hard edge is written once per UV or normal, so the count in the file is higher than
+  the one Blender shows. The export asks what to do with a model past the limit.
+- 350 bones per model.
+- Four bone weights per vertex. The heaviest four are kept.
+- One UV map per mesh.
+- Textures with sides that are powers of two.
+- A collision solid is made of convex pieces, one for each loose part of the hull. A piece with a
+  dent in it can't be written. A prop uses only its first solid.
+- Hitboxes have no rotation. Eyeballs and cloth spheres and capsules have a single radius.
+- 15 cloth capsules and 16 cloth spheres drawn at once.
+- 20 knockbacks per sequence, and blend grids of up to 16 by 16.
+- Names in Latin letters.
 
-- Four bone weights per vertex, maximum. The exporter keeps the heaviest four.
-- No weights on the two quantised vertex layouts — those records carry no bone or weight
-  field at all, so roughly a third of the game's models are rigid by construction. An
-  export that changes such a mesh's vertex count rebuilds it as the unquantised layout, so
-  it gains weights rather than losing them.
-- 20 000 vertices per model, the renderer's own ceiling, and 32 767 per mesh, which is the
-  width of the `.vtx` field naming a vertex. Both are refused by name. Nothing shipped
-  comes near either — the heaviest model in the game is 18 000 vertices — but a subdivide
-  reaches them quickly, because a vertex carrying more than one UV or normal is duplicated.
+About a third of the game's models use a compact vertex layout with no room for bone weights. When
+the vertex count of such a mesh changes, it is written in the full layout, which has weights.
 
-**Not implemented on the donor path.** These are boundaries, not permanent limits.
+### Of the addon
 
-- Editing a mesh the compiler split over several strip groups, if the edit actually moved
-  its faces. Which group a *new* triangle belongs to is studiomdl's decision and is
-  recorded nowhere. 547 of 9705 top-LOD meshes are split that way, 5.64%; the rest edit
-  freely, and a split mesh whose faces did not move is patched like any other.
-- Collision and ragdoll. Both live in the sibling `.phy`, which nothing here reads or
-  writes, so renaming or deleting a bone leaves that file citing a skeleton the model no
-  longer has.
-- Authoring a skin family the file does not carry. Every family it *does* carry is listed
-  in the armature's Object Data tab and pickable, and the export writes the row you
-  picked.
+- **Only the most detailed LOD is read and written.** Every export cuts the `.vtx` files to it, so
+  the model draws its full mesh at every distance. The lower LODs and the shadow LOD are lost.
+- Modifiers other than Armature are not applied. Apply them before the export.
+- The scale of the armature object is not written. Apply it first.
+- Each action is written as it is keyed. NLA strip settings such as repeat, reverse and trim are
+  ignored.
+- Procedural bones, IK chains and bone controllers can't be edited. An export onto an existing
+  file carries them over.
+- Pose parameters can't be added. A sequence can use any the model has.
+- Auto-layers, transition nodes, melee ranges, knockbacks and hit volumes of a sequence are shown
+  and written, but have no buttons to edit them.
+- The *VTMB cloth* panel edits one cloth per model. A second one in an imported file is carried
+  over.
+- A bump map has no visible effect on cloth made with the addon.
+- When exporting onto an existing file, a bone can't become the child of a bone that comes later
+  in that file's bone order. The export asks, and the bone keeps its old parent.
 
-**What the no-donor path leaves out**, listed verbatim in its own export dialog:
+### Not tested in the game yet
 
-- collision and ragdoll — both live in the sibling `.phy`, not written
-- flex descs, controllers, rules and every vertanim
-- eyeballs, mouths and pose parameters
-- spring bones, procedural bones, IK chains and bone controllers
-- sequence events and autolayers
+Models from both exports have been loaded in the game, with new animations, collision, and
+ragdolls. These are written, but nobody has seen them work there yet:
 
-The donor path writes every one of those bar the `.phy` — cloth, attachments and hitbox
-sets included.
+- new or edited flexes, that is shape keys moving a face
+- `.tth`/`.ttz` textures written by the export
+- animation events added in Blender
+- cloth capsules and spheres added in Blender, and cloth edited after it was made. A capsule with
+  its ends on two different bones occurs in no shipped model, and the export warns about it.
+- a ragdoll left in several pieces, by a deleted hull for example, that the export joined into one
+- a new set of triangles on a mesh that the file splits over several strip groups
 
-Nothing blocks a rebuild: over the 4464 models of a full install, all 4464 re-author and
-verify against the donor with none differing. Cloth carriers included — the region moves
-whole, and a cloth-bound mesh whose vertex count changed has its per-vertex arrays regrown
-for the new count.
+It is also unknown which hitbox set the game picks when a model has several.
 
 ## Licence
 
