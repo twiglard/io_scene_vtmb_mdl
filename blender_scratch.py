@@ -661,6 +661,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         runs = [(slot, members + [vi for ri, vi in visited if ri == at == fresh[vi]])
                 for at, (slot, members) in enumerate(runs)]
     new = {vi for vi in fresh if vi not in originals}
+    mixed = vertices_with_averaged_tags(me).keys()
     added = new | {vi for vi in _marked_added(me) if vi in corners_of}
     unmoved, live_unmoved, rounded = export_mod._normals_before_move.get(
         me.as_pointer(), (stash, None, None))
@@ -669,11 +670,14 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
                    } if merged_from else {}
 
     def averaged(vi):
-        """`_settled_normal` of an original, and an added vertex's own average."""
+        """`_settled_normal` of an original, and an added vertex's own average, or the normal
+        stored on it where no face there has an area, as on a mesh joined from another model."""
         if vi in merged_from and not take_normal:
             return merged_from[vi][0][0], 0.0
         live = [li for li in corners_of.get(vi, ()) if li not in dead]
         if vi in added:
+            if not live and any(stash[vi]) and vi not in mixed:
+                return stash[vi], 0.0
             return _mean_normal([normals[li].vector for li in live or corners_of[vi]]), 0.0
         if not take_normal:
             return stash[vi], 0.0
