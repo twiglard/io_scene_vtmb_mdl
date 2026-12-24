@@ -11503,11 +11503,15 @@ def verify_writer(src, path="<donor>"):
     Grades the relayout alone, which is what makes the differences that follow attributable
     to the scene: an edit is an intended difference and would drown the check, so the
     comparison is `emit(from_bytes(x))` against `x` and never against the edited output.
+    Where parts are left out as answered, the file without them stands in for `src`.
     `path` is the file a `mdl.UnreadableFile` names where `src` is damaged.
     """
     with mdl_mod.raising_unreadable_file(path, "model"):
         d = build_mod.from_bytes(src)
-    plain = build_mod.emit(d, drop=leave_out_parts_not_carried(d))
+    drop = leave_out_parts_not_carried(d)
+    plain = build_mod.emit(d, drop=drop)
+    if drop:
+        src, plain = plain, build_mod.emit(build_mod.from_bytes(plain))
     bad, _n = rebuild_mod.verify(src, plain)
     return bad
 
