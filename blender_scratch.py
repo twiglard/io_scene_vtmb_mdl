@@ -1048,6 +1048,26 @@ def stamped_particles(obj, nth=0):
     return out
 
 
+def numbers_of_file_cloths(obj, num, joined=None):
+    """The `nth` of `cloth.nth_cloth_name` under which `obj` has each of the `num` cloth objects
+    in row 0 of its file's model, in the file's order. A piece separated from a mesh with two
+    cloths has its only one under the second's names. `joined`, where given, holds the vertices
+    that a join brought from another object, and the model is that one's."""
+    rigid = vertices_on_rigid_faces(obj.data)
+    every = [nth for nth in range(1 + sum(a.name.startswith("vtmb_cloth_particle_")
+                                          for a in obj.data.attributes))]
+    for has in (lambda nth: joined is None and cloth_mod.nth_cloth_name(
+                    export_mod.HOME_PARTICLE_KEY, nth) in obj,
+                lambda nth: any(s and vi not in rigid and (joined is None or vi in joined)
+                                for vi, s in enumerate(_point_ints(
+                                    obj.data, cloth_mod.nth_cloth_name(
+                                        "vtmb_cloth_particle", nth)) or ()))):
+        found = [nth for nth in every if has(nth)]
+        if len(found) == num:
+            return found
+    return list(range(num))
+
+
 def cloth_parts(obj, stamps):
     """The vertices of the cloth that `stamps`, `stamped_particles`', describe: a list per part
     joined by faces, of the vertices on each particle of it."""
@@ -1078,8 +1098,9 @@ def cloth_parts(obj, stamps):
     return list(out.values())
 
 
-def vertices_on_pinned_cloth(obj):
-    """The vertices of each part of the imported cloths that has both a pin and a free particle."""
+def vertices_on_pinned_cloth(obj, left_out=()):
+    """The vertices of each part of the imported cloths that has both a pin and a free particle.
+    `left_out` holds the numbers of cloths not to look at."""
     out, nth = set(), 0
     while True:
         stamps = stamped_particles(obj, nth)
@@ -1090,7 +1111,9 @@ def vertices_on_pinned_cloth(obj):
             or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
         pinned = set() if vg is None else {v.index for v in obj.data.vertices
                                            if any(g.group == vg.index for g in v.groups)}
-        for part in cloth_parts(obj, stamps) if pinned and any(stamps) else ():
+        for part in (cloth_parts(obj, stamps)
+                     if pinned and any(s != 0 for s in stamps) and nth not in left_out
+                     else ()):
             if len({pinned.isdisjoint(vs) for vs in part}) == 2:
                 out.update(v for vs in part for v in vs)
         nth += 1
@@ -1104,14 +1127,18 @@ def has_cloth_with_box_off(obj):
 
 def has_pinned_part_file_lacks(obj, counts):
     """Whether a part of the imported cloth that an export wrote rigidly, for want of a pin, is
-    joined to a pinned one again or has a pin. `counts` is the number of particles of each cloth
-    object of the file."""
-    for nth, num in enumerate(counts):
+    joined to a pinned one again or has a pin, or a whole pinned cloth isn't in the file.
+    `counts` is the number of particles of each cloth object of the file."""
+    numbers = numbers_of_file_cloths(obj, len(counts))
+    if vertices_on_pinned_cloth(obj, numbers):
+        return True
+    for nth, num in zip(numbers, counts):
         stamps = stamped_particles(obj, nth)
         if not stamps or max((s for s in stamps if s), default=0) <= num:
             continue
         vg = obj.vertex_groups.get(str(
-            obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth)) or PIN_GROUP))
+            obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
+            or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
         for part in cloth_parts(obj, stamps):
             vs = [v for particle in part for v in particle]
             if any((stamps[v] or 0) > num for v in vs) and any(

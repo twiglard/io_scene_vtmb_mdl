@@ -2937,6 +2937,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 m, obj, arm_scale, blender_import.Content(paths.roots(
                     obj.get("vtmb_source") or src, *_prefs(context))), _mesh_fields(self))
             blender_export.pick_model_claimants(m, src)
+            blender_export.leave_one_number_per_cloth_vertex([
+                *blender_export.mesh_objects(m, src).values(),
+                *blender_export.new_model_objects(m, src, obj)])
             # Before `tick_boxes_of_joined_cloth`, which marks every vertex where the box is unset.
             for name, model in blender_export.take_over_joined_models(m, src):
                 self.report({"WARNING"}, "%s: the object of model %r was joined into it, and a "
@@ -4731,6 +4734,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
 
         _set_answers(self, context)
         _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
+        blender_export.leave_one_number_per_cloth_vertex(meshes)
         blender_export.tick_boxes_of_joined_cloth(meshes)
         scene_actions = _scratch_actions(obj)
         try:
