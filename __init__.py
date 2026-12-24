@@ -2980,13 +2980,20 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                       "written from the armature's collision text, where it "
                                       "had %d" % (phy["file"], now, "" if now == 1 else "s",
                                                   was))
-            if phy["dropped"]:
+            hull_bones = phy["hull_bones"]
+            dropped = [n for n in phy["dropped"] if n not in hull_bones]
+            if dropped:
                 self.report({"INFO"},
                             "%s: the solid%s of %s dropped with the bone or the collision "
                             "hull deleted, so %s"
-                            % (phy["file"], "" if len(phy["dropped"]) == 1 else "s",
-                               blender_export.listed(repr(n) for n in phy["dropped"]),
+                            % (phy["file"], "" if len(dropped) == 1 else "s",
+                               blender_export.listed(repr(n) for n in dropped),
                                blender_export.NO_SOLID_TEXT))
+            for was, now in hull_bones.items():
+                self.report({"INFO"},
+                            "%s: the collision hull of %r is on %r now, and its solid with it%s"
+                            % (phy["file"], was, now, "" if was in phy["added"] else
+                               ", so " + blender_export.NO_SOLID_TEXT))
             names = r["hulls_dropped"]
             if names:
                 self.report({"INFO"},

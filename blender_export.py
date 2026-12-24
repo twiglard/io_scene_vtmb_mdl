@@ -12857,7 +12857,8 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     {"surfaces": {ordinal: rebuilt Surface}, "values": {ordinal: {key: text}}, "joints":
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
     object)], "taken": {name of a hull object that took a solid over: its ordinal},
-    "deleted": [the names in "drop" whose hull object is gone from the scene], "limits":
+    "deleted": [the names in "drop" whose hull object is gone from the scene], "hull_bones":
+    {name in "drop" whose hull is on another bone: that file bone}, "limits":
     {solid name in lower case: the nine joint limits its hull carries}, "renumbered": {name of
     a hull object whose stamp is not its solid's ordinal: that ordinal},
     "rebuilt": [(solid, volume was, volume now)], "edited": [(solid, key, was, now)]}, keys
@@ -12950,7 +12951,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                 _leave_out(o for o, _ in objs if o.name != got)
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
-           "deleted": [], "limits": {}, "rebuilt": [], "edited": [],
+           "deleted": [], "hull_bones": {}, "limits": {}, "rebuilt": [], "edited": [],
            "renumbered": {name: k for name, k in ordinals.items()
                           if k != bpy.data.objects[name]["vtmb_phy_solid"]}}
     pieces = []
@@ -13021,6 +13022,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
         moved = prop and fb is not None
         if fb != low.get(label.lower()) and not moved:
             out["drop"].append(label)
+            out["hull_bones"][label] = fb
             new.append((o, fb))
             continue
         if any(o.get("vtmb_phy_" + key) for key in JOINT_KEYS):
@@ -13347,8 +13349,8 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
 
     With `source`, a donor whose `.phy` has no solid left, its collision text and `totalmass`
     stand in for ones the armature does not carry. Its `jointmerge` pairs name solids that are
-    gone, so none is written, and a `rootname` naming one is written empty, as on 2905 of the
-    2929 shipped.
+    gone, so none is written. A `rootname` naming a renamed bone follows it, and one naming a
+    bone or a solid that has no solid now is written empty, as on 2905 of the 2929 shipped.
 
     {"surfaces": [Surface], "text": bytes, "solids": [bone names], "joints": count,
     "totalmass": float, "parts": loose parts written, "breaks": `break` blocks written that
@@ -13369,8 +13371,15 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
     rootname = str(arm_obj.get("vtmb_phy_rootname", ""))
 
     def root_of(written):
-        return ("" if rootname.lower() in {n.lower() for n in gone} - {n.lower() for n in written}
-                else rootname)
+        key = rootname.lower()
+        if key in {n.lower() for n in written}:
+            return rootname
+        now = next((pb.name for pb in arm_obj.pose.bones
+                    if str(pb.get("vtmb_bone_name") or "").lower() == key), None)
+        if now in written:
+            return now
+        lost = now is not None or key in {n.lower() for n in (*gone, *bones_gone)}
+        return "" if lost else rootname
 
     at = {r.name: k for k, r in enumerate(d.bones)}
     pieces = [o for o in objs if o.get("vtmb_phy_piece")]
@@ -13715,7 +13724,8 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
     now)], "added": [bones], "rebuilt": [(solid, volume was, volume now)], "edited":
     [(solid, key, was, now)], "collision": (`break` blocks was, now) when `collision` was
     written, "copied": where it came from when nothing changed, "tagged": solids that
-    lacked the tag, "joined": (root solid, [solids joined to it]) or None, "placed": what
+    lacked the tag, "joined": (root solid, [solids joined to it]) or None, "hull_bones":
+    {dropped solid whose hull is on another bone: the bone its solid was added on}, "placed": what
     `add_hull_solids` asked about or put between two others, "ordinals": what
     `restamp_hulls` takes, "error"}.
     A drop that would leave the ragdoll in pieces asks (`drop_solids_or_ask`).
@@ -13744,6 +13754,12 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
             stamped = {o: None if v is None else now[v] for o, v in stamped.items()}
             at = {n: k for k, n in enumerate(phy_mod.solid_names(out))}
             stamped.update((o.name, at[fb]) for fb, _surf, o in h["add"] if fb in added)
+        if h.get("surfaces") or added:
+            # Every shipped file with a solid in several pieces has it.
+            edit = phy_mod.text_values(out)[2]
+            if edit and "concave" not in edit and any(
+                    len(s.ledges) > 1 for s in phy_mod.Phy(out).solids):
+                out = phy_mod.edit_solids(out, editparams={"concave": "1"})
         out, changed = (phy_mod.rename_bones(out, pairs) if any(a != b for a, b in pairs)
                         else (out, []))
         retext = None
@@ -13769,7 +13785,9 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
                 if params else []),
             "collision": retext,
             "copied": None if touched else where, "tagged": tagged, "joined": joined,
-            "placed": placed, "ordinals": (remap, stamped), "error": None}
+            "placed": placed, "ordinals": (remap, stamped), "error": None,
+            "hull_bones": {n: fb for n, fb in h.get("hull_bones", {}).items()
+                           if n in dropped and fb in added}}
 
 
 def built_phy(checksum, built):
@@ -13830,6 +13848,7 @@ def phy_report(source, dest, removed, renamed, geometry_moved, rewrite=None, con
     done = rewrite is not None and rewrite["error"] is None
     extra = {"rewritten": rewrite["renamed"] if done else [],
              "dropped": rewrite["dropped"] if done else [],
+             "hull_bones": rewrite.get("hull_bones", {}) if done else {},
              "moved": rewrite["moved"] if done else [],
              "joined": rewrite["joined"] if done else None,
              "added": rewrite["added"] if done else [],
