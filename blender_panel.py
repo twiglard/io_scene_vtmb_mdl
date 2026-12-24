@@ -3351,7 +3351,8 @@ class VTMB_OT_copy_action(bpy.types.Operator):
         new.name = name
         new.use_fake_user = True
         for key in ("vtmb_source", "vtmb_anim_index", "vtmb_anim_name",
-                    blender_import.IMPORT, blender_export.FILE_DIGEST):
+                    blender_import.IMPORT, blender_export.FILE_DIGEST,
+                    blender_export.FILE_SEQUENCE_FIELDS):
             if key in new:
                 del new[key]
         new[blender_export.COPY_OF] = base

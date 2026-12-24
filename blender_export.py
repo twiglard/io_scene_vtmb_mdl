@@ -7420,7 +7420,7 @@ def skipped_actions(arm_obj, source, donor=None):
         a for a in bpy.data.actions
         if a.get(blender_import.IMPORT) == own and a not in played
         and is_left_out(a, source, donor) and is_imported_for(a, arm_obj)
-        and (INCLUDE_DIGEST in a or is_edited(a))]
+        and (INCLUDE_DIGEST in a or is_edited(a) or is_sequence_edited(arm_obj, a))]
 
 
 # On an action written into an included model: `mdl_digest` of that file as it was before this
@@ -7493,7 +7493,8 @@ def include_edits(arm_obj, actions, content, out_of_chain=None):
         return had is not None and digests[inc] == had
 
     edits = [a for a in actions if is_included(a, arm_obj)
-             and (a.get(FILE_DIGEST) is None or is_edited(a) or is_put_back(a))]
+             and (a.get(FILE_DIGEST) is None or is_edited(a) or is_put_back(a)
+                  or is_sequence_edited(arm_obj, a))]
     chained = [a for a in edits if is_in_chain(a)]
     if out_of_chain is not None:
         out_of_chain += [a for a in edits if a not in chained]
@@ -7540,6 +7541,7 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
         for _anim, name in wrote:
             act = bpy.data.actions[name]
             act[FILE_DIGEST] = action_digest(act)
+            act[FILE_SEQUENCE_FIELDS] = sequence_fields(arm_obj, act)
     return rows
 
 
@@ -7698,7 +7700,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 # The file was put back, which it no longer shows once this export wrote it.
                 if act.get(INCLUDE_DIGEST) == now:
                     act[FILE_DIGEST] = ""
-            edits, wrote, why = {}, [], []
+            edits, wrote, why, seq_edits = {}, [], [], {}
             for index, claim in sorted(slots.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
                 if index is None:
                     why += ["%s claims no animation" % a.name for a in claim]
@@ -7728,9 +7730,19 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                                 "fps": stored_rate(act), "flags": act.get("vtmb_flags"),
                                 "is_edited": True}
                 wrote.append((names[index], act.name))
+                if act.get(INCLUDE_DIGEST) == now or is_sequence_edited(arm_obj, act):
+                    seq_edits[index] = act
                 act[INCLUDE_DIGEST] = was
             if edits:
                 d = build_mod.apply_anims(build_mod.from_bytes(bytes(m.d)), edits, inc)
+                citers = _first_citers(d, seq_edits)
+                for k, citing in citers.items():
+                    _apply_seq_action(arm_obj, d.seqs[k], citing)
+                uncited = [a.name for a in seq_edits.values()
+                           if not any(a in citing for citing in citers.values())]
+                if uncited:
+                    why.append("no sequence of it plays %s, so the Activity and the sequence "
+                               "flags, Loops among them, are not written" % listed(uncited))
                 drop = leave_out_parts_not_carried(d)
                 files.append((dest, build_mod.emit(d, checksum=d.checksum, drop=drop)))
             if sampler.unkeyed_pose and sampler.unkeyed_pose[0] in [a for _n, a in wrote]:
@@ -7756,6 +7768,21 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
 
 # `action_digest` of an imported action as the file has it.
 FILE_DIGEST = "vtmb_file_digest"
+# `sequence_fields` of an included model's action as that model has them.
+FILE_SEQUENCE_FIELDS = "vtmb_file_sequence_fields"
+
+
+def sequence_fields(arm_obj, action):
+    """The sequence flags and the activity of the action, as text."""
+    return "%d %s" % (int(action_field(arm_obj, action, "vtmb_seq_flags") or 0),
+                      action_field(arm_obj, action, "vtmb_activity") or "")
+
+
+def is_sequence_edited(arm_obj, action):
+    """Whether the action of an included model has other sequence flags or another activity than
+    that model. False for one that an earlier version of the addon imported."""
+    had = action.get(FILE_SEQUENCE_FIELDS)
+    return had is not None and had != sequence_fields(arm_obj, action)
 
 
 def curve_checksum(data_path, index, co):
@@ -7777,8 +7804,9 @@ def _curve_effects(fc):
 def action_digest(action, total=None):
     """A checksum of the keys, the length and the values that only an export writing the
     action's animation takes from it, but for the curves' handles and interpolation. Every
-    export writes Loops and the activity. `total` is the sum of the `curve_checksum`s, for a
-    caller that has the keys: reading them back is slow."""
+    export writes Loops and the activity, which `is_sequence_edited` compares. `total` is
+    the sum of the `curve_checksum`s, for a caller that has the keys: reading them back is
+    slow."""
     from . import blender_import
     effects = []
     for fc in blender_import.action_fcurves(action) if total is None else ():
