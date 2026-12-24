@@ -571,8 +571,8 @@ def _bound_tris(cl, meshes):
 
 
 def _row0_particles(cl, carry, meshes, at_particles):
-    """{(mesh, vertex): (column, particle)} of each written vertex row 0 binds, those of
-    `_added_at_particles` included."""
+    """{(mesh, vertex): (column, particle, the file's flip bit)} of each written vertex row 0
+    binds, those of `_added_at_particles` included."""
     data, out = cl["data"], {}
     for k, ((own_at, p34_at, _p38_at), old_n) in sorted(cl["meshes"].items()):
         for j in range(len(meshes[k][1]) if k < len(meshes) else 0):
@@ -583,8 +583,40 @@ def _row0_particles(cl, carry, meshes, at_particles):
                 continue
             else:
                 c, p34 = data[own_at + o], struct.unpack_from("<H", data, p34_at + 2 * o)[0]
-            out[(k, j)] = c, p34 & 0x7fff
+            out[(k, j)] = c, p34 & 0x7fff, bool(p34 & 0x8000)
     return out
+
+
+def _wind_faces_as_drawn(cl, tris, bound):
+    """The faces of each cloth object turned over where most of row 0's are drawn wound the
+    other way, as a mirrored mesh draws them. The flip bits then hold for the mirrored normals.
+    `tris` are `_bound_tris`', and `bound` is `_row0_particles`'."""
+    # The file lists the copy of a two-sided face whose corners have the flip bit.
+    copies = {}
+    for _k, t in tris:
+        if all(v in bound for v in t):
+            f, num_flipped = [bound[v][:2] for v in t], sum(bound[v][2] for v in t)
+            if num_flipped < 2:
+                f, num_flipped = f[::-1], 3 - num_flipped
+            best = copies.setdefault(frozenset(f), (num_flipped, f))
+            if num_flipped > best[0]:
+                copies[frozenset(f)] = num_flipped, f
+    data, rows = bytearray(cl["data"]), {}
+    for slot, at in cl["slots"]:
+        rows.setdefault(slot % cl["cols"], {})[slot // cl["cols"]] = at
+    for c, objects in rows.items():
+        votes = 0
+        for *_edges, p0, p1, p2 in cloth_mod.unpack_object(data, objects[0])["faces"] \
+                if 0 in objects else ():
+            _num_flipped, f = copies.get(frozenset(((c, p0), (c, p1), (c, p2))), (0, ()))
+            if len(f) == 3:
+                votes += 1 if f[f.index((c, p0)) - 2] == (c, p1) else -1
+        for at in set(objects.values()) if votes < 0 else ():
+            num_faces, first = struct.unpack_from("<2i", data, at + 0x44)
+            for q in range(at + first, at + first + 10 * num_faces, 10):
+                e0, e1, p0, p1, p2 = struct.unpack_from("<5H", data, q)
+                struct.pack_into("<5H", data, q, e1, e0, p0, p2, p1)
+    cl["data"] = bytes(data)
 
 
 def _row0_faces(cl):
@@ -857,7 +889,8 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     {"carried": True, ...}.
     Otherwise a dict of what the regeneration dropped and, under "promoted", how many added
     vertices `_promote_added` made particles. Added vertices touching cloth and drawn rigidly
-    come back as "rigid" and "why" on any of the three.
+    come back as "rigid" and "why" on any of the three. The faces of a mirrored mesh are turned
+    over first.
 
     Which vertices simulate is a per-vertex authored fact with no scene representation, so
     the particle set comes from the file's own binding and never from the mesh: the 84
@@ -885,8 +918,9 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     promote, rigid = _promote_added(cl, carry, meshes, newof, at_particles)
     for_faces = meshes if cloth_tris is None else [
         (material, verts, tris) for (material, verts, _drawn), tris in zip(meshes, cloth_tris)]
-    stands_on = {**_row0_particles(cl, carry, meshes, at_particles),
-                 **{at: (0, at) for at in promote}}
+    in_row0 = _row0_particles(cl, carry, meshes, at_particles)
+    _wind_faces_as_drawn(cl, _bound_tris(cl, for_faces), in_row0)
+    stands_on = {**{at: x[:2] for at, x in in_row0.items()}, **{at: (0, at) for at in promote}}
     drawn, beside_rigid = set(), set()
     for _k, t in _bound_tris(cl, for_faces):
         f = frozenset(stands_on[v] for v in t if v in stands_on)
