@@ -4110,7 +4110,7 @@ def _scratch_cdtexture(arm_obj):
 def _scratch_fit_hull(arm_obj):
     """The dialog's Fit hull default: off where the armature carries a hull, which an import
     stamps as the file's $bbox -- the movement box, which the mesh's extent is not."""
-    return blender_scratch.scene_hull(arm_obj) is None
+    return blender_scratch.scene_hull(arm_obj, can_ask=False) is None
 
 
 def _scratch_sequences(arm_obj, actions):
@@ -4546,7 +4546,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             box.prop(self, "fit_hitboxes")
             hull = (blender_scratch.fit_hull(meshes, self.scale, obj) if self.fit_hull
                     else None)
-            typed = blender_scratch.scene_hull(obj, self.scale)
+            typed = blender_scratch.scene_hull(obj, self.scale, can_ask=False)
             if hull is not None:
                 _pair(box, "hull", "%.0f %.0f %.0f .. %.0f %.0f %.0f"
                       % (hull[0] + hull[1]))
@@ -4562,7 +4562,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                       % (("no vertices, so " if self.fit_hull else "",)
                          + blender_scratch.HULL_DEFAULT[0] + blender_scratch.HULL_DEFAULT[1]),
                       icon="INFO")
-            eye = blender_scratch.scene_eyeposition(obj, self.scale)
+            eye = blender_scratch.scene_eyeposition(obj, self.scale, can_ask=False)
             _pair(box, "eye position", "%.1f %.1f %.1f, the armature's" % eye if eye
                   else "0 0 0, the model's origin", icon="NONE" if eye else "INFO")
 

@@ -2639,16 +2639,16 @@ def _set_hull(d, lo, hi):
 HULL_DEFAULT = build_mod.HULL_DEFAULT
 
 
-def scene_eyeposition(arm_obj, scale=1.0):
+def scene_eyeposition(arm_obj, scale=1.0, can_ask=True):
     """@156 off the armature in file units, or None when it carries no key."""
-    return export_mod.header_vectors(arm_obj, scale).get(mdl_mod.HDR_EYEPOSITION)
+    return export_mod.header_vectors(arm_obj, scale, can_ask).get(mdl_mod.HDR_EYEPOSITION)
 
 
-def scene_hull(arm_obj, scale=1.0):
+def scene_hull(arm_obj, scale=1.0, can_ask=True):
     """The hull the armature carries, in file units, or None when it carries neither key.
     One key alone takes the other from `mdl_build.HULL_DEFAULT`, which is what the panel
     shows for an absent one."""
-    typed = export_mod.header_vectors(arm_obj, scale)
+    typed = export_mod.header_vectors(arm_obj, scale, can_ask)
     if mdl_mod.HDR_HULL_MIN not in typed and mdl_mod.HDR_HULL_MAX not in typed:
         return None
     return (typed.get(mdl_mod.HDR_HULL_MIN, HULL_DEFAULT[0]),

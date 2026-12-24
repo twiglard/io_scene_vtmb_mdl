@@ -4974,14 +4974,15 @@ def source_vectors(path):
     return out
 
 
-def header_vectors(arm_obj, scale=1.0):
+def header_vectors(arm_obj, scale=1.0, can_ask=True):
     """{header offset: (x, y, z)} in file units, for each of the three the armature carries.
 
     A key is absent on a .blend saved before the import stamped them. It is then read off
     the armature's `vtmb_source`, which is what the panel shows for it, so editing one
     component of a vector keeps the file's other two. With no readable source either -- an
     armature no import made -- it is left out, and the donor path keeps the file's and the
-    no-donor path `new`'s. A key holding other than 3 numbers asks whether to read it as absent.
+    no-donor path `new`'s. A key holding other than 3 numbers asks whether to read it as
+    absent, or is read so without `can_ask`, as a dialog has it.
     """
     out, src = {}, None
     for key, off in HDR_VECTORS:
@@ -4991,12 +4992,13 @@ def header_vectors(arm_obj, scale=1.0):
             if len(v) != 3:
                 label = {"vtmb_eyeposition": "Eye position", "vtmb_hull_min": "Hull min",
                          "vtmb_hull_max": "Hull max"}[key]
-                ask("header_vector_not_three_numbers", key,
-                    "the armature's %s (custom property %s) holds %d numbers where a position "
-                    "takes 3" % (label, key, len(v)),
-                    [("unset", "Write it as if %s were not set" % label,
-                      "The file gets the %s of the imported file, else the donor's, else the "
-                      "default of an export with no donor" % label)])
+                if can_ask:
+                    ask("header_vector_not_three_numbers", key,
+                        "the armature's %s (custom property %s) holds %d numbers where a "
+                        "position takes 3" % (label, key, len(v)),
+                        [("unset", "Write it as if %s were not set" % label,
+                          "The file gets the %s of the imported file, else the donor's, else "
+                          "the default of an export with no donor" % label)])
                 v = None
         if v is None:
             if src is None:
