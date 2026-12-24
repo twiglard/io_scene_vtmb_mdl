@@ -2044,7 +2044,8 @@ def draw_eyeball(lay, obj):
     scale = eyeball_scale(obj)
     lay.prop(obj, "empty_display_size", text="Radius")
     key = obj.get("vtmb_eyeball_radius")
-    if key is not None and abs(float(key) - obj.empty_display_size / scale) > 1e-6:
+    radius = obj.empty_display_size * max(map(abs, obj.scale)) / scale
+    if key is not None and abs(float(key) - radius) > 1e-6:
         lay.label(text="the file held %.4f; the sphere is what gets written"
                        % float(key), icon="INFO")
     # `lay.prop` on an absent ID key raises inside draw(), and every one of these is

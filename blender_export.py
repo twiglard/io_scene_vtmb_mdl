@@ -9180,8 +9180,8 @@ EYE_LID_FLEXES = {
 }
 
 
-def eyeball_radius(obj, scale):
-    """The record's radius in model units, which is the empty's own display size.
+def eyeball_radius(obj, scale, sizes=(1.0, 1.0, 1.0)):
+    """The record's radius in model units: the empty's display size times its scale `sizes`.
 
     The import draws each eyeball as a SPHERE empty of exactly that size, so resizing the
     sphere is the edit a person makes; `vtmb_eyeball_radius` records what the file held
@@ -9190,7 +9190,26 @@ def eyeball_radius(obj, scale):
     0.577 on 20, 0.57 on 10 and 0.6 on 4, so the import's `max(..., 1e-4)` clamp is
     reached by 0 of 602 and the round trip through the display size is exact.
     """
-    return obj.empty_display_size / (scale or 1.0)
+    r = obj.empty_display_size / (scale or 1.0)
+    return r * _radius_scale("eyeball_scaled_unevenly", "eyeball", obj, sizes, r)
+
+
+def _radius_scale(site, kind, obj, sizes, radius):
+    """Which of a SPHERE empty's three scales `sizes` its radius is times. Asks where they
+    differ. `radius` is the unscaled one."""
+    if max(sizes) - min(sizes) <= DIR_EPS * max(1.0, max(sizes)):
+        return sizes[0]
+    got = ask(site, obj.name,
+              "%s %r is scaled %.4g %.4g %.4g, and a sphere has one radius"
+              % (kind, obj.name, *obj.scale),
+              [("largest", "Use the largest scale",
+                "%s is written with radius %.4g, off its largest axis, so the file holds "
+                "a sphere wider than the scene's narrowest axis, and the rest as the "
+                "scene has it" % (obj.name, radius * max(sizes))),
+               ("smallest", "Use the smallest scale",
+                "%s is written with radius %.4g, off its smallest axis, and the rest as "
+                "the scene has it" % (obj.name, radius * min(sizes)))])
+    return max(sizes) if got == "largest" else min(sizes)
 
 
 _FLEXCTRL_RE = re.compile(
@@ -11378,12 +11397,15 @@ def _apply_eyeball(d, rec, obj, scale, out, bone=None, settle=None):
     raw = rec.raw
     local = record_space(obj, out.get("model"), scale)
     org = tuple(local[r][3] / scale for r in range(3))
-    up = tuple(local.col[1][:3])
-    fw = tuple(local.col[2][:3])
+    sizes = [local.col[c].to_3d().length for c in range(3)]
+    if max(abs(k - 1.0) for k in sizes) <= DIR_EPS:
+        sizes = (1.0, 1.0, 1.0)
+    up = tuple(c / (sizes[1] or 1.0) for c in local.col[1][:3])
+    fw = tuple(c / (sizes[2] or 1.0) for c in local.col[2][:3])
     if settle is not None:
         got = settle(obj, org + up + fw)
         org, up, fw = got[:3], got[3:6], got[6:]
-    radius = eyeball_radius(obj, scale)
+    radius = eyeball_radius(obj, scale, sizes)
     iris = _eye_material(d, raw, 0x38, obj.get("vtmb_eyeball_iris"), out["materials"])
     glint = _eye_material(d, raw, 0x40, obj.get("vtmb_eyeball_glint"), out["materials"])
     iscale = float(obj.get("vtmb_eyeball_iris_scale") or 0.0)
@@ -11668,21 +11690,8 @@ def cloth_volume_radius(obj, scale, donor=True, file_radius=None):
     gives the radius. A radius that is not positive asks whether to leave the volume out,
     or on the donor export, where `file_radius` is the file's record of it, to keep that.
     """
-    s = [abs(c) for c in obj.scale]
-    pick = s[0]
-    if max(s) - min(s) > ACC_EPS * max(1.0, max(s)):
-        size = obj.empty_display_size / (scale or 1.0)
-        got = ask("cloth_volume_scaled_unevenly", obj.name,
-                  "cloth volume %r is scaled %.4g %.4g %.4g, and a sphere has one radius"
-                  % (obj.name, *obj.scale),
-                  [("largest", "Use the largest scale",
-                    "%s is written with radius %.4g, off its largest axis, so the file holds "
-                    "a sphere wider than the scene's narrowest axis, and the rest as the "
-                    "scene has it" % (obj.name, size * max(s))),
-                   ("smallest", "Use the smallest scale",
-                    "%s is written with radius %.4g, off its smallest axis, and the rest as "
-                    "the scene has it" % (obj.name, size * min(s)))])
-        pick = max(s) if got == "largest" else min(s)
+    pick = _radius_scale("cloth_volume_scaled_unevenly", "cloth volume", obj,
+                         [abs(c) for c in obj.scale], obj.empty_display_size / (scale or 1.0))
     r = obj.empty_display_size * pick / (scale or 1.0)
     if not math.isfinite(r) or r <= 0.0:
         choices = [("leave", "Leave this volume out",
