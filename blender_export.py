@@ -2849,19 +2849,98 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
                         for vi in p.vertices)
     _leave_out_normals(me, left_out)
     if mo.filetype == 0:
-        _set_points(me, SKIN_ATTR, "color", 4, own, [[float(b) for b in v.bones] for v in verts])
-        _set_points(me, WEIGHT_ATTR, "color", 4, own, [v.weights for v in verts])
-        _set_points(me, COUNT_ATTR, "value", 1, own, [[v.numbones] for v in verts])
+        _stamp_weights(me, own, verts)
     return None
 
 
-def _restamp_cloth(me, mo, nvert, nth, copies):
+def number_joined_vertices(m, source):
+    """A piece separated, exported as a model of its own and joined back has that model's tags,
+    so its vertices would be written as new ones. Each one still standing where the file holds a
+    vertex that no other has the tag of, with its UV, normal and material, gets that tag, and
+    those on the cut get the tags of the vertices they were cut from, as a split leaves them."""
+    from . import blender_scratch as scratch_mod
+    digest, models = mdl_digest(m.d), {(b, i): mo for b, i, _bp, mo in mesh_mod.models_of(m)}
+    for key, obj in mesh_objects(m, source).items():
+        me, mo = obj.data, models[key]
+        tags, home = scratch_mod.stamped_tags(me), list(obj.get("vtmb_orig_co") or ())
+        spec, moves = obj.get("vtmb_meshes") or (), slot_moves(obj)[0]
+        if (-1 not in (tags or ()) or obj.get(DIGEST_KEY) != digest or _mesh_sharers(obj)
+                or me.library is not None or len(home) != 3 * mo.numvertices
+                or [int(n) for _s, n in spec] != [x.numvertices for x in mo.meshes]):
+            continue
+        uvs, stash = (scratch_mod._point_vectors(me, name, width)
+                      for name, width in (("vtmb_uv", 2), (NORMAL_ATTR, 3)))
+        unclaimed = sorted(set(range(mo.numvertices)).difference(tags))
+        if not unclaimed or uvs is None or stash is None:
+            continue
+        verts = m.vertices(mo)
+        file_uvs = [(v.uv[0], 1.0 - v.uv[1]) for v in verts]
+        normals = [c for v in verts for c in v.normal]
+        if obj.get(PLACEMENT_KEY) is not None:
+            held = obj[PLACEMENT_KEY]
+            held = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
+            normals = _turned_normals(held.inverted(), normals)
+        normals = [tuple(normals[i:i + 3]) for i in range(0, len(normals), 3)]
+        slots = [int(s) if moves is None else moves.get(int(s)) for s, n in spec for _ in range(n)]
+        slots_of = {}
+        for p in me.polygons:
+            for vi in p.vertices:
+                slots_of.setdefault(vi, set()).add(p.material_index)
+        joined = {vi for vi, tag in enumerate(tags) if tag < 0}
+        tree = mathutils.kdtree.KDTree(len(joined))
+        for vi in joined:
+            tree.insert(me.vertices[vi].co, vi)
+        tree.balance()
+        own = {}
+
+        def joined_at(co, j):
+            return [vi for _co, vi, _d in tree.find_range(co, scratch_mod.HOME_TOL)
+                    if vi not in own and slots[j] in slots_of.get(vi, ())
+                    and all(abs(a - b) <= UV_TOL * max(1.0, abs(b))
+                            for a, b in zip(uvs[vi], file_uvs[j]))
+                    and all(abs(a - b) <= NORMAL_EPS for a, b in zip(
+                        mdl_mod.unit_normal(stash[vi]), mdl_mod.unit_normal(normals[j])))]
+
+        for j in unclaimed:
+            at = joined_at(home[j * 3:j * 3 + 3], j)
+            if at:
+                own[min(at)] = j
+        if not own:
+            continue
+        for j, vi in (scratch_mod.identity_map(obj, me) or {}).items():
+            at = joined_at(me.vertices[vi].co, j) if j < len(verts) else ()
+            if at:
+                own.update((copy, j) for copy in at)
+                # `identity_map` tells copies by stashes equal to the bit.
+                file_uvs[j], normals[j] = uvs[vi], stash[vi]
+        _set_points(me, "vtmb_orig", "value", 1, own, [[j] for j in range(len(verts))])
+        _set_points(me, MODEL_ATTR, "value", 1, {vi: 0 for vi in own}, [[me.get(MODEL_ATTR, 0)]])
+        _set_points(me, ADDED_ATTR, "value", 1, {vi: 0 for vi in own}, [[0]])
+        _set_points(me, "vtmb_uv", "vector", 2, own, file_uvs)
+        _set_points(me, NORMAL_ATTR, "vector", 3, own, normals)
+        if mo.filetype == 0:
+            _stamp_weights(me, own, verts)
+        copies = {vi: [j] for vi, j in enumerate(tags) if j >= 0}
+        copies.update((vi, [j]) for vi, j in own.items())
+        for nth in range(sum(c.row == 0 for c in mo.cloths)):
+            _restamp_cloth(me, mo, len(verts), nth, copies, own)
+
+
+def _stamp_weights(me, own, verts):
+    _set_points(me, SKIN_ATTR, "color", 4, own, [[float(b) for b in v.bones] for v in verts])
+    _set_points(me, WEIGHT_ATTR, "color", 4, own, [v.weights for v in verts])
+    _set_points(me, COUNT_ATTR, "value", 1, own, [[v.numbones] for v in verts])
+
+
+def _restamp_cloth(me, mo, nvert, nth, copies, only=None):
     """The stamps of the model's `nth` cloth on each vertex of `me`: its particle, side and
     flip bit. `copies` lists the file vertices written from it, and any one of them can be the
-    anchor of a pin that moves nothing, while the others have no particle."""
+    anchor of a pin that moves nothing, while the others have no particle. `only`, where given,
+    holds the vertices to stamp."""
     from . import blender_import
     stamps = blender_import.cloth_particle_stamps(mo, nvert, nth)
-    own = {b: max(js, key=lambda j: stamps[j] > 0) for b, js in copies.items()}
+    only = copies if only is None else only
+    own = {b: max(js, key=lambda j: stamps[j] > 0) for b, js in copies.items() if b in only}
     _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "value", 1, own,
                 [[x] for x in stamps])
     c = [c for c in mo.cloths if c.row == 0][nth]
@@ -2869,11 +2948,12 @@ def _restamp_cloth(me, mo, nvert, nth, copies):
              for v, (col, p, flip) in e.clothbind[0].items() if col == c.col}
     own = {b: next(j for j in js if j in bound) for b, js in copies.items()
            if not bound.keys().isdisjoint(js)}
-    _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_flip", nth), "value", 1, own,
+    _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_flip", nth), "value", 1,
+                {b: j for b, j in own.items() if b in only},
                 {j: [flip] for j, (_p, flip) in bound.items()})
     particles = [bound[own[b]][0] if b in own else None for b in range(len(me.vertices))]
     _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_side", nth), "value", 1,
-                {b: b for b in copies},
+                {b: b for b in only},
                 [[x] for x in blender_import.cloth_side_stamps(me, particles, c.faces)])
 
 

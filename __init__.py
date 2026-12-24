@@ -2271,6 +2271,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             # unscaled while `fit_hull` alone divides.
             arm_scale = float(obj.get("vtmb_scale", 1.0) or 1.0)
             blender_export.pick_model_claimants(m, src)
+            blender_export.number_joined_vertices(m, src)
             objs = (list(blender_export.mesh_objects(m, src).values())
                     + blender_export.new_model_objects(m, src, obj))
             eye_vmts, eyes, drawn_materials = {}, [], set()
