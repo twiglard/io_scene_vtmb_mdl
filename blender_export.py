@@ -4153,9 +4153,38 @@ def _slots_of_meshes(m, obj, mo, own):
     return out
 
 
+def _is_cloth_marked_box_off(obj, vertices):
+    """Whether an export found the Cloth box unticked by the user on the object that all the
+    pinned cloth among `vertices` was on."""
+    from . import blender_scratch as scratch_mod
+    att = obj.data.attributes.get(BOX_OFF_ATTR)
+    off = {vi for vi, x in enumerate(att.data) if x.value} if att is not None else set()
+    return (not off.isdisjoint(vertices)
+            and off.issuperset(scratch_mod.vertices_on_pinned_cloth(obj) & set(vertices)))
+
+
+def _add_missing_cloth_settings(obj, c, verts, nth):
+    """The settings the import shows of `c`, the `nth` cloth object of the model, on `obj` where
+    it has none of its own. One with a pin group's name had them all, so a preset it lacks is
+    one the user took off. Answers whether it now shows the numbers of `c`."""
+    from . import blender_import
+    of_file = {}
+    blender_import.stamp_cloth_settings(of_file, c, verts, nth)
+    preset, scale, slack, sigma, group = (
+        cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth)
+        for key in ("preset", "scale", "slack", "sigma", "pin_group"))
+    if group not in obj:
+        has_preset = preset in obj
+        for key, value in of_file.items():
+            if key not in obj and not (has_preset and key in (scale, slack)):
+                obj[key] = value
+    return all(obj.get(key) == of_file.get(key) for key in (preset, scale, slack, sigma))
+
+
 def _stamp_as_model(m, obj, gi, own):
     """Gives `obj` the stamps an import of `m` puts on the object of its model at flat index
-    `gi`. `own` is {vertex: its number in that model} for the vertices that were on that object."""
+    `gi`. `own` is {vertex: its number in that model} for the vertices that were on that object.
+    Answers whether the model has a cloth whose settings `obj` now shows as the file has them."""
     from . import blender_import
     _bi, _mi, bp, mo = mesh_mod.models_of(m)[gi]
     me, arm_obj, digest = obj.data, m.exported_armature, mdl_digest(m.d)
@@ -4187,8 +4216,12 @@ def _stamp_as_model(m, obj, gi, own):
     cloths = [c for c in mo.cloths if c.row == 0]
     if cloths:
         obj.pop("vtmb_cloth_generated", None)
+        if "vtmb_cloth" not in obj or CLOTH_UNTICKED_KEY in obj and not obj["vtmb_cloth"]:
+            obj["vtmb_cloth"] = int(not _is_cloth_marked_box_off(obj, own))
+            obj.pop(CLOTH_UNTICKED_KEY, None)
+    is_as_in_file = bool(cloths and obj["vtmb_cloth"])
     for nth, c in enumerate(cloths):
-        blender_import.stamp_cloth_settings(obj, c, verts, nth)
+        is_as_in_file &= _add_missing_cloth_settings(obj, c, verts, nth)
         obj[cloth_mod.nth_cloth_name(HOME_PARTICLE_KEY, nth)] = (
             blender_import.cloth_particle_stamps(mo, len(verts), nth))
     layer = uv_layer_of(obj)[0]
@@ -4199,12 +4232,15 @@ def _stamp_as_model(m, obj, gi, own):
         obj["vtmb_addon_version"] = blender_import._addon_version()
     me["vtmb_model_name"], me["vtmb_model_label"] = mo.name, me.name
     me[MODEL_ATTR], me[SMOOTH_KEY] = model_number(digest, gi), True
+    return is_as_in_file
 
 
 def take_over_joined_models(m, source):
     """An object that no file holds, or whose model an export appended, becomes the object of the
     model whose object was joined into it, as if the join had been made the other way round. A
-    join keeps the other object's numbers on its vertices and drops the rest of its stamps."""
+    join keeps the other object's numbers on its vertices and drops the rest of its stamps, its
+    Cloth settings too. Answers [(object name, model name)] of those that now show the settings of
+    a cloth as the file has them."""
     from . import blender_scratch as scratch_mod
     arm_obj = getattr(m, "exported_armature", None)
     pieces = [] if arm_obj is None else [
@@ -4212,10 +4248,11 @@ def take_over_joined_models(m, source):
         if (o.get("vtmb_appended") or o.get("vtmb_index") is None) and o.data.library is None
         and not _mesh_sharers(o) and scratch_mod.vertices_of_other_models(o.data)]
     if not pieces:
-        return
+        return []
+    with_cloth, models = [], mesh_mod.models_of(m)
     digest, claimed = mdl_digest(m.d), _model_claims(m, source)
     without_object = {model_number(digest, gi): gi for gi, (bi, mi, _bp, mo) in enumerate(
-        mesh_mod.models_of(m)) if (bi, mi) not in claimed and mo.numvertices}
+        models) if (bi, mi) not in claimed and mo.numvertices}
     for obj in sorted(pieces, key=lambda o: o.name):
         me, found = obj.data, {}
         tags, checks = (scratch_mod._point_ints(me, "vtmb_orig"),
@@ -4226,13 +4263,16 @@ def take_over_joined_models(m, source):
                 found.setdefault(number, {})[vi] = tags[vi]
         if found:
             number, was = max(found, key=lambda x: len(found[x])), obj.get("vtmb_index")
-            _stamp_as_model(m, obj, without_object.pop(number), found[number])
+            gi = without_object.pop(number)
+            if _stamp_as_model(m, obj, gi, found[number]):
+                with_cloth.append((obj.name, models[gi][3].name))
             meshes = volume_model_meshes(arm_obj)[0]
             _attach_volumes(arm_obj, obj, [
                 o for o in arm_obj.children_recursive if o.library is None
                 and o.get("vtmb_cloth_volume_model") is not None
                 and (o[VOLUME_MESH_KEY] == obj if VOLUME_MESH_KEY in o
                      else o["vtmb_cloth_volume_model"] == was and was not in meshes)])
+    return with_cloth
 
 
 def number_joined_vertices(m, source):

@@ -2937,6 +2937,12 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 m, obj, arm_scale, blender_import.Content(paths.roots(
                     obj.get("vtmb_source") or src, *_prefs(context))), _mesh_fields(self))
             blender_export.pick_model_claimants(m, src)
+            # Before `tick_boxes_of_joined_cloth`, which marks every vertex where the box is unset.
+            for name, model in blender_export.take_over_joined_models(m, src):
+                self.report({"WARNING"}, "%s: the object of model %r was joined into it, and a "
+                                         "join drops that object's Cloth settings. If you changed "
+                                         "any after the last export, set them on %s too"
+                            % (name, model, name))
             blender_export.tick_boxes_of_joined_cloth([
                 *blender_export.mesh_objects(m, src).values(),
                 *blender_export.new_model_objects(m, src, obj)])
