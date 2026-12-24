@@ -1997,22 +1997,21 @@ def rebase_carried(d, old):
     return report
 
 
-def _renumber_verts(mr, i):
+def _renumber_verts(mr, i, parent):
     """Drop bone `i` from every vertex of one model and renumber the slots above it.
 
     A slot that named `i` goes and the surviving weights rescale to 255, which is what
-    Blender's armature modifier draws once the group matches no bone. A vertex left with
-    none becomes `numbones` 0 and rides bone 0 -- the skinning block transforms by
-    `bone[0]` before it reads the count at all, StudioRender 0x2c0172b9, so the format has
-    no model space to leave it in. Blender leaves it where the rest pose put it, measured
-    at 1.267855 units from where the bone had been carrying it.
+    Blender's armature modifier draws once the group matches no bone. A vertex bound to `i`
+    alone passes to `parent` at full weight, as the hitboxes and children do. Under a root,
+    where `parent` is -1, it becomes `numbones` 0 and rides bone 0 -- the skinning block
+    transforms by `bone[0]` before it reads the count at all, StudioRender 0x2c0172b9.
 
-    Returns (vertices whose other bones took its weight, vertices left with no bone).
+    Returns (vertices whose other bones took its weight, vertices bound to it alone).
     """
     if struct.unpack_from("<i", mr.raw, 0x9c)[0] != 0:
         return 0, 0                     # filetype 1 and 2 carry no bone field at all
     vb = bytearray(mr.extra.get("verts") or b"")
-    reweighted = rigid = 0
+    reweighted = alone = 0
     for o in range(0, len(vb) - 43, 44):
         n = vb[o + 3] % 5
         if not n:
@@ -2029,10 +2028,11 @@ def _renumber_verts(mr, i):
                              *([b for b, _x in keep] + [0] * (4 - len(keep))))
             continue
         if not keep:
-            rigid += 1
-            vb[o] = vb[o + 1] = vb[o + 2] = 0
-            vb[o + 3] -= n
-            struct.pack_into("<4h", vb, o + 4, 0, 0, 0, 0)
+            alone += 1
+            vb[o] = 0 if parent < 0 else 255
+            vb[o + 1] = vb[o + 2] = 0
+            vb[o + 3] -= n if parent < 0 else n - 1
+            struct.pack_into("<4h", vb, o + 4, max(parent, 0), 0, 0, 0)
             continue
         reweighted += 1
         tot = sum(x for _b, x in keep) or 1
@@ -2049,7 +2049,7 @@ def _renumber_verts(mr, i):
         struct.pack_into("<4h", vb, o + 4,
                          *([b for b, _x in keep] + [0] * (4 - len(keep))))
     mr.extra["verts"] = bytes(vb)
-    return reweighted, rigid
+    return reweighted, alone
 
 
 def _model_label(bi, mi, mr):
@@ -2153,8 +2153,8 @@ def remove_bone(d, i):
     sibling `.phy`'s solid list, not a bone, reaching 26 at most over 61 925 corpus bones
     in files whose `numbones` runs to 343, and 0 of them are negative.
 
-    Returns (name, [child names], vertices whose other bones took its weight, vertices left
-    with no bone, records rebound onto the parent).
+    Returns (name, [child names], vertices whose other bones took its weight, vertices bound
+    to it alone, records rebound onto the parent).
     """
     if not 0 <= i < len(d.bones):
         raise Refused("no bone %d to remove: the file has %d" % (i, len(d.bones)))
@@ -2263,7 +2263,7 @@ def remove_bone(d, i):
                      "knockback %d of sequence %r" % (j, r.name if r.name else k)):
                 _into_parent(x.raw, gone, points=(0x0c, 0x18))
 
-    reweighted = rigid = 0
+    reweighted = alone = 0
     for bi, bp in enumerate(d.bodyparts):
         for mi, mr in enumerate(bp.kids):
             where = _model_label(bi, mi, mr)
@@ -2277,9 +2277,9 @@ def remove_bone(d, i):
                     for f in fields:
                         patch(buf, j * stride + f, "%s %d of %s" % (key, j, where))
                 mr.extra[key] = bytes(buf)
-            a, b = _renumber_verts(mr, i)
+            a, b = _renumber_verts(mr, i, parent)
             reweighted += a
-            rigid += b
+            alone += b
 
     del d.bones[i]
     _stamp_posetobone(d)
@@ -2305,7 +2305,7 @@ def remove_bone(d, i):
             W.apply_rebase(t, new, h, scales)
         r.extra["block"] = W._anim_block(new, t)
         r.extra["block_bones"] = len(d.bones)
-    return name, kids, reweighted, rigid, rebound
+    return name, kids, reweighted, alone, rebound
 
 
 def bone_removal_stop(d, i):

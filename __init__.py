@@ -3084,12 +3084,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (gone["name"],
                            len(gone["children"]),
                            "" if len(gone["children"]) == 1 else "ren",
-                           "" if num_followed or not (gone["num_reweighted"] or gone["rigid"]) else
-                           ", its weight on %d vert%s passed to their other bones, %d vert%s "
-                           "left following nothing"
+                           "" if num_followed or not (gone["num_reweighted"] or gone["num_alone"])
+                           else ", its weight on %d vert%s passed to their other bones, and %d "
+                                "bound to it alone now follow%s %s"
                            % (gone["num_reweighted"],
                               "ex" if gone["num_reweighted"] == 1 else "ices",
-                              gone["rigid"], "ex" if gone["rigid"] == 1 else "ices"),
+                              gone["num_alone"], "s" if gone["num_alone"] == 1 else "",
+                              "the file's first bone" if gone["is_root"] else "its parent"),
                            ("" if not gone["rebound"] else
                             ", and %d record%s that named it now name%s its parent: %s"
                             % (len(gone["rebound"]),

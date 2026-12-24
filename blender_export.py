@@ -1786,9 +1786,10 @@ def drop_missing_bones(d, m, arm_obj):
                   % m.bones[k].name)])
             kept.append(m.bones[k].name)
             continue
-        name, kids, num_reweighted, rigid, rebound = build_mod.remove_bone(d, k)
+        name, kids, num_reweighted, num_alone, rebound = build_mod.remove_bone(d, k)
         out.append({"name": name, "children": kids, "num_reweighted": num_reweighted,
-                    "rigid": rigid, "rebound": rebound})
+                    "num_alone": num_alone, "rebound": rebound,
+                    "is_root": m.bones[k].parent < 0})
     out.reverse()
     grown = {}
     for s in d.hitboxsets:
