@@ -2401,9 +2401,10 @@ def _flex_compose(kind, ctype, name, expr, rng=(0.0, 1.0)):
 
 
 def _flex_cited(arm_obj, name):
-    """The first flex rule naming this controller, or None."""
-    pat = re.compile(r"\b%s\b" % re.escape(name))
-    return next((r for r in _flex_lines(arm_obj, "RULE") if pat.search(r)), None)
+    """The first flex rule reading this controller, or None. `%name` in a rule is a flex."""
+    pat = re.compile(r"(?<![%%\w])%s(?!\w)" % re.escape(name), re.IGNORECASE)
+    return next((r for r in _flex_lines(arm_obj, "RULE")
+                 if pat.search(r.split("=", 1)[-1])), None)
 
 
 def _flex_refuse(arm_obj, index, line):

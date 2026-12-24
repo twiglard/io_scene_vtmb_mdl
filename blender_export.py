@@ -10238,7 +10238,7 @@ def apply_flex(d, m, arm_obj):
     """
     lines = [str(x) for x in (arm_obj.get("vtmb_flexcontrollers") or ())]
     rules = [str(x) for x in (arm_obj.get("vtmb_flexrules") or ())]
-    if not lines and not rules:
+    if "vtmb_flexcontrollers" not in arm_obj and "vtmb_flexrules" not in arm_obj:
         return 0, 0, 0
 
     ctls, unwritable = [], []
@@ -14862,7 +14862,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for name in face["materials"]:
             if name not in scene["added_materials"]:
                 scene["added_materials"].append(name)
+        num_flexes = len(d.flexcontrollers), len(d.flexrules)
         scene["flex"] = apply_flex(d, m, arm_obj)
+        if any(num_flexes) and not d.flexcontrollers and not d.flexrules:
+            scene["flexes_removed"] = num_flexes
     # Before the append, not after: apply_sequences refuses outright when the armature's
     # stash and the file disagree on how many sequences there are.
     was_names, anim_names = stamped_anim_names(m), imported_anim_names(m)

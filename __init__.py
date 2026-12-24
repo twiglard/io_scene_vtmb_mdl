@@ -1911,6 +1911,22 @@ def _report_undriven_flexes(op, names):
                      "it" if len(names) == 1 else "them", blender_export.listed(names)))
 
 
+def _report_lost_key_windows(op, objs):
+    """Name the keys given a flex and a window in the panel that are gone, where a key has none
+    set, as after a rename."""
+    for obj in objs:
+        keys = obj.data.shape_keys
+        names = [kb.name for kb in keys.key_blocks][1:] if keys else []
+        lost = [n for n in obj.get(blender_panel.FLEX_AUTHORED) or () if n not in names]
+        new = [n for n in names if n not in (obj.get("vtmb_flex_names") or ())]
+        if lost and new:
+            op.report({"WARNING"}, "%s: the flex and window set for %s are not written, since no "
+                                   "shape key has that name any more -- deleted or renamed. "
+                                   "Written under a key's own name at the default window: %s. "
+                                   "Rename a key back, or use Set flex and window on it again"
+                      % (obj.name, blender_export.listed(lost), blender_export.listed(new)))
+
+
 def _report_flexed_cloth(op, r):
     for model, stuck, moved in r.get("cloth_flexed") or ():
         op.report({"WARNING"}, "model %s: %d of the %d vertices its shape keys move are drawn "
@@ -3046,6 +3062,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "%s has no shape key, so its %d flex record%s written as the file "
                         "had them: deleting every key does not remove a flex"
                         % (obj, n, " is" if n == 1 else "s are"))
+        if self.write_flexes:
+            _report_lost_key_windows(self, objs)
         _report_undriven_flexes(self, mesh.get("flex_undriven"))
         vtx = r.get("vtx")
         for x in ([vtx] if vtx is not None else []) + list(r.get("vtx_more") or ()):
@@ -3718,6 +3736,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                            "for it. Add Eyeball sets the mesh that is" % i))
         if scene.get("mouth_added"):
             self.report({"INFO"}, "a mouth record appended, the donor having none")
+        if scene.get("flexes_removed"):
+            self.report({"INFO"}, "the donor's %d flex controller(s) and %d flex rule(s) removed, "
+                                  "the armature carrying none" % scene["flexes_removed"])
         if scene.get("mouth_removed"):
             self.report({"INFO"}, "the donor's mouth record removed, the armature carrying "
                                   "none; Add mouth puts one back")
@@ -4541,6 +4562,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                            r["flex_controllers"], "" if r["flex_controllers"] == 1 else "s",
                            r["flex_rules"], "" if r["flex_rules"] == 1 else "s",
                            r["eyeballs"], "" if r["eyeballs"] == 1 else "s", r["mouths"]))
+        if not self.no_mesh:
+            _report_lost_key_windows(self, meshes)
         _report_undriven_flexes(self, r["flex_undriven"])
         for name, (bi, mi) in r["remodelled"]:
             self.report({"INFO"}, "model %d.%d is now named %r in the file" % (bi, mi, name))
