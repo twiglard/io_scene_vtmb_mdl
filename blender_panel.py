@@ -237,16 +237,22 @@ MARK = "vtmb_mark"
 
 def owning_armature(obj):
     """The armature an object belongs to, as both exports resolve it: itself, its parent when
-    that is an armature, else for a mesh its first Armature modifier's object.  None for
-    anything else."""
+    that is an armature, else for a mesh its first Armature modifier's object, else the one
+    that the object it is parented to belongs to.  None for anything else."""
     if obj is None or obj.type == "ARMATURE":
         return obj
     if obj.parent is not None and obj.parent.type == "ARMATURE":
         return obj.parent
     if obj.type != "MESH":
         return None
-    return next((mo.object for mo in obj.modifiers if mo.type == "ARMATURE"
-                 and mo.object is not None and mo.object.type == "ARMATURE"), None)
+    while obj is not None:
+        if obj.parent is not None and obj.parent.type == "ARMATURE":
+            return obj.parent
+        for mo in obj.modifiers:
+            if mo.type == "ARMATURE" and mo.object is not None and mo.object.type == "ARMATURE":
+                return mo.object
+        obj = obj.parent
+    return None
 
 
 def is_vtmb_armature(arm):
@@ -310,19 +316,8 @@ def _content(context, obj):
 
 
 def arm_meshes(context, arm_obj):
-    """The mesh objects this armature owns, parented or bound by an Armature modifier."""
+    """`blender_export.armature_meshes` of the context's scene."""
     return blender_export.armature_meshes(context.scene, arm_obj)
-
-
-def mesh_owner(obj):
-    """The armature that owns this mesh, by parent or by Armature modifier, else None."""
-    if obj.parent is not None and obj.parent.type == "ARMATURE":
-        return obj.parent
-    for mo in obj.modifiers:
-        o = getattr(mo, "object", None)
-        if o is not None and o.type == "ARMATURE":
-            return o
-    return None
 
 
 def material_lines(context, obj, mat):
@@ -332,7 +327,7 @@ def material_lines(context, obj, mat):
     takes the first hit, so a name no directory holds draws as the purple checkerboard.
     Only the active slot is looked up, since this runs on every redraw.
     """
-    arm = mesh_owner(obj)
+    arm = owning_armature(obj)
     if arm is None:
         return [("no armature owns this mesh, so no material directories apply", "INFO")]
     name = blender_export.materials_with_imported_name(

@@ -4079,15 +4079,13 @@ def _report_scratch_phy(op, phy):
 
 
 def _scratch_meshes(context, arm_obj):
-    """The meshes the armature owns: parented to it, or bound by an Armature modifier
-    naming it. A mesh it does not own, such as the factory Cube, is never written.
+    """The meshes the armature owns. A mesh it does not own, such as the factory Cube, is
+    never written.
 
     Not filtered on `vtmb_model`: that marker comes from the importer, and a hand-built
     scene -- the case this operator exists for -- is exactly the one with none.
     """
-    return [o for o in context.scene.objects if o.type == "MESH" and not o.get("vtmb_phy_hull")
-            and (o.parent is arm_obj
-                 or any(getattr(mo, "object", None) is arm_obj for mo in o.modifiers))]
+    return blender_export.armature_meshes(context.scene, arm_obj)
 
 
 def _scratch_face(arm_obj, meshes):

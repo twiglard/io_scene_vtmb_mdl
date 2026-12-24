@@ -2192,29 +2192,27 @@ def _is_ownerless(obj, arm_obj):
             and not is_of_other_import(obj, arm_obj))
 
 
-def ownerless_models(m, source):
-    """The meshes in the armature's scene that an import of this very file made and that are
-    under no armature now, where no object of the armature holds their model. By name."""
-    flat, claims, digest = mesh_mod.models_of(m), _model_claims(m, source), mdl_digest(m.d)
+def ownerless_models(m):
+    """The meshes in the armature's scene that an import of this very file made, or that were
+    separated from one, and that are under no armature now. By name."""
+    num_models, digest = len(mesh_mod.models_of(m)), mdl_digest(m.d)
     out = []
     for obj in bpy.data.objects:
         gi = obj.get("vtmb_index") if obj.type == "MESH" else None
-        if (gi is not None and 0 <= gi < len(flat) and tuple(flat[gi][:2]) not in claims
-                and obj.get(DIGEST_KEY) == digest
+        if (gi is not None and 0 <= gi < num_models and obj.get(DIGEST_KEY) == digest
                 and _is_ownerless(obj, m.exported_armature)):
             out.append(obj.name)
     return sorted(out)
 
 
 def ownerless_meshes(arm_obj, mesh_objs):
-    """`ownerless_models` with no file to read: the meshes that the import of `arm_obj` made and
-    that are under no armature now, where none of `mesh_objs` holds their model. By name."""
+    """`ownerless_models` with no file to read: the meshes that the import of `arm_obj` made, or
+    that were separated from one, and that are under no armature now. By name."""
     from . import blender_import
-    indices = {o.get("vtmb_index") for o in mesh_objs} | {None}
     digests = {o.get(DIGEST_KEY) for o in mesh_objs} - {None}
     out = []
     for obj in bpy.data.objects:
-        if obj.type != "MESH" or obj.get("vtmb_index") in indices:
+        if obj.type != "MESH" or obj.get("vtmb_index") is None:
             continue
         # An older addon version gave no import id, so there the digest of its file tells.
         has_ids = None not in (obj.get(blender_import.IMPORT), arm_obj.get(blender_import.IMPORT))
@@ -3328,8 +3326,9 @@ def _turned_normals(rel, flat):
 
 
 def new_model_objects(m, source, arm_obj):
-    """The armature's mesh children that claim no model of `source`, or are a Shift+D copy
-    of one that does, by name."""
+    """The armature's meshes that claim no model of `source`, or are a Shift+D copy of one that
+    does, by name."""
+    from . import blender_panel
     if arm_obj is None or not (same_file(arm_obj.get("vtmb_source"), source) or is_own_copy(m)
                                or arm_obj.as_pointer() in armatures_added_to_donor):
         return []
@@ -3339,9 +3338,10 @@ def new_model_objects(m, source, arm_obj):
         got = _one_model(objs) if len(objs) > 1 else None
         if got is not None and got.as_pointer() not in picked_model_objects:
             copies |= set(id(o) for o in objs if o is not got)
-    return sorted((o for o in arm_obj.children
+    return sorted((o for o in bpy.data.objects
                    if o.type == "MESH" and not o.get("vtmb_phy_hull")
-                   # A deleted mesh object stays in `children` while a cloth volume names it.
+                   and blender_panel.owning_armature(o) == arm_obj
+                   # A deleted mesh object stays in the blend while a cloth volume names it.
                    and o.users_scene and (id(o) not in claimed or id(o) in copies)),
                   key=lambda o: o.name)
 
@@ -7438,11 +7438,12 @@ def skin_edited(arm_obj):
 
 
 def armature_meshes(scene, arm_obj):
-    """The mesh objects this armature owns, parented or bound by an Armature modifier, less
-    its collision hulls."""
+    """The mesh objects this armature owns, below it through any chain of parents or bound by
+    an Armature modifier, less its collision hulls."""
+    from . import blender_panel
     return [o for o in scene.objects if o.type == "MESH" and not o.get("vtmb_phy_hull") and (
-        o.parent is arm_obj or any(getattr(mo, "object", None) is arm_obj
-                                   for mo in o.modifiers))]
+        any(getattr(mo, "object", None) is arm_obj for mo in o.modifiers)
+        or blender_panel.owning_armature(o) == arm_obj)]
 
 
 def vmt_names(mat):
@@ -14899,7 +14900,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     dup_models, dup_clash = duplicate_models(m, source)
     if dup_clash:
         raise build_mod.Refused(_shared_model_text(*dup_clash[0]))
-    ownerless = ownerless_models(m, source)
+    ownerless = ownerless_models(m)
     if ownerless and not anim_only and (rewrite or blanks_here(arm_obj, m)):
         ask("mesh_under_no_armature", None, stray_text([("mesh", n) for n in ownerless]),
             [LEAVE_STRAY_OBJECTS_CHOICE])
