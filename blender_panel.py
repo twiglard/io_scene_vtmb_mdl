@@ -10,6 +10,8 @@ material.
 """
 
 import collections
+import functools
+import operator
 import os
 import re
 import struct
@@ -4084,22 +4086,41 @@ def drop_new_copies_uids(_scene, depsgraph):
             del act[blender_export.OWN_UID]
 
 
+def _records_with_action(obj):
+    """[(the keys that lead to it, record)] of `COPY_ANIMS_KEY`, `OTHER_FILES_ANIMS_KEY`,
+    `NO_SEQUENCE_KEY`, `SRCS_OF_NEW_KEY` and `OWN_FIELDS_KEY` on `obj` that have an action."""
+    lists = [((blender_export.COPY_ANIMS_KEY, i, "added"), row.get("added") or ())
+             for i, row in enumerate(obj.get(blender_export.COPY_ANIMS_KEY) or ())]
+    lists += [((key,), obj.get(key) or ()) for key in (
+        blender_export.OTHER_FILES_ANIMS_KEY, blender_export.NO_SEQUENCE_KEY,
+        blender_export.SRCS_OF_NEW_KEY, blender_export.OWN_FIELDS_KEY)]
+    return [((*keys, j), x) for keys, rows in lists for j, x in enumerate(rows)
+            if x.get("action")]
+
+
+# (object, the keys to a record, its action) of those `drop_unused_added_actions` took out.
+_dropped_actions = []
+
+
 @bpy.app.handlers.persistent
 def drop_unused_added_actions(*_args):
-    """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY`,
-    `OTHER_FILES_ANIMS_KEY`, `NO_SEQUENCE_KEY`, `SRCS_OF_NEW_KEY` or `OWN_FIELDS_KEY` still
-    uses, as it does one that nothing uses."""
-    added = [x for obj in bpy.data.objects if obj.library is None
-             for rows in (*(row.get("added") or ()
-                            for row in obj.get(blender_export.COPY_ANIMS_KEY) or ()),
-                          obj.get(blender_export.OTHER_FILES_ANIMS_KEY) or (),
-                          obj.get(blender_export.NO_SEQUENCE_KEY) or (),
-                          obj.get(blender_export.SRCS_OF_NEW_KEY) or (),
-                          obj.get(blender_export.OWN_FIELDS_KEY) or ())
-             for x in rows if x.get("action")]
-    num_uses = collections.Counter(x["action"] for x in added)
-    for x in [x for x in added if x["action"].users <= num_uses[x["action"]]]:
-        del x["action"]
+    """Before a save, for Blender to discard an action that only `_records_with_action` still
+    use, as it does one that nothing uses."""
+    records = [(obj, *at) for obj in bpy.data.objects if obj.library is None
+               for at in _records_with_action(obj)]
+    num_uses = collections.Counter(x["action"] for _obj, _keys, x in records)
+    _dropped_actions[:] = [(obj, keys, x["action"]) for obj, keys, x in records
+                           if x["action"].users <= num_uses[x["action"]]]
+    for obj, keys, _act in _dropped_actions:
+        del functools.reduce(operator.getitem, keys, obj)["action"]
+
+
+@bpy.app.handlers.persistent
+def restore_unused_added_actions(*_args):
+    """After the save, since the scene that is still open has those actions."""
+    for obj, keys, act in _dropped_actions:
+        functools.reduce(operator.getitem, keys, obj)["action"] = act
+    _dropped_actions.clear()
 
 
 @bpy.app.handlers.persistent
@@ -4113,7 +4134,9 @@ def renew_own_uids(*_args):
 
 HANDLERS = (("depsgraph_update_post", sync_edited_events),
             ("depsgraph_update_post", drop_new_copies_uids), ("save_pre", drop_copied_uids),
-            ("save_pre", drop_unused_added_actions), ("load_post", renew_own_uids))
+            ("save_pre", drop_unused_added_actions),
+            ("save_post", restore_unused_added_actions),
+            ("save_post_fail", restore_unused_added_actions), ("load_post", renew_own_uids))
 
 
 def _add_handlers():
