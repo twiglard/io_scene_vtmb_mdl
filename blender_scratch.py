@@ -1428,6 +1428,25 @@ def follow_written_file(d, arm_obj, scale):
     export_mod.restamp_bones(d, m, arm_obj, d.springs_written, False)
 
 
+def restamp_volume_models(d, arm_obj, face):
+    """Each cloth volume left out because its mesh was not written names that mesh object, or
+    none where it is deleted: the mesh's number is another model's in the file written, or that
+    of `null`. A volume written with an imported mesh has the mesh's number again."""
+    from . import blender_panel
+    key = export_mod.VOLUME_MESH_KEY
+    written = {obj for _bi, _mi, obj in face["owners"] if obj.get("vtmb_index") is not None}
+    for vol in arm_obj.children_recursive:
+        if vol.get(key) in written:
+            vol["vtmb_cloth_volume_model"] = vol[key]["vtmb_index"]
+            del vol[key]
+    numbered = {o.get("vtmb_index"): o for o in bpy.data.objects
+                if o.type == "MESH" and o.users_scene
+                and blender_panel.owning_armature(o) in (arm_obj, None)}
+    for vol in d.volumes_left_out:
+        if key not in vol:
+            vol[key] = numbered.get(vol["vtmb_cloth_volume_model"])
+
+
 def restamp_models_and_eyeballs(d, arm_obj, face):
     """Each eyeball empty and `vtmb_eye_slots` entry given the index and the model name its
     record has in the file written, and each renamed model its name now. An entry whose
@@ -1612,7 +1631,8 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
                     for o in arm_obj.children_recursive] + list(at), default=0)
     unnumbered = {obj.name: past + gi for gi, obj in written if obj.get("vtmb_index") is None}
     at.update((n, n - past) for n in unnumbered.values())
-    caps, sphs = export_mod.cloth_volume_objects(arm_obj, unnumbered)
+    caps, sphs = export_mod.cloth_volume_objects(arm_obj, {
+        obj.name: unnumbered.get(obj.name, obj.get("vtmb_index")) for _gi, obj in written})
     export_mod.ask_to_leave_out_volumes(caps, sphs, at.__contains__,
                                         ", which this export does not write")
 
@@ -1637,6 +1657,8 @@ def add_cloth_volumes(d, arm_obj, owners, bone_index, scale=1.0):
         return got if file_bones is None else file_bones.settled(obj, got, b)
 
     left = sum(k[0] not in at for k in list(caps) + list(sphs))
+    d.volumes_left_out = [o for k, ends in caps.items() if k[0] not in at for o in ends.values()]
+    d.volumes_left_out += [o for k, o in sphs.items() if k[0] not in at]
     blobs, n, two = {}, 0, []
     ordinals = collections.defaultdict(list)
     for key in sorted(k for k in caps if k[0] in at):
@@ -2557,6 +2579,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             arm_obj["vtmb_phy_solids"] = 1
             export_mod.stamp_answered_hulls(arm_obj)
         follow_written_file(d, arm_obj, kw.get("scale", 1.0))
+        restamp_volume_models(d, arm_obj, face)
         export_mod.restamp_accessories(arm_obj, {
             "attachments": d.attachments_written, "hitboxsets": d.hitboxsets_written},
             d.volumes_written)
