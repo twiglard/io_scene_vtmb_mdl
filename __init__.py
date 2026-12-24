@@ -3009,6 +3009,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                % blender_export.listed(repr(n) for n in names) if how == "root"
                                else "jointed to that of %r, the ragdoll's root" % names
                                if how == "joined"
+                               else "jointed to its nearest ancestor's solid, with %s, further "
+                                    "down, now jointed to it"
+                               % blender_export.listed(repr(n) for n in names)
+                               if how == "between"
                                else "jointed to its nearest ancestor's solid"))
             for a, was, now in phy["rebuilt"]:
                 self.report({"INFO"}, "%s: the solid of %r rebuilt from its edited hull, "

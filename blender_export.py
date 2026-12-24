@@ -13110,7 +13110,9 @@ def add_hull_solids(data, adds, m, rest, limits=None):
     off the object where it carries them, else studiomdl's: the mass `phy.masses` gives
     it among the file's, the first solid's surfaceprop, damping 0, rotdamping 0, inertia
     1, and no massbias. `rest` is {file bone: its rest transform, a 3x4 in model space}, written as
-    `origin`/`angles` when the file's solids carry them.
+    `origin`/`angles` when the file's solids carry them. A solid under the bone that was jointed
+    to the same parent is jointed to the added one with the limits it has, and stands after it:
+    the engine places the solids in file order, each from its parent's matrix.
 
     Where no ancestor owns a solid it asks. A bone above the ragdoll's root becomes the root,
     put first, with every solid under it that has no hull on an ancestor bone jointed to it:
@@ -13118,8 +13120,9 @@ def add_hull_solids(data, adds, m, rest, limits=None):
     A former root's joint takes its hull's limits from `limits` (`read_hulls`), else 0. Any
     other bone's solid is jointed to the root.
 
-    ([solid names], bytes, how many went in front of the donor's, {solid name: ("root",
-    [solids jointed to it]) or ("joined", the root)} for the solids asked about)."""
+    ([solid names], bytes, [the ordinal now of each solid of `data`], {solid name: ("root" or
+    "between", [solids now jointed to it]) or ("joined", the root)} for those that joints moved
+    to and those asked about)."""
     at = {b.name: k for k, b in enumerate(m.bones)}
     low = {}
     for k, b in enumerate(m.bones):
@@ -13131,25 +13134,26 @@ def add_hull_solids(data, adds, m, rest, limits=None):
             yield k
             k = m.bones[k].parent
 
-    added, front, placed = [], 0, {}
+    added, placed = [], {}
+    ordinals = list(range(len(phy_mod.solid_names(data))))
     for fb, surf, o in sorted(adds, key=lambda x: at[x[0]]):
-        solids, _joints, edit = phy_mod.text_values(data)
+        solids, joints, edit = phy_mod.text_values(data)
         own = {}
         for k, kv in enumerate(solids):
             own.setdefault(kv.get("name", "").lower(), k)
         up = m.bones[at[fb]].parent
         while up >= 0 and m.bones[up].name.lower() not in own:
             up = m.bones[up].parent
-        parent, under = None, []
+        names = [kv.get("name", "") for kv in solids]
+        bones = [low.get(n.lower()) for n in names]
+        parent, under = None, [
+            k for k, b in enumerate(bones) if b is not None and at[fb] in above(b)
+            and next((p for p in above(b) if m.bones[p].name.lower() in own), -1) == up]
         if up >= 0:
             parent = own[m.bones[up].name.lower()]
         else:
-            names = [kv.get("name", "") for kv in solids]
-            bones = [low.get(n.lower()) for n in names]
             roots = [k for k, kv in enumerate(solids) if bones[k] is not None
                      and kv.get("parent", "").lower() not in own]
-            under = [k for k, b in enumerate(bones) if b is not None and at[fb] in above(b)
-                     and not any(m.bones[p].name.lower() in own for p in above(b))]
             choices = []
             if any(k in roots for k in under):
                 placed[fb] = ("root", [names[k] for k in under])
@@ -13159,7 +13163,7 @@ def add_hull_solids(data, adds, m, rest, limits=None):
                     "jointed to it with the limits each has, 0 (rigid) where it has none"
                     % (o.name, _quoted(placed[fb][1]), fb)))
             elif roots:
-                parent, under = roots[0], []
+                parent = roots[0]
                 placed[fb] = ("joined", names[parent])
                 choices.append((
                     "join", "Joint it to %r, the ragdoll's root" % names[parent],
@@ -13214,14 +13218,21 @@ def add_hull_solids(data, adds, m, rest, limits=None):
             pairs.append(("massbias", phy_mod.float_text(num("massbias", 1.0))))
         added.append(fb)
         if parent is None:
-            data = phy_mod.add_root_solid(data, surf, pairs, {
+            data = phy_mod.insert_solid(data, surf, pairs, 0, {
                 k: (limits or {}).get(names[k].lower(), [0.0] * 9) for k in under})
-            front += 1
+            ordinals = [k + 1 for k in ordinals]
             continue
-        joint = [("parent", str(parent)), ("child", str(len(solids)))]
-        joint += [(key, phy_mod.float_text(num(key, 0.0))) for key in JOINT_KEYS]
-        data, _k = phy_mod.add_solid(data, surf, pairs, joint)
-    return added, data, front, placed
+        joint = [(key, phy_mod.float_text(num(key, 0.0))) for key in JOINT_KEYS]
+        under = [k for k in under if joints.get(k, {}).get("parent") == str(parent)]
+        if not under:
+            data, _k = phy_mod.add_solid(data, surf, pairs, [
+                ("parent", str(parent)), ("child", str(len(solids)))] + joint)
+            continue
+        placed.setdefault(fb, ("between", [names[k] for k in under]))
+        data = phy_mod.insert_solid(data, surf, pairs, under[0], dict.fromkeys(under),
+                                    (parent, joint))
+        ordinals = [k + (k >= under[0]) for k in ordinals]
+    return added, data, ordinals, placed
 
 
 def _text_prop(o, key, default):
@@ -13705,7 +13716,8 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
     [(solid, key, was, now)], "collision": (`break` blocks was, now) when `collision` was
     written, "copied": where it came from when nothing changed, "tagged": solids that
     lacked the tag, "joined": (root solid, [solids joined to it]) or None, "placed": what
-    `add_hull_solids` asked about, "ordinals": what `restamp_hulls` takes, "error"}.
+    `add_hull_solids` asked about or put between two others, "ordinals": what
+    `restamp_hulls` takes, "error"}.
     A drop that would leave the ragdoll in pieces asks (`drop_solids_or_ask`).
     """
     h = hulls or {}
@@ -13726,10 +13738,10 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
         stamped = {o: remap.get(k) for o, k in (*h.get("renumbered", {}).items(),
                                                 *h.get("taken", {}).items())}
         if h.get("add"):
-            added, out, front, placed = add_hull_solids(out, h["add"], m, rest or {},
-                                                        h["limits"])
-            remap = {k: None if v is None else v + front for k, v in remap.items()}
-            stamped = {o: None if v is None else v + front for o, v in stamped.items()}
+            added, out, now, placed = add_hull_solids(out, h["add"], m, rest or {},
+                                                      h["limits"])
+            remap = {k: None if v is None else now[v] for k, v in remap.items()}
+            stamped = {o: None if v is None else now[v] for o, v in stamped.items()}
             at = {n: k for k, n in enumerate(phy_mod.solid_names(out))}
             stamped.update((o.name, at[fb]) for fb, _surf, o in h["add"] if fb in added)
         out, changed = (phy_mod.rename_bones(out, pairs) if any(a != b for a, b in pairs)

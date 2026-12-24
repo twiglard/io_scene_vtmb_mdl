@@ -1779,17 +1779,22 @@ def add_solid(data, surface, pairs, joint=None):
             + struct.pack("<i", len(b)) + b + text), count
 
 
-def add_root_solid(data, surface, pairs, children):
-    """`data` with one solid put first, with no parent, so every other ordinal goes up by
+def insert_solid(data, surface, pairs, at, children, joint=None):
+    """`data` with one solid put before solid `at`, so each ordinal from there on goes up by
     one. `pairs` is its `solid` block after `index`. Each solid in `children`, {ordinal: nine
     limits}, names it as `parent`: a joint the solid has moves to it with its own limits, and
-    one with none gets a joint with those given. A `rootname` naming a child names it."""
+    one with none gets a joint with those given. `joint` is its own, (parent ordinal, [(key,
+    value)] of the limits). Without one it is the root, and a `rootname` naming a child names
+    it."""
     start = text_start(data)
     text = bytes(data[start:])
     size, ident, count, checksum = HEADER.unpack_from(data)
     name = _latin1(dict(pairs)["name"])
     edits, low, unjointed = [], [], dict(children)
-    first = after = None
+    before = joint_before = after = None
+
+    def moved(k):
+        return k + (k >= at)
 
     def put(v, b):
         edits.append((v[1], v[2], b if v[3] else b'"' + b + b'"'))
@@ -1800,41 +1805,51 @@ def add_root_solid(data, surface, pairs, children):
         if n == b"solid":
             k = len(low)
             low.append(kv[b"name"][0][0].lower())
-            first = _line(text, *span)[0] if first is None else first
-            put(kv[b"index"][0], str(k + 1).encode())
+            before = _line(text, *span)[0] if k == at else before
+            if k >= at:
+                put(kv[b"index"][0], str(k + 1).encode())
             if k in children and b"parent" in kv:
                 put(kv[b"parent"][0], name)
             elif k in children:
-                at = _line(text, *kv[b"name"][1])[1]
-                edits.append((at, at, b'"parent" "' + name + b'"\n'))
+                to = _line(text, *kv[b"name"][1])[1]
+                edits.append((to, to, b'"parent" "' + name + b'"\n'))
         elif n == b"ragdollconstraint":
             try:
                 parent, child = int(kv[b"parent"][0][0]), int(kv[b"child"][0][0])
             except (KeyError, ValueError):
                 continue
-            put(kv[b"parent"][0], b"0" if child in children else str(parent + 1).encode())
-            put(kv[b"child"][0], str(child + 1).encode())
+            now = at if child in children else moved(parent)
+            for key, was, k in ((b"parent", parent, now), (b"child", child, moved(child))):
+                if k != was:
+                    put(kv[key][0], str(k).encode())
+            if joint_before is None and child >= at:
+                joint_before = _line(text, *span)[0]
             unjointed.pop(child, None)
-        elif n == b"editparams" and b"rootname" in kv:
+        elif n == b"editparams" and b"rootname" in kv and joint is None:
             v = kv[b"rootname"][0]
             if v[0].lower() in [low[k] for k in children]:
                 put(v, name)
         if n in (b"solid", b"ragdollconstraint"):
             after = _line(text, *span)[1]
-    if first is None:
-        raise PhyError("no solid block to add one before")
+    if before is None:
+        raise PhyError("no solid %d to add one before" % at)
     keys = [a + key for a in AXES for key in ("min", "max", "friction")]
     if unjointed:
         edits.append((after, after, keyvalues(
-            [("ragdollconstraint", [("parent", "0"), ("child", str(k + 1))]
+            [("ragdollconstraint", [("parent", str(at)), ("child", str(moved(k)))]
               + [(key, float_text(x)) for key, x in zip(keys, limits)])
              for k, limits in sorted(unjointed.items())])[:-1]))
-    edits.append((first, first, keyvalues([("solid", [("index", "0")] + list(pairs))])[:-1]))
+    if joint is not None:
+        to = after if joint_before is None else joint_before
+        edits.append((to, to, keyvalues([("ragdollconstraint", [
+            ("parent", str(moved(joint[0]))), ("child", str(at))] + list(joint[1]))])[:-1]))
+    edits.append((before, before, keyvalues(
+        [("solid", [("index", str(at))] + list(pairs))])[:-1]))
     for lo, hi, b in sorted(edits, reverse=True):
         text = text[:lo] + b + text[hi:]
-    b = surface_bytes(surface)
-    return (HEADER.pack(size, ident, count + 1, checksum) + struct.pack("<i", len(b)) + b
-            + b"".join(_records(data)) + text)
+    b, records = surface_bytes(surface), _records(data)
+    records.insert(at, struct.pack("<i", len(b)) + b)
+    return HEADER.pack(size, ident, count + 1, checksum) + b"".join(records) + text
 
 
 def ledge_mesh(s, scale=1.0):
