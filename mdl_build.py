@@ -570,6 +570,29 @@ def _bound_tris(cl, meshes):
     return out
 
 
+def _row0_particles(cl, carry, meshes, at_particles):
+    """{(mesh, vertex): (column, particle)} of each written vertex row 0 binds, those of
+    `_added_at_particles` included."""
+    data, out = cl["data"], {}
+    for k, ((own_at, p34_at, _p38_at), old_n) in sorted(cl["meshes"].items()):
+        for j in range(len(meshes[k][1]) if k < len(meshes) else 0):
+            o = j if carry is None or carry[k] is None else carry[k][j]
+            if (k, j) in at_particles:
+                c, p34, _p38 = at_particles[(k, j)]
+            elif o is None or o >= old_n or data[own_at + o] == 0xff:
+                continue
+            else:
+                c, p34 = data[own_at + o], struct.unpack_from("<H", data, p34_at + 2 * o)[0]
+            out[(k, j)] = c, p34 & 0x7fff
+    return out
+
+
+def _row0_faces(cl):
+    """The faces of row 0's objects, each a set of three (column, particle)."""
+    return {frozenset((c, p) for p in f[2:5]) for c, at in cl["slots"] if c < cl["cols"]
+            for f in cloth_mod.unpack_object(cl["data"], at)["faces"]}
+
+
 def _added_at_particles(cl, carry, meshes, newof, newoff_of, sources):
     """{(mesh, vertex): (column, +0x34 entry, cloth-normal index)} of each added vertex that is
     a copy of a vertex row 0 binds: one from the same entry of `sources`, else one at the same
@@ -826,11 +849,12 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
 def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=None):
     """The model's row-0 cloth object regenerated for the survivors of a geometry edit.
 
-    Where nothing was deleted and no added vertex becomes a particle, the per-vertex arrays
+    Where nothing was deleted and the drawn triangles are still the faces, the per-vertex arrays
     are regrown for the new counts, `_added_at_particles` bound and every object's `vertindex`
     renumbered through the edit, which is the whole of it: returns None where no entry moved and {"renumbered":
-    entries moved} where one did. Where a delete took no particle's anchor and no vertex row
-    0 binds, `_carry_cloth` keeps the row-0 objects and says so with {"carried": True, ...}.
+    entries moved} where one did. Where a delete took no particle's anchor, no vertex row 0
+    binds and no face, `_carry_cloth` keeps the row-0 objects and says so with
+    {"carried": True, ...}.
     Otherwise a dict of what the regeneration dropped and, under "promoted", how many added
     vertices `_promote_added` made particles. Added vertices touching cloth and drawn rigidly
     come back as "rigid" and "why" on any of the three.
@@ -856,16 +880,31 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
             if carry is not None and carry[k] is not None
             and was[k][0] > sum(1 for o in carry[k] if o is not None)]
     newof, pos_all, newoff_of = _cloth_vertex_map(was, carry, meshes)
-    survived, newof = newof, _anchor_on_copies(cl, was, newof)
+    newof = _anchor_on_copies(cl, was, newof)
     at_particles = _added_at_particles(cl, carry, meshes, newof, newoff_of, sources)
     promote, rigid = _promote_added(cl, carry, meshes, newof, at_particles)
-    if not lost and not promote:
+    for_faces = meshes if cloth_tris is None else [
+        (material, verts, tris) for (material, verts, _drawn), tris in zip(meshes, cloth_tris)]
+    stands_on = {**_row0_particles(cl, carry, meshes, at_particles),
+                 **{at: (0, at) for at in promote}}
+    drawn, beside_rigid = set(), set()
+    for _k, t in _bound_tris(cl, for_faces):
+        f = frozenset(stands_on[v] for v in t if v in stands_on)
+        if len(f) == 3 and len({c for c, _p in f}) == 1:
+            drawn.add(f)
+        elif any(v not in stands_on and carry and carry[v[0]] and carry[v[0]][v[1]] is None
+                 for v in t):
+            beside_rigid.update(f)
+    # A face that an added rigid vertex splits still holds its particles together.
+    split = {f for f in _row0_faces(cl) - drawn if f <= beside_rigid}
+    is_redrawn = drawn | split != _row0_faces(cl)
+    if not lost and not is_redrawn:
         for k, (_material, verts, _tris) in enumerate(meshes):
             _regrow_cloth(mr, k, len(verts))
         _bind_added(cl, at_particles)
         moved = _renumber_cloth_pv(cl, newof)
         return _with_rigid({"renumbered": moved} if moved else None, rigid)
-    carried = None if promote else _carry_cloth(cl, carry, meshes, newof)
+    carried = None if is_redrawn else _carry_cloth(cl, carry, meshes, newof)
     if carried is not None:
         mr.extra["cloth"], outcome = carried
         _bind_added(mr.extra["cloth"], at_particles)
@@ -902,24 +941,19 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
             if flip is None:
                 flip = bool(raw & 0x8000)
             bound.append((k, j, raw & 0x7fff, flip, n38))
-    if not promote:
-        # Deleting one copy of a seam's vertex can leave faces on its particle undrawn.
-        stands_on = {(k, j): p for k, j, p, _flip, _n in bound}
-        drawn = set(frozenset(map(stands_on.get, t)) for _k, t in _bound_tris(cl, meshes))
-        faces = [f for f in obj["faces"] if frozenset(f[2:5]) in drawn
-                 or all(survived.get(obj["pv"][p]) is not None for p in f[2:5])]
-        on_face = set(p for f in faces for p in f[2:5])
-        alive -= set(p for f in obj["faces"] for p in f[2:5] if p >= obj[0x08]) - on_face
-        bound, obj = [b for b in bound if b[2] in alive], dict(obj, faces=faces)
+    alive -= {p for f in obj["faces"] for p in f[2:5]
+              if p >= obj[0x08]} - {p for f in drawn | split for _c, p in f}
+    bound = [b for b in bound if b[2] in alive]
     keep = sorted(alive)
     pv_new = [newof[obj["pv"][p]] for p in keep]
     pos = [pos_all[v] for v in pv_new]
     index = {p: i for i, p in enumerate(keep)}
-    for_faces = meshes if cloth_tris is None else [
-        (material, verts, tris) for (material, verts, _drawn), tris in zip(meshes, cloth_tris)]
     added = _promoted_bind(cl, for_faces, promote, bound, keep, pos, newoff_of, flips,
                            [[index[p] for p in f[2:5]] for f in obj["faces"]
-                            if index.keys() >= set(f[2:5])], sources) if promote else None
+                            if index.keys() >= set(f[2:5])], sources) if is_redrawn else None
+    if added:
+        added["faces"] += [tuple(index[p] for p in f[2:5]) for f in obj["faces"]
+                           if frozenset((0, p) for p in f[2:5]) in split]
     try:
         c, bind, counts = cloth_mod.rebuild(obj, keep, pv_new, pos, bound, added=added)
     except cloth_mod.Refused as e:

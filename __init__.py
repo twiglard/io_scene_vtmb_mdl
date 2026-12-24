@@ -2805,9 +2805,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (name, blender_export.listed(lost), why))
         for name, c in mesh["cloth_rebuilt"]:
             self.report({"WARNING"},
-                        "%s: this model's cloth was regenerated for the vertices the edit "
-                        "left, which dropped %s. Spawn it before believing it"
-                        % (name, _cloth_lost(c)))
+                        "%s: this model's cloth was regenerated for the vertices and faces the "
+                        "edit left, which dropped %s%s. Spawn it before believing it"
+                        % (name, _cloth_lost(c), " and added %d springs and %d faces"
+                           % (c["springs_added"], c["faces_added"]) if c.get("faces_added")
+                           else ""))
         for name, c in mesh["cloth_carried"]:
             self.report({"WARNING"},
                         "%s: this model's row-0 cloth objects were kept as they stand, %d "
