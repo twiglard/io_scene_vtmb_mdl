@@ -7529,14 +7529,22 @@ def chain_to_write(arm_obj, m):
 
 def _chain_test(arm_obj, content):
     """is_in_chain(act): whether the armature's Animation chain, or a model it reaches, is the
-    file the action came from. False where only a model on no content root could reach it."""
+    file the action came from. Where only a model on no content root could reach that file, it
+    is whether the chain is still the one of the armature's own file."""
     from . import blender_import
     if arm_obj.get("vtmb_includes") is None:
         return lambda act: True
     top = types.SimpleNamespace(path=arm_obj.get("vtmb_source") or "",
                                 includes=paths_mod.engine_paths(arm_obj["vtmb_includes"]))
     # Read only as far as the actions asked about need: the models are large.
-    found, models = set(), blender_import.chain(top, content)
+    found, unread, models = set(), [], blender_import.chain(top, content)
+
+    def is_unedited():
+        try:
+            own = _read_include(top.path, content)
+        except (mdl_mod.UnreadableFile, TypeError):
+            return False
+        return paths_mod.is_same_chain(top.includes, own.includes)
 
     def is_in_chain(act):
         got = act["vtmb_source"]
@@ -7546,10 +7554,12 @@ def _chain_test(arm_obj, content):
         rel = (rel or got[got.replace("\\", "/").lower().rfind("/models/") + 1:])
         rel = rel.replace("\\", "/").lower()
         while rel not in found:
-            name, _sub = next(models, (None, None))
+            name, sub = next(models, (None, None))
             if name is None:
-                return False
+                return bool(unread) and is_unedited()
             found.add(name.replace("\\", "/").strip().lower())
+            if sub is None:
+                unread.append(name)
         return True
 
     return is_in_chain
