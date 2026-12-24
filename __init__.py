@@ -33,6 +33,7 @@ from . import (checksum, cloth, mdl, mdl_build, mdl_rebuild, mdl_write, mesh_wri
 
 import contextlib
 import functools
+import hashlib
 import importlib
 import json
 import os
@@ -249,9 +250,25 @@ def _vmt_to_copy(context, content, arm_obj, mat, name, dirs, old=None):
                  if b is not None), None)
 
 
+def _is_repainted(img):
+    """Whether the import packed `img`, and the file packed in it or saved from it since holds
+    something else."""
+    if "vtmb_packed_md5" not in img:
+        return False
+    if img.packed_file:
+        data = img.packed_file.data
+    else:
+        try:
+            with open(bpy.path.abspath(img.filepath), "rb") as f:
+                data = f.read()
+        except OSError:
+            return False
+    return hashlib.md5(data).hexdigest() != img["vtmb_packed_md5"]
+
+
 def _has_new_image(mat, img):
     """Whether `img`, the base image of the imported material `mat`, is another one than the
-    import put there, or was painted on and not saved."""
+    import put there, or was painted on."""
     if img is None or not mat.get("vtmb_search_paths"):
         return False
 
@@ -259,23 +276,56 @@ def _has_new_image(mat, img):
         return os.path.normcase(os.path.normpath(bpy.path.abspath(path)))
 
     now = img.get("vtmb_source") or img.filepath or img.name
-    return img.is_dirty or key(now) != key(mat.get("vtmb_texture") or "")
+    return (img.is_dirty or key(now) != key(mat.get("vtmb_texture") or "")
+            or _is_repainted(img))
 
 
 def _copied_vmt_text(op, dirs, mat, name, blob):
     """The text of the `.vmt` `blob`, `$basetexture` pointed at the image Write .tth writes, or
     at where a new image has to go."""
     img = _base_image(mat) if mat is not None else None
-    is_image_written = (op.write_tth and img is not None and _image_rgba(img) is not None)
-    base = vmt_write.texture_path(dirs[0], name)
-    if is_image_written:
-        return paths.vmt_with_basetexture(blob, base)
-    if mat is None or not _has_new_image(mat, img):
-        return paths.vmt_with_basetexture(blob, None)
-    op.report({"WARNING"}, "material %r shows another image than the one it was imported with. "
-                           "Its .vmt names %s, which this export does not write: tick Write "
-                           ".tth/.ttz, or put the image there" % (name, base))
-    return paths.vmt_with_basetexture(blob, base)
+    is_own_image = img is not None and (
+        op.write_tth and _image_rgba(img) is not None or _has_new_image(mat, img)
+        or not mat.get("vtmb_search_paths"))
+    return paths.vmt_with_basetexture(
+        blob, vmt_write.texture_path(dirs[0], name) if is_own_image else None)
+
+
+def _report_unwritten_images(op, dirs, names, new_names):
+    """Names each material of `names` whose image no export wrote, so that the game draws the
+    one the import put there. `new_names` are those this export can write an image for."""
+    where = os.path.join(paths.content_root(op.filepath) or os.path.dirname(op.filepath),
+                         paths.MATERIALS_DIR)
+    for name in names if dirs else ():
+        mat = bpy.data.materials.get(name)
+        img = _base_image(mat) if mat is not None else None
+        written = list(mat.get("vtmb_written_image") or ())[:2] if mat is not None else []
+        is_written_here = written[:1] == [name]
+        px = (_image_rgba(img) if img is not None and (is_written_here or _has_new_image(mat, img))
+              else None)
+        if (px is None or op.write_tth and not _has_usable_sides(*px[:2])
+                or is_written_here and written[1] == hashlib.md5(px[2]).hexdigest()):
+            continue
+        rel = dirs[0].strip("/") + "/" + name + ".tth"
+        op.report({"WARNING"}, "material %r shows another image than %s, and this export did not "
+                               "write it, so the game does not draw it. %s"
+                  % (name, "the one written for it" if is_written_here else
+                     "the one it was imported with",
+                     "Tick Write .tth/.ttz, or put the image at %s/%s" % (paths.MATERIALS_DIR, rel)
+                     if name in new_names and not os.path.exists(os.path.join(where, rel)) else
+                     "An export writes images of new material names alone: rename the material, "
+                     "and export with Write .vmt and Write .tth/.ttz ticked"))
+
+
+def _report_object_slots(op, meshes):
+    """Names each material that a slot linked to the object shows, which no export reads."""
+    for obj in meshes:
+        for slot, own in zip(obj.material_slots, obj.data.materials):
+            if slot.link == "OBJECT" and slot.material not in (None, own):
+                op.report({"WARNING"}, "%s: material %r is not written, since its slot is linked "
+                                       "to the object and an export reads the mesh's own "
+                                       "materials: set the slot's Link to Data and put the "
+                                       "material there" % (obj.name, slot.material.name))
 
 
 def _copied_vmts(op, context, arm_obj, dirs, names):
@@ -377,8 +427,11 @@ def _write_missing_vmts(op, context, arm_obj, dirs, renamed, drawn, eyes):
         said = ("no .vmt of material %r is found" % new if old is None else
                 "material %r is named %r in the file now, and no .vmt of that name is found"
                 % (old, new))
+        # A material put in place of another has none to copy, but an eye's holds its $iris.
         # Read with the option off too, which leaves `vtmb_vmt_name` for a later export.
-        blob = _vmt_to_copy(context, content, arm_obj, mat, new, dirs, old)
+        blob = _vmt_to_copy(context, content, arm_obj, mat, new, dirs,
+                            old if mat is None or new in eyes or mat.get("vtmb_search_paths")
+                            else None)
         if not is_ticked:
             op.report({"WARNING"}, "%s, so the game draws the purple checkerboard. It looks for "
                                    "%s: write that, or tick Write .vmt for new materials"
@@ -421,6 +474,26 @@ def _base_image(mat):
     return have[0].image if len(have) == 1 else None
 
 
+def _alpha_in_file(img):
+    """The alpha channel in the file of an image the import had ignore it, bottom-up. Blender
+    reads 1 for every pixel of such an image."""
+    import numpy as np
+
+    same = img.copy()
+    try:
+        same.alpha_mode = "STRAIGHT"
+        a = np.empty(len(same.pixels), dtype=np.float32)
+        same.pixels.foreach_get(a)
+        return a.reshape(-1, max(same.channels, 1))[:, -1]
+    finally:
+        bpy.data.images.remove(same)
+
+
+def _has_usable_sides(w, h):
+    """Whether the game loads a texture of that size."""
+    return not (w & (w - 1) or h & (h - 1))
+
+
 def _image_rgba(img):
     """(w, h, top-down RGBA bytes) for an image with pixels, else None.
 
@@ -440,7 +513,14 @@ def _image_rgba(img):
 
         a = np.empty(w * h * ch, dtype=np.float32)
         img.pixels.foreach_get(a)
-        a = a.reshape(h, w, ch)[::-1]
+        a = a.reshape(h, w, ch)
+        # `vtmb_average` is on each image the import put on a material.
+        if (ch == 4 and img.alpha_mode == "NONE" and "vtmb_average" in img
+                and (a[:, :, 3] == 1.0).all()):
+            alpha = _alpha_in_file(img)
+            if len(alpha) == w * h:
+                a[:, :, 3] = alpha.reshape(h, w)
+        a = a[::-1]
         out = np.ones((h, w, 4), dtype=np.float32)
         if ch == 1:
             out[:, :, 0] = out[:, :, 1] = out[:, :, 2] = a[:, :, 0]
@@ -481,13 +561,24 @@ def _write_tths(context, dirs, dest, names, enabled, fmt="auto"):
     if not enabled:
         return ("; %d of them carr%s an image, which \"Write .tth/.ttz\" writes beside "
                 "the .vmt" % (len(got), "ies" if len(got) == 1 else "y")) if got else ""
-    wrote, kept = [], []
+    wrote, kept, odd = [], [], []
     for name, (w, h, rgba) in got:
+        if not _has_usable_sides(w, h):
+            odd.append("%s (%dx%d)" % (name, w, h))
+            continue
         stem = os.path.join(where, dirs[0], name)
         want = {"auto": None, "dxt1": tth.DXT1, "dxt5": tth.DXT5,
                 "bgra": tth.BGRA8888}[fmt]
-        (wrote if tth.write_pair(stem, w, h, rgba, fmt=want) else kept).append(name)
+        if tth.write_pair(stem, w, h, rgba, fmt=want):
+            wrote.append(name)
+            bpy.data.materials[name]["vtmb_written_image"] = [
+                name, hashlib.md5(rgba).hexdigest()]
+        else:
+            kept.append(name)
     out = ""
+    if odd:
+        out += ("; no .tth/.ttz written for %s, since the game loads no texture whose sides "
+                "are not powers of two: resize the image" % blender_export.listed(odd))
     if wrote:
         out += "; wrote %d .tth/.ttz under %s" % (len(wrote), where)
     if kept:
@@ -2643,6 +2734,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_placed(self, moved, mesh)
         if not r.get("only_animations"):
             _report_renamed_materials(self)
+            _report_object_slots(self, objs)
         _report_modifiers(self, objs)
         for name, left in mesh["edits_left_out"]:
             self.report({"WARNING"}, "%s has edits the file does not hold, since the option that "
@@ -3657,6 +3749,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      () if r.get("only_animations")
                                      else drawn_materials - set(scene["added_materials"]), eyes)
         _follow_vmts(self, context, obj, out_dirs, sorted(drawn_materials))
+        _report_unwritten_images(self, out_dirs, sorted(drawn_materials),
+                                 {*scene["added_materials"],
+                                  *(new for _old, new in scene["renamed_materials"])})
         if scene.get("skin_families"):
             extra += "; wrote the scene's %d skin famil%s" % (
                 scene["skin_families"], "y" if scene["skin_families"] == 1 else "ies")
@@ -3668,9 +3763,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"WARNING"},
                         "the material slot holding %r is no longer in the scene. Every "
                         "mesh names a texture record and the format cannot spell "
-                        "\"no material\", so that record keeps the name the file gave "
-                        "it. A rename made in the same edit cannot be told from the "
-                        "delete and was not taken either" % name)
+                        "\"no material\", so that record keeps the name the file gave it%s"
+                        % (name, ". A rename made in the same edit cannot be told from the "
+                                 "delete and was not taken either"
+                           if name in scene["names_maybe_renamed"] else ""))
         for line in _cloth_bumps(context, obj, self.filepath):
             self.report({"WARNING"}, line)
         for line in _expression_key_warnings(context, obj, self.filepath):
@@ -4309,6 +4405,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_restored_normals(self, meshes)
         _report_placed(self, moved)
         _report_renamed_materials(self)
+        _report_object_slots(self, meshes)
         _report_modifiers(self, meshes)
         _report_scratch_phy(self, r.get("phy"))
         if (r.get("skin_families") or 0) > 1:
@@ -4453,6 +4550,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             said += _write_tths(context, dirs, self.filepath, mats, self.write_tth,
                                 self.tth_format)
             _follow_vmts(self, context, obj, dirs, mats)
+            _report_unwritten_images(self, dirs, mats, mats)
             if said:
                 self.report({"INFO"}, "%d material%s: %s%s"
                             % (len(mats), "" if len(mats) == 1 else "s",

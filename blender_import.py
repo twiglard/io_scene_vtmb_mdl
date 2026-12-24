@@ -2,6 +2,7 @@
 """Blender side of the VTMB MDL importer: armature, meshes, materials, actions."""
 
 import array
+import hashlib
 import math
 import os
 import shutil
@@ -511,6 +512,7 @@ def _packed_image(name, blob, ext, source):
     finally:
         shutil.rmtree(d, ignore_errors=True)
     img["vtmb_source"] = source
+    img["vtmb_packed_md5"] = hashlib.md5(blob).hexdigest()
     return img
 
 

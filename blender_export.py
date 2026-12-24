@@ -7248,6 +7248,17 @@ def sync_skin_table(arm_obj, objs, materials):
             names.append(mat.name)
         rows[fam][r] = names.index(mat.name)
         picked += 1
+    # A record no slot shows takes the new name of the one material imported under its old one.
+    for rec in range(min(nfile, len(names)) if many else 0):
+        if not names[rec] or materials.get(names[rec]) is not None:
+            continue
+        got = [mat for mat in materials
+               if names[rec] in vmt_names(mat) and mat.name not in names]
+        if len(got) == 1:
+            if "vtmb_skin_was" not in arm_obj:
+                arm_obj["vtmb_skin_was"] = names[:nfile]
+            names[rec] = got[0].name
+            renamed += 1
     if picked:
         write_skin_table(arm_obj, rows, names)
     elif renamed:
@@ -7611,6 +7622,19 @@ def read_materials(m, source, family=0, rows=None):
                 continue
             out[ref] = name
     return out, moved, gone
+
+
+def names_maybe_renamed(m, source):
+    """The materials of deleted slots whose mesh has a slot that is none of the import's."""
+    out = set()
+    for obj in mesh_objects(m, source).values():
+        if not obj.get("vtmb_meshes"):
+            continue
+        moves, missing = slot_moves(obj)
+        if any(mat is not None and at not in (moves or {}).values()
+               for at, mat in enumerate(obj.data.materials)):
+            out.update(missing)
+    return out
 
 
 def new_materials(m, source, kept=()):
@@ -14489,7 +14513,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
              "rebased": 0, "requantised": [], "root_turned": [], "reparented": [],
              "renamed_materials": [], "added_materials": [], "eye_record_materials": [],
              "skin_families": 0,
-             "slots_moved": 0, "slots_gone": [],
+             "slots_moved": 0, "slots_gone": [], "names_maybe_renamed": set(),
              "renamed_anims": [], "names_by_renamed_index": {},
              "seqlist": {},
              "dup_models": dup_models, "copies_of_picked": copies_of_picked,
@@ -14551,6 +14575,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             named, scene["slots_moved"], scene["slots_gone"] = read_materials(
                 m, source, family)
             named.update(skin_renames(d, arm_obj, set(named), is_own_copy(m)))
+        if scene["slots_gone"]:
+            scene["names_maybe_renamed"] = names_maybe_renamed(m, source)
         for ref, name in sorted(named.items()):
             if 0 <= ref < len(d.textures) and d.textures[ref].name != name:
                 scene["renamed_materials"].append((d.textures[ref].name, name))
