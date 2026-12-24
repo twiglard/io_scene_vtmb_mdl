@@ -689,7 +689,7 @@ def _bind_added(cl, entries):
     cl["data"] = bytes(data)
 
 
-def _promote_added(cl, carry, meshes, newof, at_particles):
+def _promote_added(cl, carry, meshes, newof, at_particles, on_rigid=()):
     """([(mesh, vertex)] of the added vertices that become particles, {why: count} of those
     that touch cloth and stay rigid) -- the user's decision 16.
 
@@ -698,7 +698,7 @@ def _promote_added(cl, carry, meshes, newof, at_particles):
     rigid unreported, which is any addition outside the cloth. A promoted vertex has to sit
     in a triangle whose every corner is cloth or promoted, or it would be a particle in no
     face and nothing would tie it to the sheet. The added vertices in `at_particles`, which
-    `_added_at_particles` made, are cloth already.
+    `_added_at_particles` made, are cloth already, and those in `on_rigid` stay rigid unreported.
     """
     if carry is None:
         return [], {}
@@ -725,7 +725,8 @@ def _promote_added(cl, carry, meshes, newof, at_particles):
                 col_of[(k, j)] = at_particles[(k, j)][0]
                 continue
             if o is None:
-                added.append((k, j))
+                if (k, j) not in on_rigid:
+                    added.append((k, j))
                 continue
             c = data[own_at + o] if o < old_n else 0xff
             if c in alive and \
@@ -894,7 +895,7 @@ def _promoted_bind(cl, meshes, promote, bound, keep, pos, newoff_of, flips, file
 
 
 def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=None,
-                   old_vb=None):
+                   old_vb=None, rigid_sources=()):
     """The model's row-0 cloth object regenerated for the survivors of a geometry edit.
 
     Where nothing was deleted and the drawn triangles are still the faces, the per-vertex arrays
@@ -904,9 +905,9 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     anchor, no vertex row 0 binds and no face, `_carry_cloth` keeps the row-0 objects and says
     so with {"carried": True, ...}.
     Otherwise a dict of what the regeneration dropped and, under "promoted", how many added
-    vertices `_promote_added` made particles. Added vertices touching cloth and drawn rigidly
-    come back as "rigid" and "why" on any of the three. The faces of a mirrored mesh are turned
-    over first.
+    vertices `_promote_added` made particles, with the number of cloth faces that have one of
+    them under "promoted_faces". Added vertices touching cloth and drawn rigidly come back as
+    "rigid" and "why" on any of the three. The faces of a mirrored mesh are turned over first.
 
     Which vertices simulate is a per-vertex authored fact with no scene representation, so
     the particle set comes from the file's own binding and never from the mesh: the 84
@@ -920,7 +921,8 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     +0x34 is a per-vertex authored fact the scene holds as an attribute, so a rebuild reading
     the donor's would discard an edit made in the same session as the geometry one.  `sources` is
     the scene vertex each written one comes from, in the same order, or None.  `cloth_tris` is
-    each mesh's triangles for the face list, where they differ from the drawn ones.
+    each mesh's triangles for the face list, where they differ from the drawn ones. An added
+    vertex that comes from one of `rigid_sources` stays rigid.
     `old_vb` is the file's vertices, or None.  With it, a bit the file's vertex had is changed
     where the written normal is on the other side of the cloth.
     """
@@ -933,7 +935,9 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     newof, pos_all, newoff_of = _cloth_vertex_map(was, carry, meshes)
     newof = _anchor_on_copies(cl, was, newof)
     at_particles = _added_at_particles(cl, carry, meshes, newof, newoff_of, sources)
-    promote, rigid = _promote_added(cl, carry, meshes, newof, at_particles)
+    on_rigid = {(k, j) for k in range(len(meshes)) for j in range(len(meshes[k][1]))
+                if sources[newoff_of[k] + j] in rigid_sources} if sources else ()
+    promote, rigid = _promote_added(cl, carry, meshes, newof, at_particles, on_rigid)
     for_faces = meshes if cloth_tris is None else [
         (material, verts, tris) for (material, verts, _drawn), tris in zip(meshes, cloth_tris)]
     in_row0, file_data = _row0_particles(cl, carry, meshes, at_particles), cl["data"]
@@ -1033,7 +1037,9 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     mr.extra["cloth"] = cloth_mod.region(cloth_mod.pack(c), c.numparticles, full)
     counts["rows"] = cl["rows"] - 1
     if promote:
+        promoted = {p for _k, _v, p, _flip in added["bound"]}
         counts["promoted"] = len(promote)
+        counts["promoted_faces"] = sum(not promoted.isdisjoint(f) for f in added["faces"])
     return _with_rigid(counts, rigid)
 
 
@@ -3631,7 +3637,7 @@ def set_model_name(d, bi, mi, name):
 
 
 def cloth_rebuild_stop(d, bi, mi, meshes, carry=None, flips=None, sources=None,
-                       cloth_tris=None):
+                       cloth_tris=None, rigid_sources=()):
     """(site, text) for what stops `replace_model`'s cloth rebuild with these arguments, or
     None. The rebuild runs on a copy of the binding, so a caller can keep the file's mesh."""
     mr = d.bodyparts[bi].kids[mi]
@@ -3644,14 +3650,16 @@ def cloth_rebuild_stop(d, bi, mi, meshes, carry=None, flips=None, sources=None,
                                           slots=list(cl["slots"]))})
     was = [struct.unpack_from("<2i", x.raw, 0x08) for x in mr.kids]
     try:
-        _rebuild_cloth(probe, was, carry, meshes, flips, sources, cloth_tris)
+        _rebuild_cloth(probe, was, carry, meshes, flips, sources, cloth_tris,
+                       rigid_sources=rigid_sources)
     except _ClothStop as e:
         return e.site, str(e)
     return None
 
 
 def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
-                  carry=None, flips=None, place=None, sources=None, cloth_tris=None):
+                  carry=None, flips=None, place=None, sources=None, cloth_tris=None,
+                  rigid_sources=()):
     """Rewrite one existing model's geometry, keeping everything else its records carry.
 
     `meshes` is `add_model`'s -- [(material, verts, faces), ...] -- one entry per mesh the
@@ -3670,7 +3678,8 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
     through the map, so a delete keeps the file's own numbering for every survivor.
 
     `flips` is the scene's cloth normal flip per written model-local vertex, passed through
-    to the cloth rebuild, as `sources` and `cloth_tris` are; None keeps the bit the file carries.
+    to the cloth rebuild, as `sources`, `cloth_tris` and `rigid_sources` are; None keeps the bit
+    the file carries.
 
     `place` is the 4x4 `placed` baked into the object, which turns the donor's tangents
     under the ones the edit did not reach -- see `retangent_block` -- and its flex records.
@@ -3728,7 +3737,7 @@ def replace_model(d, bi, mi, meshes, keep_center=True, donor_tris=None,
         offset += len(verts)
         faces.append(list(tris))
     cloth = _rebuild_cloth(mr, was, carry, meshes, flips, sources, cloth_tris,
-                           old_vb if old_ft == 0 else None)
+                           old_vb if old_ft == 0 else None, rigid_sources)
     mr.extra["verts"] = bytes(vb)
     mr.extra["tangents"] = bytes(tb)
     # 44-byte records are filetype 0 whatever the donor was: 1 and 2 carry no weight or

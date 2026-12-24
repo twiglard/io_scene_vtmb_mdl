@@ -106,6 +106,9 @@ HOME_UV_KEY = "vtmb_orig_uv"
 TAG_CHECK_ATTR = "vtmb_orig_check"
 # The particle stamp of each file vertex, under `cloth.nth_cloth_name`'s names.
 HOME_PARTICLE_KEY = "vtmb_orig_particle"
+# 1 on each face that is one of the file's cloth faces, -1 on every other face of the file and 0
+# on a face made since. A face cut from another copies its number.
+FACE_ATTR = "vtmb_cloth_face"
 DIGEST_KEY = "vtmb_mdl_sha256"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
 # export wrote elsewhere since the file the armature came from was last written.
@@ -3770,6 +3773,10 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         for j, (b, _home) in enumerate(flat if runs is not None else ()):
             if b is not None:
                 copies[b].append(j)
+        if me.attributes.get("vtmb_cloth_particle") is not None:
+            blender_import.stamp_cloth_faces(me, [
+                {b for b, js in copies.items() if not vs.isdisjoint(js)}
+                for vs in blender_import.vertices_by_cloth(mo)])
         for nth in range(sum(c.row == 0 for c in mo.cloths)):
             stamps, side = (scratch_mod._point_ints(me, cloth_mod.nth_cloth_name(name, nth))
                             for name in ("vtmb_cloth_particle", "vtmb_cloth_side"))
@@ -5420,8 +5427,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                        for t in f], vertex, at_place))
         cloth_tris = [[tuple(j - i for j in next(alike)) for _t in f]
                       for i, (_slot, _v, f) in zip(starts, runs)]
+    rigid_sources = scratch_mod.vertices_on_rigid_faces(obj.data)
     stop = None if drop_cloth else build_mod.cloth_rebuild_stop(
-        d, bi, mi, meshes, carry if kept else None, flips, vertex, cloth_tris)
+        d, bi, mi, meshes, carry if kept else None, flips, vertex, cloth_tris, rigid_sources)
     if stop is not None:
         asked = "%s: %s" % (obj.name, stop[1])
         choices = [("keep", "Keep the file's mesh",
@@ -5466,7 +5474,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     faces, edits["tangents"], flex, edits["cloth"] = build_mod.replace_model(
         d, bi, mi, meshes, donor_tris=donor_tris,
         carry=carry if kept else None, flips=flips, place=place, sources=vertex,
-        cloth_tris=cloth_tris)
+        cloth_tris=cloth_tris, rigid_sources=rigid_sources)
     # The emptied meshes' records leave with them, and those of a vertex another mesh draws
     # are written there.
     drawn = set(vertex)
@@ -9341,8 +9349,18 @@ def cloth_pin_set(obj, pv, npart, nth=0):
     # A seam's other copies of a pinned anchor stand where it does and pin nothing more.
     place = {v: tuple(round(c, 5) for c in obj.data.vertices[v].co) for v in members}
     at = set(place[v] for v in members if v in anchors)
-    return (set(anchors[v] for v in members if v in anchors),
-            sorted(v for v in members - set(anchors) if place[v] not in at))
+    out = set(anchors[v] for v in members if v in anchors)
+    others = sorted(v for v in members - set(anchors) if place[v] not in at)
+    # A particle that an edit added has whichever copy was written first as its anchor, and
+    # copies of one vertex are up to 2e-4 apart in the shipped files.
+    vs, unread = obj.data.vertices, set(others)
+    tree = scratch_mod.kdtree_of([vs[v].co for v in others])
+    for v, q in anchors.items():
+        near = {others[i] for _co, i, _d in tree.find_range(vs[v].co, 2e-4)} if v < len(vs) else ()
+        if near:
+            out.add(q)
+            unread -= near
+    return out, sorted(unread)
 
 
 def _faces_wound_alike(windings):

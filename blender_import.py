@@ -1369,6 +1369,26 @@ def cloth_particle_stamps(model, nvert, nth=0):
     return out
 
 
+def vertices_by_cloth(model):
+    """The vertices that each cloth object of row 0 moves, one set per object."""
+    out = {}
+    for e in model.meshes:
+        for v, (col, _p, _flip) in (e.clothbind[0] if e.clothbind else {}).items():
+            out.setdefault(col, set()).add(e.vertexoffset + v)
+    return list(out.values())
+
+
+def stamp_cloth_faces(me, by_cloth):
+    """`FACE_ATTR` on each face of `me` that has no number yet, `by_cloth` holding the vertices
+    of `me` that each cloth object moves."""
+    att = me.attributes.get(export_mod.FACE_ATTR)
+    if att is None:
+        att = me.attributes.new(export_mod.FACE_ATTR, "INT", "FACE")
+    for p, x in zip(me.polygons, att.data):
+        if not x.value:
+            x.value = 1 if any(vs.issuperset(p.vertices) for vs in by_cloth) else -1
+
+
 def cloth_side_stamps(me, particles, faces, flips):
     """Per vertex of the mesh `me`, 0 where `particles` has None for it, else 1 where a triangle
     drawing it is wound as one of the cloth's `faces` and -1 where it is on the back of a
@@ -1480,6 +1500,8 @@ def _stamp_cloth(obj, model, verts, nth=0):
         stamps = cloth_particle_stamps(model, nvert, nth)
         att.data.foreach_set("value", stamps)
         obj[named(export_mod.HOME_PARTICLE_KEY)] = stamps
+        if not nth:
+            stamp_cloth_faces(obj.data, vertices_by_cloth(model))
         att = obj.data.attributes.new(named("vtmb_cloth_side"), "INT", "POINT")
         att.data.foreach_set("value", cloth_side_stamps(
             obj.data, [bound.get(i) for i in range(nvert)], c.faces, flips))

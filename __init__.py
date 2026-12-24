@@ -3197,9 +3197,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, c in mesh["cloth_promoted"]:
             n = c["promoted"]
             self.report({"WARNING"},
-                        "%s: %d added vert%s became cloth particles and the cloth was "
-                        "regenerated around them, which dropped %s. Spawn it before "
-                        "believing it" % (name, n, "ex" if n == 1 else "ices", _cloth_lost(c)))
+                        "%s: %d added vert%s became cloth particles, in %d triangle%s of the "
+                        "cloth, and the cloth was regenerated around them, which dropped %s. "
+                        "Spawn it before believing it"
+                        % (name, n, "ex" if n == 1 else "ices", c["promoted_faces"],
+                           "" if c["promoted_faces"] == 1 else "s", _cloth_lost(c)))
         for name, n in ([(name, c.get("unpinned"))
                          for name, c in mesh["cloth_rebuilt"] + mesh["cloth_promoted"]]
                         + [(e["object"], e["unpinned"]) for e in r.get("cloth_edits") or ()]):

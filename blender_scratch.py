@@ -950,10 +950,22 @@ def flip_flags(obj, origins, nth=0):
     return [bool(per_vertex[vi]) for vi in origins]
 
 
+def vertices_on_rigid_faces(me):
+    """The vertices whose every face is, or was cut from, one that the file draws rigidly."""
+    att = me.attributes.get(export_mod.FACE_ATTR)
+    if att is None or att.domain != "FACE":
+        return set()
+    rigid, others = set(), set()
+    for p, x in zip(me.polygons, att.data):
+        (rigid if x.value < 0 else others).update(p.vertices)
+    return rigid - others
+
+
 def stamped_particles(obj, nth=0):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
-    and None for one an edit added. A vertex merged from several at one place of the file has
-    the particle there. None for a mesh no import with cloth made."""
+    or an edit added among `vertices_on_rigid_faces`, and None for another one it added. A
+    vertex merged from several at one place of the file has the particle there. None for a mesh
+    no import with cloth made."""
     stamps = _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
     tags, home = stamped_tags(obj.data), obj.get("vtmb_orig_co")
     if stamps is None or tags is None or home is None:
@@ -970,7 +982,8 @@ def stamped_particles(obj, nth=0):
                 abs(a - b) for a, b in zip(v.co, home[o * 3:o * 3 + 3])) <= HOME_TOL)
 
     # An added vertex has the mean of its neighbours' numbers, which names another particle.
-    out = [s if not s or is_original(v, o) else None
+    rigid = vertices_on_rigid_faces(obj.data)
+    out = [s if not s or is_original(v, o) else 0 if v.index in rigid else None
            for v, o, s in zip(obj.data.vertices, tags, stamps)]
     in_file = obj.get(cloth_mod.nth_cloth_name(export_mod.HOME_PARTICLE_KEY, nth)) or ()
     if len(in_file) * 3 == len(home):
