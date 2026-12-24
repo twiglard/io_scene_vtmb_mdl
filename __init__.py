@@ -4137,13 +4137,15 @@ def _unresolved(context, arm_obj, filepath, includes, cdtextures):
 
     Anchored on the model the armature came from rather than on where it is being saved:
     an export usually goes somewhere outside the install, and rooting on that would find
-    no content and then have nothing to say. Silence with no root at all would read as
+    no content and then have nothing to say. Its tree is only looked in last, for the
+    `.vmt` files the export writes. Silence with no root at all would read as
     "everything resolves", so only a lookup that really ran is reported.
     """
     game_root, mods, extract = _prefs(context)
     roots = paths.roots(arm_obj.get("vtmb_source") or filepath, game_root, mods, extract)
     if not roots:
         return {}
+    roots = [*roots, paths.content_root(filepath) or os.path.dirname(filepath)]
     bad = blender_import.missing_paths(
         blender_import.Content(roots), includes, cdtextures,
         blender_panel.scene_material_names(context, arm_obj))
@@ -4746,13 +4748,6 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                      "action being written carries and were left out: %s"
                         % (len(r["seqs_skipped"]), r["seqs_imported"],
                            blender_export.listed(r["seqs_skipped"])))
-        unresolved = _unresolved(
-            context, obj, self.filepath,
-            blender_scratch.scene_includes(obj) if self.chain else (),
-            paths.cdtexture_list(self.cdtexture))
-        for kind, bad in sorted(unresolved.items()):
-            self.report({"WARNING"}, "%d %s resolve against nothing and will not draw: %s"
-                        % (len(bad), kind, blender_export.listed(bad)))
         nf = r.get("flexes") or 0
         if nf or r.get("flex_controllers") or r.get("eyeballs") or r.get("mouths"):
             self.report({"INFO"}, "%d flex%s over %d vertex record%s from the shape keys, "
@@ -4799,6 +4794,14 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                 self.report({"INFO"}, "%d material%s: %s%s"
                             % (len(mats), "" if len(mats) == 1 else "s",
                                blender_export.listed(mats), said))
+        # After the .vmt files of new materials are written.
+        unresolved = _unresolved(
+            context, obj, self.filepath,
+            blender_scratch.scene_includes(obj) if self.chain else (),
+            paths.cdtexture_list(self.cdtexture))
+        for kind, bad in sorted(unresolved.items()):
+            self.report({"WARNING"}, "%d %s resolve against nothing and will not draw: %s"
+                        % (len(bad), kind, blender_export.listed(bad)))
         for line in _cloth_bumps(context, obj, self.filepath):
             self.report({"WARNING"}, line)
         for line in _expression_key_warnings(context, obj, self.filepath):
