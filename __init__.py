@@ -1049,6 +1049,20 @@ def _report_scaling_object(op, names, written):
         op.report({"WARNING"}, blender_export.scaled_motion_text(written))
 
 
+def _report_scaled_armature(op, arm_obj, scaling_actions):
+    """Warn of a scale of the armature object that no action of `scaling_actions` keys."""
+    scale = arm_obj.matrix_world.to_scale()
+    if scaling_actions or all(abs(x - 1.0) <= 1e-4 for x in scale):
+        return
+    op.report({"WARNING"}, "not written: the scale of the armature %r in Object mode, %s. The file "
+                           "has the model without it. To write it, select the armature and its "
+                           "meshes and use Object > Apply > Scale%s. Blender leaves the location "
+                           "keys of the actions at their old size"
+              % (arm_obj.name, " x ".join("%g" % round(x, 4) for x in scale),
+                 "" if getattr(op, "write_positions", True)
+                 else ", and export with Positions ticked"))
+
+
 def _report_unwritable(op, names):
     if names:
         op.report({"WARNING"}, "not written: %s" % blender_export.unwritable_text(names))
@@ -2919,6 +2933,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_unkeyed_pose(self, r.get("unkeyed_pose"))
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
+        _report_scaled_armature(self, obj, r.get("scaling_object"))
         _report_unwritable(self, r.get("unwritable"))
         lost = list(r.get("lost_curves") or ())
         if target == ALL or self.add_new and target == NONE:
@@ -4623,6 +4638,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_include_markers(self, obj)
         _report_moving_object(self, r.get("moving_object"))
         _report_scaling_object(self, r.get("scaling_object"), r.get("scaled_motion"))
+        _report_scaled_armature(self, obj, r.get("scaling_object"))
         _report_unwritable(self, r.get("unwritable"))
         _report_curves_of_renamed_bones(
             self, r["lost_curves"] + _lost_curves_of_actions_left_out(obj), r["unsure_curves"])
