@@ -5720,8 +5720,16 @@ def actions_made_here(arm_obj):
 
 
 def skipped_actions(arm_obj, source):
-    """The armature's actions an export of `source` leaves out, by `from_another_file`."""
-    return [a for a in armature_actions(arm_obj) if from_another_file(a, source)]
+    """The actions an export of `source` leaves out, by `from_another_file`: those the armature
+    plays, then the ones of its import that were edited and that it does not play."""
+    from . import blender_import
+    if arm_obj is None:
+        return []
+    played, own = armature_actions(arm_obj), arm_obj.get(blender_import.IMPORT)
+    return [a for a in played if from_another_file(a, source)] + [
+        a for a in bpy.data.actions
+        if a.get(blender_import.IMPORT) == own and a not in played
+        and from_another_file(a, source) and is_imported_for(a, arm_obj) and is_edited(a)]
 
 
 def _include_dest(inc, source, content):
@@ -5741,7 +5749,8 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
     """Writes each action an export of `source` skips into the include it was imported from,
     animations only: poses by bone name, the include's animation names kept, no armature
     stash read. [(include, [(animation, action)], why not written or None)]. `emitted` is
-    what `emit_include_actions` returned for these arguments, written instead of emitting."""
+    what `emit_include_actions` returned for these arguments, written instead of emitting.
+    Each action written counts as unedited from then on."""
     rows, files = emitted if emitted is not None else emit_include_actions(
         context, arm_obj, source, scale, content, root_motion, root_motion_in_keys)
     if not files:
@@ -5751,9 +5760,44 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
             os.makedirs(os.path.dirname(dest), exist_ok=True)
         write_files(files)
     except (OSError, SceneRefused) as exc:
-        return [(dest, [], str(exc)) if wrote else (dest, wrote, why)
-                for dest, wrote, why in rows]
+        return [(dest, [], _with_actions(str(exc), (a for _n, a in wrote))) if wrote
+                else (dest, wrote, why) for dest, wrote, why in rows]
+    for _dest, wrote, _why in rows:
+        for _anim, name in wrote:
+            act = bpy.data.actions[name]
+            act[FILE_DIGEST] = action_digest(act)
     return rows
+
+
+def _with_actions(why, names):
+    return "%s, since %s" % (listed(names), why)
+
+
+def _include_claimant(claim, anim_name, played):
+    """(the action of `claim` to write over the include's animation, why each other one is not
+    written). A played one goes first, and a copy is no edit of the animation while the action
+    it was copied from is in the blend."""
+    def original(act):
+        alike = [act, *(a for a in bpy.data.actions if is_copy_of(a, act))]
+        # The import puts the include's name before the animation's.
+        return first_of_copies(alike, next(
+            (a.name for a in alike if a.name.rpartition("|")[2] == anim_name), anim_name))
+
+    first = [a for a in claim if a in played] or [a for a in claim if original(a) == a]
+    if len(first) > 1:
+        return None, ["%s claims %s with %d others" % (a.name, anim_name, len(first) - 1)
+                      for a in first]
+    act = first[0] if first else None
+    why = []
+    for a in claim:
+        if a != act and original(a) == a:
+            why.append("%s is left out, since %s, which the armature plays, takes %s"
+                       % (a.name, act.name, anim_name))
+        elif a != act:
+            why.append("%s is a copy of %s, and an include gets no new animation. Copy into "
+                       "this model, in Object Data > VTMB animations, makes one that this "
+                       "model gets" % (a.name, original(a).name))
+    return act, why
 
 
 def is_made_in_place(path, travel):
@@ -5829,34 +5873,40 @@ def _fitting_movements(anim, path, in_keys, is_whole_action):
 
 
 def emit_include_actions(context, arm_obj, source, scale, content=None, root_motion="keep",
-                         root_motion_in_keys=True):
+                         root_motion_in_keys=True, actions=None):
     """`write_include_actions`'s rows and [(include path, bytes)], writing nothing, so a
-    question any include raises comes before any file is written."""
-    groups = {}
-    for act in skipped_actions(arm_obj, source):
+    question any include raises comes before any file is written. `actions` are the ones to
+    write, all of `skipped_actions` by default."""
+    groups, played = {}, armature_actions(arm_obj)
+    for act in skipped_actions(arm_obj, source) if actions is None else actions:
         groups.setdefault(act["vtmb_source"], []).append(act)
     out, files = [], []
     with ActionSampler(context, arm_obj) as sampler:
         for inc, acts in sorted(groups.items()):
             dest = _include_dest(inc, source, content)
+            names_acts = [a.name for a in acts]
             try:
                 # A loose copy an earlier export wrote shadows the pack, as it does in the engine.
                 path, blob = content.find(inc.split("!", 1)[1]) if "!" in inc else (inc, None)
                 m = mdl_mod.Mdl(path or inc, blob)
             except (mdl_mod.UnreadableFile, TypeError) as exc:
-                out.append((inc, [], "it cannot be read: %s" % getattr(exc, "reason", exc)))
+                out.append((inc, [], _with_actions(
+                    "it cannot be read: %s" % getattr(exc, "reason", exc), names_acts)))
                 continue
             if dest is None:
-                out.append((inc, [], "it is in a pack and no content root holds %s"
-                            % os.path.basename(source)))
+                out.append((inc, [], _with_actions(
+                    "it is in a pack and no content root holds %s" % os.path.basename(source),
+                    names_acts)))
                 continue
             try:
                 bad = verify_writer(bytes(m.d), m.path)
             except mdl_mod.UnreadableFile as exc:
-                out.append((inc, [], "it cannot be read: %s" % exc.reason))
+                out.append((inc, [], _with_actions(
+                    "it cannot be read: %s" % exc.reason, names_acts)))
                 continue
             if bad:
-                out.append((inc, [], "the writer does not reproduce it: %s" % listed(bad, "; ")))
+                out.append((inc, [], _with_actions(
+                    "the writer does not reproduce it: %s" % listed(bad, "; "), names_acts)))
                 continue
             names = [a.name for a in m.anims]
             slots = {}
@@ -5864,13 +5914,13 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 slots.setdefault(stamped_index(names, act), []).append(act)
             edits, wrote, why = {}, [], []
             for index, claim in sorted(slots.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
-                if index is None or len(claim) > 1:
-                    why += ["%s claims %s" % (a.name, "no animation" if index is None
-                                              else "%s with %d others" % (names[index],
-                                                                          len(claim) - 1))
-                            for a in claim]
+                if index is None:
+                    why += ["%s claims no animation" % a.name for a in claim]
                     continue
-                act = claim[0]
+                act, others = _include_claimant(claim, names[index], played)
+                why += others
+                if act is None:
+                    continue
                 if not sampler.assign(act):
                     why.append(unwritable_text([act.name]))
                     continue

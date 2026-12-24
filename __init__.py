@@ -2298,6 +2298,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             m.exported_armature = obj
             matched, unwritten, addable = blender_export.match_actions(m, src, obj)
             adds = _new_animations(self, obj, addable) if self.add_new else []
+            skipped = blender_export.skipped_actions(obj, src) if target != NONE else []
             ad = obj.animation_data
             act = ad.action if ad else None
             if target not in (ALL, NONE) and act is None:
@@ -2318,7 +2319,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             elif target == ALL:
                 actions = matched
                 appending = self.add_new
-                if not actions and not adds:
+                if not actions and not adds and not (skipped and self.chained_actions == "WRITE"):
                     got = blender_export.ask(
                         "no_action_matches_animation", None,
                         "no action shares a name with an animation of %s%s"
@@ -2415,12 +2416,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 self.missing_vtx, "ask" if self.options.is_invoke
                 or "missing_vtx" in blender_export.answers else "keep")
             chained_actions = self.chained_actions.lower()
+            played = blender_export.armature_actions(obj)
+            # Beside a Replace of one action, an edited one that nothing plays is only named.
+            into_includes = [a for a in skipped if target == ALL or a in played]
             if chained_actions == "ask" and target != NONE and (
                     self.options.is_invoke or "chained_actions" in blender_export.answers):
-                skipped = blender_export.skipped_actions(obj, src)
                 chained_actions = (blender_export.ask(
-                    "chained_actions", None, _chained_actions_text(skipped, src),
-                    CHAINED_ACTIONS_CHOICES) if skipped else "skip")
+                    "chained_actions", None, _chained_actions_text(into_includes, src),
+                    CHAINED_ACTIONS_CHOICES) if into_includes else "skip")
             included = None
             if target != NONE and chained_actions == "write":
                 # Before the main file is written, so the export an include's answer reruns
@@ -2429,7 +2432,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     context, obj, src, arm_scale,
                     content=blender_import.Content(paths.roots(src, *_prefs(context))),
                     root_motion=self.root_motion,
-                    root_motion_in_keys=self.root_motion_in_keys)
+                    root_motion_in_keys=self.root_motion_in_keys, actions=into_includes)
             one = target not in (ALL, NONE)
             with blender_export.placed(objs, obj, _mesh_fields(self)) as moved:
                 r = blender_export.export_actions(
@@ -2483,8 +2486,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             _report_unclear_owner(self, obj)
         if target == ACTIVE:
             _report_copy_over_original(self, m, actions, matched)
+        written = set(actions.values()) | set(adds)
         if target != NONE:
-            written = set(actions.values()) | set(adds)
             _report_ignored_strips(self, obj, written)
             if target != ALL:
                 _report_one_action_only(
@@ -2494,9 +2497,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             if chained_actions == "write":
                 _report_includes(self, blender_export.write_include_actions(
                     context, obj, src, arm_scale, emitted=included))
-            else:
-                _report_skipped(self, [a for a in blender_export.skipped_actions(obj, src)
-                                       if a not in written], src)
+                written |= set(into_includes)
+        _report_skipped(self, [a for a in skipped if a not in written], src)
         _report_include_markers(self, obj, donor=True)
         mesh = r["mesh"]
         _report_restored_normals(self, objs)
