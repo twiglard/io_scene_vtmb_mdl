@@ -5929,13 +5929,25 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         choices = [("keep", "Keep the file's mesh",
                     "%s's model is written as the file has it, with its cloth binding, and "
                     "the rest as the scene has it" % obj.name)]
+        cols = mr.extra["cloth"]["cols"]
+        remake = bool(stop[0] == "cloth_table_wider_than_one_column" and remake_cloth
+                      and obj.get("vtmb_cloth") and all(
+                          scratch_mod.stamped_particles(obj, number) is not None
+                          for number in scratch_mod.numbers_of_file_cloths(obj, cols)))
         asked = _offer_rebuild_within_vertex_limit(asked, choices, (
+            "rebuild", "Rebuild it with its cloth",
+            "%s's model is rebuilt from the scene, and each cloth that the mesh still has is "
+            "made again from its faces, pin group and settings" % obj.name) if remake else (
             "rebuild", "Rebuild it without cloth",
-            "%s's model is rebuilt from the scene, and the file then lacks its cloth binding. "
-            "The collision capsules and spheres stay" % obj.name), meshes)
+            "%s's model is rebuilt from the scene, and the file then lacks %s. "
+            "The collision capsules and spheres stay"
+            % (obj.name, "its cloth binding" if cols == 1 else
+               "all %d cloths of it, those that nobody edited too" % cols)), meshes)
         if ask(stop[0], obj.name, asked, choices) == "keep":
             return None
-        drop_cloth = True
+        drop_cloth = not remake
+        if remake:
+            mr.extra["cloth"] = None
     # After every question, since the file's mesh is kept with its flexes.
     if are_flexes_rewritten and not kept:
         build_mod.clear_flexes(d, bi, mi)

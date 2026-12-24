@@ -963,8 +963,8 @@ def _rebuild_cloth(mr, was, carry, meshes, flips=None, sources=None, cloth_tris=
     if cl["cols"] != 1:
         raise _ClothStop(
             "cloth_table_wider_than_one_column",
-            "this model's cloth table is %d columns wide and a rebuild emits one. "
-            "1 of the 60 shipped carriers is wider" % cl["cols"])
+            "this model has %d cloths, and an export can fit the file's cloth to a mesh whose "
+            "cloth was edited only where the model has one" % cl["cols"])
     at = dict(cl["slots"]).get(0)
     if at is None:
         raise _ClothStop("cloth_table_without_row_0_object",
