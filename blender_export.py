@@ -12460,6 +12460,8 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
         moves["src_of"] = [(r, str(x["src"])) for r, x in pairs if x.get("src") is not None]
     at = {id(r): k for k, r in enumerate(d.seqs)}
     want = [at[id(r)] for r in recs if r is not None]
+    if any(x.get("moved") for _r, x in added):
+        want += [at[id(r)] for r, _x in added]
     if is_any_new or want != sorted(want):
         moves["reordered"] = build_mod.reorder_sequences(
             d, want + [k for k in range(len(d.seqs)) if k not in want])

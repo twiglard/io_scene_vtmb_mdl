@@ -5113,11 +5113,14 @@ class VTMB_OT_move_sequence(bpy.types.Operator):
             self.report({"ERROR"}, "sequence %d is already %s of %d"
                         % (k, "first" if self.up else "last", len(stash)))
             return {"CANCELLED"}
-        if stash[k].get("new") or stash[j].get("new"):
+        if bool(stash[k].get("new")) != bool(stash[j].get("new")):
             self.report({"ERROR"}, "a sequence the scene added is appended by the export, "
                                    "so it cannot be moved before one the file has")
             return {"CANCELLED"}
         was_first = _first_sequences(arm_obj, stash)
+        if stash[k].get("new"):
+            # An export without a donor orders added sequences by their animations otherwise.
+            stash[k]["moved"] = stash[j]["moved"] = 1
         stash[k], stash[j] = stash[j], stash[k]
         _write_changed_order(arm_obj, stash, was_first)
         self.report({"INFO"}, "sequence %r is now %d of %d"
