@@ -2363,8 +2363,9 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
         # sequence claimed no activity, and that is a value, not a gap for the
         # dialog to fill.
         label = act.name if any(r.name == names[act] for r in d.seqs) else names[act]
-        build_mod.add_sequence(d, label, a, act.get("vtmb_activity", activity),
-                               int(act.get("vtmb_seq_flags", 0)))
+        k = build_mod.add_sequence(d, label, a, act.get("vtmb_activity", activity),
+                                   int(act.get("vtmb_seq_flags", 0)))
+        src_of.append((d.seqs[k], export_mod.src_of_new_sequence(arm_obj, act)))
     # Sequence 0 is the one a prop plays by itself. Only Move sequence may change it, and an
     # added event must not.
     if (seqs["added"] and seqs["added"] == seqs["written"]

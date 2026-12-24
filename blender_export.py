@@ -134,6 +134,9 @@ NO_SEQUENCE_KEY = "vtmb_actions_without_sequence"
 # of the file was written from, or "". The imported file has a row, and so has each that an
 # export in place wrote, for a backup of it.
 COPY_SEQS_KEY = "vtmb_copies_sequences"
+# On the armature, {"action", "src"} for each action whose sequence an export made by itself, until
+# the list has an entry for it, which then gets that "src".
+SRCS_OF_NEW_KEY = "vtmb_srcs_of_new_sequences"
 # On the armature, {an entry's "src": the label its sequence has in the armature's own file}, in
 # the file's order. An older version of the addon stored the labels alone, which "src" numbered.
 FILE_SEQS_KEY = "vtmb_file_sequences"
@@ -2557,12 +2560,14 @@ def stash_sequences(arm_obj, m, srcs, left=()):
     from . import blender_import
     stash = blender_import.sequence_stash(m)
     if srcs is None:
-        for key in (COPY_SEQS_KEY, "vtmb_seqs_removed", NO_SEQUENCE_KEY):
+        for key in (COPY_SEQS_KEY, "vtmb_seqs_removed", NO_SEQUENCE_KEY, SRCS_OF_NEW_KEY):
             arm_obj.pop(key, None)
     else:
         was = {str(s.get("src")): s.get("src") for s in arm_obj.get("vtmb_sequences") or ()}
         for s, src in zip(stash, srcs):
-            s["src"] = was[src] if src in was else new_sequence_src()
+            s["src"] = was[src] if src in was else src or new_sequence_src()
+        _set_srcs_of_new_sequences(arm_obj, {
+            act: src for act, src in srcs_of_new_sequences(arm_obj).items() if src not in srcs})
     arm_obj["vtmb_sequences"] = stash + [{**s, "new": 1} for s in left]
     stamp_file_sequences(arm_obj, m.d, [str(s["src"]) for s in stash], [s.label for s in m.seqs])
 
@@ -2582,6 +2587,35 @@ def stamp_file_sequences(arm_obj, data, srcs, labels):
 def new_sequence_src():
     """The `src` of a sequence that no import made."""
     return uuid.uuid4().hex
+
+
+def srcs_of_new_sequences(arm_obj):
+    """`SRCS_OF_NEW_KEY` as {action: src}."""
+    return {x["action"]: str(x["src"]) for x in arm_obj.get(SRCS_OF_NEW_KEY) or ()
+            if x.get("action")}
+
+
+def _set_srcs_of_new_sequences(arm_obj, srcs):
+    arm_obj.pop(SRCS_OF_NEW_KEY, None)
+    if srcs:
+        arm_obj[SRCS_OF_NEW_KEY] = [{"action": act, "src": src} for act, src in srcs.items()]
+
+
+def src_of_new_sequence(arm_obj, act):
+    """The `src` of the sequence that an export makes for `act`, the same at each export."""
+    srcs = srcs_of_new_sequences(arm_obj)
+    if act not in srcs:
+        srcs[act] = new_sequence_src()
+        _set_srcs_of_new_sequences(arm_obj, srcs)
+    return srcs[act]
+
+
+def take_src_of_new_sequence(arm_obj, act):
+    """The `src` for the entry that the list now gets for `act`."""
+    srcs = srcs_of_new_sequences(arm_obj)
+    src = srcs.pop(act, None)
+    _set_srcs_of_new_sequences(arm_obj, srcs)
+    return src or new_sequence_src()
 
 
 def stamp_added_sequences(arm_obj):
@@ -12392,7 +12426,7 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
                  + [x for x in stash if x.get("new")])
         head = [x for x in stash if not x.get("new")]
     removals = seq_tombstones(arm_obj)
-    recs, removed, unclaimed, unlisted = match_sequences(
+    recs, removed, unclaimed, unlisted, of_new = match_sequences(
         d, m, arm_obj, stash, removals, anim_names, renumbered or {})
     recs, recs_of_new = recs[:len(head)], recs[len(head):]
     numbers = [str(x["src"]) for x in head if x.get("src") is not None]
@@ -12483,7 +12517,8 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
     if stash or removals:
         for rec in _sequences_not_in_scene(pairs, unclaimed, unlisted, anim_names, renumbered):
             n += remove(rec, "")
-        moves["src_of"] = [(r, str(x["src"])) for r, x in pairs if x.get("src") is not None]
+        moves["src_of"] = of_new + [
+            (r, str(x["src"])) for r, x in pairs if x.get("src") is not None]
     at = {id(r): k for k, r in enumerate(d.seqs)}
     want = [at[id(r)] for r in recs if r is not None]
     if any(x.get("moved") for _r, x in added):
@@ -12669,8 +12704,8 @@ def _first_cell(entry):
 
 def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
     """(the record of `d.seqs` for each entry of `stash`, that for each of `removals`, the
-    records of no known `src`, those whose entry is neither listed nor removed). A record is
-    None where the file has none.
+    records of no known `src`, those whose entry is neither listed nor removed, (record, `src`)
+    for each of `srcs_of_new_sequences` the file has). A record is None where the file has none.
 
     `COPY_SEQS_KEY` has the `src` of each sequence of the files that this scene read or wrote,
     and another file with the labels and animations of the scene's own has them in its order. A
@@ -12742,9 +12777,17 @@ def match_sequences(d, m, arm_obj, stash, removals, anim_names, renumbered):
                 "<h", r.raw, mdl_mod.SEQ_ANIM)[0] == i), None)
 
     taken = {id(r) for r in found}
-    left = [r for r in seqs if id(r) not in taken]
+    left, of_new = [r for r in seqs if id(r) not in taken], []
+    for act, src in srcs_of_new_sequences(arm_obj).items():
+        i = renumbered.get(act.name)
+        rec = next((r for r in left if src_of[id(r)] == src or not src_of[id(r)] and (
+            _first_animation(r, anim_names) == act.name
+            or struct.unpack_from("<h", r.raw, mdl_mod.SEQ_ANIM)[0] == i)), None)
+        if rec is not None:
+            of_new.append((rec, src))
+            left = [r for r in left if r is not rec]
     return (found[:len(stash)], found[len(stash):], [r for r in left if not src_of[id(r)]],
-            [r for r in left if src_of[id(r)]])
+            [r for r in left if src_of[id(r)]], of_new)
 
 
 def _sequence_for_entry(d, m, arm_obj, x, unclaimed, anim_names, index, moves):
@@ -15710,15 +15753,17 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 if i not in cited and not has_sequence_removed(arm_obj, act)]
     scene["seqlist"]["orphans"] += [added_names[act] for i, act in new_actions.items()
                                     if i not in cited and i not in unplayed]
+    src_of = scene["seqlist"].pop("src_of")
     for i in unplayed:
         action = new_actions[i]
         label = added_names[action]
         if any(r.name == label for r in d.seqs):
             label = action.name
-        build_mod.add_sequence(d, label, i, str(action.get("vtmb_activity") or ""),
-                               int(action.get("vtmb_seq_flags") or 0))
+        k = build_mod.add_sequence(d, label, i, str(action.get("vtmb_activity") or ""),
+                                   int(action.get("vtmb_seq_flags") or 0))
+        if src_of is not None:
+            src_of.append((d.seqs[k], src_of_new_sequence(arm_obj, action)))
     scene["seqlist"]["appended"] = len(unplayed)
-    src_of = scene["seqlist"].pop("src_of")
 
     dropped = {"anim": "", "seqs": []}
     if drop:

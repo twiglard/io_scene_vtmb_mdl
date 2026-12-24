@@ -3625,8 +3625,8 @@ def _add_first_sequence(arm_obj, act, label=None):
     file_events = _file_events(act) if had and not known else []
     name = _stash_name(arm_obj, act)
     stash = [dict(x) for x in arm_obj.get("vtmb_sequences") or ()]
-    stash.append({"new": 1, "src": blender_export.new_sequence_src(), "action": act,
-                  "label": label or _first_label(arm_obj, act),
+    stash.append({"new": 1, "src": blender_export.take_src_of_new_sequence(arm_obj, act),
+                  "action": act, "label": label or _first_label(arm_obj, act),
                   "groupsize": [1, 1], "blends": [[name]], "params": [], "autolayers": [],
                   "events": _copied_events(arm_obj, act, file_events)})
     _write_stash(arm_obj, stash)
@@ -4058,12 +4058,14 @@ def drop_new_copies_uids(_scene, depsgraph):
 @bpy.app.handlers.persistent
 def drop_unused_added_actions(*_args):
     """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY`,
-    `OTHER_FILES_ANIMS_KEY` or `NO_SEQUENCE_KEY` still uses, as it does one that nothing uses."""
+    `OTHER_FILES_ANIMS_KEY`, `NO_SEQUENCE_KEY` or `SRCS_OF_NEW_KEY` still uses, as it does one
+    that nothing uses."""
     added = [x for obj in bpy.data.objects if obj.library is None
              for rows in (*(row.get("added") or ()
                             for row in obj.get(blender_export.COPY_ANIMS_KEY) or ()),
                           obj.get(blender_export.OTHER_FILES_ANIMS_KEY) or (),
-                          obj.get(blender_export.NO_SEQUENCE_KEY) or ())
+                          obj.get(blender_export.NO_SEQUENCE_KEY) or (),
+                          obj.get(blender_export.SRCS_OF_NEW_KEY) or ())
              for x in rows if x.get("action")]
     num_uses = collections.Counter(x["action"] for x in added)
     for x in [x for x in added if x["action"].users <= num_uses[x["action"]]]:
