@@ -8437,6 +8437,21 @@ def _vertices_on_back(corners, vertex, of):
     return {vi for vi in parent if root(vi) in back}
 
 
+def _find_by_position(at):
+    """A function from a position to the value `at`, {position: value}, has within `HOME_TOL`
+    of it, or None. Copies of one vertex are up to 2e-4 apart in the shipped files."""
+    from . import blender_scratch as scratch_mod
+    tree, values = mathutils.kdtree.KDTree(len(at)), list(at.values())
+    for i, p in enumerate(at):
+        tree.insert(p, i)
+    tree.balance()
+
+    def find(co):
+        _co, i, d = tree.find(co)
+        return None if i is None or d > scratch_mod.HOME_TOL else values[i]
+    return find
+
+
 def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     """The cloth object the scene's Cloth box asks for, put on a written model that has none.
 
@@ -8470,14 +8485,16 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     # On every shipped model the cloth binds each vertex at a free particle's place, but only
     # some of those at a pin's.
     pin_places = set(place[vi] for vi in members)
-    free_at = {place[vi]: stamps[vi] for vi in vertex
-               if stamps and stamps[vi] and place[vi] not in pin_places}
+    not_free = {0, None, *(stamps[vi] for vi in members if stamps)}
+    free_at = _find_by_position({
+        place[vi]: stamps[vi] for vi in vertex
+        if stamps and stamps[vi] not in not_free and place[vi] not in pin_places})
     on_cloth = scratch_mod.vertices_on_any_cloth(obj)
 
     def key_of(vi):
         stamp = stamps and stamps[vi]
         if stamp == 0 and vi not in on_cloth:
-            stamp = free_at.get(place[vi], 0)
+            stamp = free_at(place[vi]) or 0
         return place[vi] if stamp is None else stamp or ("rigid",) + place[vi]
 
     at = {}
@@ -8496,6 +8513,15 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
         # On all 58 shipped models with a .dx80.vtx, a face is the cloth's when each corner is
         # a particle that is free or shares a face with a free one.
         rigid = set(p for k, p in at.items() if isinstance(k, tuple) and k[0] == "rigid")
+        pin_at = _find_by_position({place[vi]: p for vi, p in zip(vertex, of)
+                                    if p in pinned and p not in rigid})
+        for t in corners:
+            # A pin that had no free neighbour in the file can have unbound copies.
+            if any(of[j] not in pinned and of[j] not in rigid for j in t):
+                for j in t:
+                    if of[j] in rigid and vertex[j] not in on_cloth:
+                        p = pin_at(place[vertex[j]])
+                        of[j] = of[j] if p is None else p
         corners = [t for t in corners if not any(of[j] in rigid for j in t)]
         moved = set(of[j] for t in corners if any(of[j] not in pinned for j in t) for j in t)
         # A cloth the user deleted can leave faces between pins that never moved anything.
@@ -9260,13 +9286,17 @@ def cloth_at_freed_pins(obj, co, keep, npin, scene, rec, bound, flips):
     place = [tuple(round(c, 5) for c in v.co) for v in me.vertices]
     free, stands_on = set(keep[npin:]), {vertex[v]: q for q, v in enumerate(co["pv"])}
     stands_on.update((vertex[offsets[k] + j], q) for k, j, q, _flip, _n in bound)
-    free_at = {place[vertex[co["pv"][q]]]: q for q in free}
+    free_at = _find_by_position({place[vertex[co["pv"][q]]]: q for q in keep[npin:]})
+    pin_at = _find_by_position({place[vertex[co["pv"][q]]]: q for q in keep[:npin]})
     written = [(k, j, vertex[offsets[k] + j]) for k, x in enumerate(rec.kids)
                for j in range(struct.unpack_from("<i", x.raw, 0x08)[0])]
-    for _k, _j, vi in written:
-        if vi not in stands_on and place[vi] in free_at:
-            stands_on[vi] = free_at[place[vi]]
+    stands_on.update((vi, free_at(place[vi])) for _k, _j, vi in written if vi not in stands_on)
     me.calc_loop_triangles()
+    for t in me.loop_triangles:
+        # A pin that had no free neighbour in the file can have unbound copies.
+        if free.intersection(stands_on.get(vi) for vi in t.vertices):
+            stands_on.update((vi, pin_at(place[vi])) for vi in t.vertices
+                             if stands_on.get(vi) is None)
     on_front = {} if isinstance(flips, bool) else {
         vertex[offsets[k] + j]: 1 if flip else -1 for k, j, _q, flip, _n in bound}
     tris = []
