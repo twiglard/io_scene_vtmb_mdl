@@ -655,6 +655,33 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
             dict(NO_EDITS), [per_slot[k][3] for k in sorted(per_slot)])
 
 
+def split_within_vertex_limit(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None,
+                              is_handedness_split=False, **options):
+    """(`split_mesh`'s tuple, None), or where the scene's normals take the model past
+    MAXSTUDIOVERTS and the imported ones don't, (the tuple with these, the vertex count with
+    the scene's). `is_handedness_split` is whether the caller calls `split_handedness` too."""
+    def count(runs):
+        num = sum(len(verts) for _slot, verts, _faces in runs)
+        # It writes a vertex twice at most.
+        if not is_handedness_split or 2 * num <= build_mod.MAXSTUDIOVERTS:
+            return num
+        return sum(len(build_mod.split_handedness(verts, faces)[0])
+                   for _slot, verts, faces in runs)
+
+    out = split_mesh(obj, bone_index, scale, fields, carry, **options)
+    num = count(out[0])
+    if num <= build_mod.MAXSTUDIOVERTS or "normals" not in fields:
+        return out, None
+    own_carry = []
+    with_imported = split_mesh(obj, bone_index, scale, [f for f in fields if f != "normals"],
+                               own_carry, **options)
+    if count(with_imported[0]) > build_mod.MAXSTUDIOVERTS:
+        return out, None
+    if carry is not None:
+        carry[:] = own_carry
+    return with_imported, num
+
+
 def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, fields,
                      place_by_slot=False, originals=(), merged_from=types.MappingProxyType({})):
     """Every original vertex back in its own slot, then whatever an edit added after it.
@@ -1326,8 +1353,11 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
                 face["all_meshes_left_out"] = True
             meshless.append((stamped_name, number))
             continue
-        runs, unskinned, kept, _why, _edits, origins = split_mesh(
-            obj, bone_index, scale, missing_uv=(0.0, 0.0))
+        split, num_past_limit = split_within_vertex_limit(
+            obj, bone_index, scale, is_handedness_split=True, missing_uv=(0.0, 0.0))
+        runs, unskinned, kept, _why, _edits, origins = split
+        if num_past_limit and face is not None:
+            face.setdefault("normals_past_limit", []).append((obj.name, num_past_limit))
         total_unskinned += unskinned
         total_kept += kept
         over = export_mod.crowded_vertices(obj, bone_index)
@@ -2968,5 +2998,5 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "scene_hitboxes": hbox[0:2], "refit_hitboxes": hbox[2],
             "lods": st["lods"], "meshless": face["meshless"],
             "models_without_mesh": face.get("models_without_mesh") or [],
-            "seams": face["seams"],
+            "seams": face["seams"], "normals_past_limit": face.get("normals_past_limit") or [],
             "skin_families": face["skin_families"]}

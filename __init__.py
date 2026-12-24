@@ -2147,6 +2147,15 @@ def _report_lost_key_windows(op, objs):
                       % (obj.name, blender_export.listed(lost), blender_export.listed(new)))
 
 
+def _report_normals_past_limit(op, rows):
+    for name, num in rows:
+        op.report({"WARNING"}, "%s was written with the imported normals. With the ones Blender "
+                               "shows, it would need %d vertices, and the game draws nothing of "
+                               "a model of more than %d: shade fewer of its faces flat, or mark "
+                               "fewer edges sharp"
+                  % (name, num, blender_export.build_mod.MAXSTUDIOVERTS))
+
+
 def _report_flexed_cloth(op, r):
     for model, stuck, moved in r.get("cloth_flexed") or ():
         op.report({"WARNING"}, "model %s: %d of the %d vertices its shape keys move are drawn "
@@ -3062,6 +3071,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                       "deleting a face there"
                             % (name, num_beside, "vertex is" if num_beside == 1
                                else "vertices are", blender_export.TURNED_DEGREES))
+        _report_normals_past_limit(self, mesh["normals_past_limit"])
         if mesh["unsupported"]:
             self.report({"WARNING"}, "%s cannot be stored by every model of this file and "
                                      "was skipped there" % ", ".join(mesh["unsupported"]))
@@ -4738,6 +4748,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "
                                   "per tangent handedness, so both sides light their bump "
                                   "map the right way" % (name, copies))
+        _report_normals_past_limit(self, r.get("normals_past_limit") or ())
         nvol, vleft = r.get("cloth_volumes") or (0, 0)
         if nvol:
             self.report({"INFO"}, "%d cloth collision capsule or sphere record%s written from "

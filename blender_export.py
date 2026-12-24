@@ -3585,11 +3585,12 @@ def append_models(d, objs, bone_index, family, added, scale=1.0, shown=None):
     for obj in objs:
         carry = []
         try:
-            runs, unskinned, _k, why, _e, origins = scratch_mod.split_mesh(
+            split, num_past_limit = scratch_mod.split_within_vertex_limit(
                 obj, bone_index, scale, carry=carry)
         except scratch_mod.Refused as e:
             skipped.append((obj.name, str(e)))
             continue
+        runs, unskinned, _k, why, _e, origins = split
         mats = obj.data.materials
         meshes, slots = [], []
         for slot, verts, tris in runs:
@@ -3607,7 +3608,7 @@ def append_models(d, objs, bone_index, family, added, scale=1.0, shown=None):
                      "partition": why is None, "verts": sum(len(v) for _r, v, _t in meshes),
                      "tris": sum(len(t) for _r, _v, t in meshes),
                      "unskinned": unskinned, "stamped": False,
-                     "origins": origins, "carry": carry,
+                     "origins": origins, "carry": carry, "num_past_limit": num_past_limit,
                      "skins": [(mats[s].name, _skin_ref_text(d, ref))
                                for s, ref, _n in slots
                                if s < len(mats) and mats[s] and len(d.skin) > 1]})
@@ -3736,13 +3737,14 @@ def tag_check_stamps(verts):
 
 
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0,
-                  placed=(), emptied=(), kept_models=(), ownerless=()):
+                  placed=(), emptied=(), kept_models=(), ownerless=(), with_file_normals=()):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
     `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, an origin None for a
     vertex the scene has not got, with (slot, skinref) for each new mesh. `emptied` holds the
     models written with no mesh for an object with no faces, and `kept_models` those written
     as the file had them. `ownerless` names `ownerless_models`' objects, which a later export
-    writes once they are parented back. [(object, why not)]."""
+    writes once they are parented back. `with_file_normals` holds the models of `cells` written
+    with the file's normals though `fields` has them. [(object, why not)]."""
     w = mdl_mod.Mdl(source, data)
     written = {(bi, mi): mo for bi, mi, _bp, mo in mesh_mod.models_of(w)}
     jobs = []
@@ -3755,7 +3757,8 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
         if key in numbering:
             wrote = ("positions", "normals")
         else:
-            wrote = tuple(f for f in fields if key in cells)
+            wrote = tuple(f for f in fields if key in cells
+                          and (f != "normals" or key not in with_file_normals))
         jobs.append((obj, written.get(key), 1.0, numbering.get(key), drops.get(key, ()),
                      wrote))
     for key, claimants in sorted(_model_claims(m, source).items()):
@@ -5012,11 +5015,12 @@ def _hard_edges(me, not_set=None):
 
     A hard edge is one whose faces hold normals further than `NORMAL_EPS` apart at a vertex, which
     `_split_preserved` writes twice, where the import's own normals set on this mesh agree, and
-    that is marked sharp or had a normal set since `stash_corner_angles`. The import leaves faces
-    flat, so moving a vertex turns the normals of each face around it on its own: such a vertex
-    keeps one normal. Faces shaded smooth since then turn together, so any difference across
-    their edge counts, unless they wind it alike or a third face shares it, where Blender
-    turns them apart too. A mesh with no stash cannot be split and keeps its numbering.
+    that is marked sharp or had a normal set since `stash_corner_angles`. An import before
+    `SMOOTH_KEY` left faces flat, so moving a vertex turns the normals of each face around it on
+    its own: such a vertex keeps one normal. Faces shaded smooth since then turn together, so any
+    difference across their edge counts, unless they wind it alike or a third face shares it,
+    where Blender turns them apart too. On a mesh with that key, so does any across an edge of a
+    flat face. A mesh with no stash cannot be split and keeps its numbering.
     The vertices of `not_set`, which is `_normals_not_set`'s, are at no hard edge."""
     from . import blender_scratch as scratch_mod
     stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
@@ -5061,7 +5065,7 @@ def _hard_edges(me, not_set=None):
     set_since = set() if unset is None else {
         i for vi in off for i in corners_of[vi]
         if is_apart(normals[i], unset[i * 3:i * 3 + 3])}
-    sides = {}
+    sides, was_smooth = {}, bool(me.get(SMOOTH_KEY))
     for p in me.polygons if off else ():
         corners = list(p.loop_indices)
         for i, j in zip(corners, corners[1:] + corners[:1]):
@@ -5071,7 +5075,8 @@ def _hard_edges(me, not_set=None):
     for edge, faces in sides.items():
         is_smooth = (len(faces) == 2 and faces[0][0] == faces[1][0][::-1]
                      and any(shade for _ends, _corners, shade in faces))
-        is_hard = is_smooth or me.edges[edge].use_edge_sharp
+        is_shaded_flat = was_smooth and not all(shade for _ends, _corners, shade in faces)
+        is_hard = is_smooth or is_shaded_flat or me.edges[edge].use_edge_sharp
         for vi in off.intersection(faces[0][0]):
             at = [i for ends, corners, _shade in faces for v, i in zip(ends, corners)
                   if v == vi and i not in dead]
@@ -5468,6 +5473,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     `edits["without"]` holds the file meshes that no face is on and the user answered to
     leave out, written with no vertex as those in `empty` are.
 
+    `edits["num_past_limit"]` is `split_within_vertex_limit`'s vertex count.
+
     `are_flexes_rewritten` says that the caller writes every flex of the model from the
     shape keys, so a lost numbering loses none.
     """
@@ -5479,17 +5486,20 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                 scratch_mod.zero_uvs_choice(obj, "uvs" in fields)]) == "keep":
             return None
     carry, merged_from = [], _merged_from(d, obj, bi, mi, place)
-    runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
-        obj, bone_index, 1.0, fields, carry, empty, place_by_slot=True,
+    split, num_past_limit = scratch_mod.split_within_vertex_limit(
+        obj, bone_index, 1.0, fields, carry, empty=empty, place_by_slot=True,
         missing_uv=(0.0, 0.0), merged_from=merged_from)
+    runs, unskinned, kept, why, edits, origins = split
     mr = d.bodyparts[bi].kids[mi]
     count = len(mr.kids)
     without, gone = _meshes_without_faces(mr, obj, empty, donor_tris if kept else None)
     if without:
         carry, empty = [], {*empty, *without}
-        runs, unskinned, kept, why, edits, origins = scratch_mod.split_mesh(
-            obj, bone_index, 1.0, fields, carry, empty, place_by_slot=True,
+        split, num_past_limit = scratch_mod.split_within_vertex_limit(
+            obj, bone_index, 1.0, fields, carry, empty=empty, place_by_slot=True,
             missing_uv=(0.0, 0.0), merged_from=merged_from)
+        runs, unskinned, kept, why, edits, origins = split
+    edits["num_past_limit"] = num_past_limit
     is_cloth_moved = bool(kept and remake_cloth and mr.extra.get("cloth")
                           and obj.get("vtmb_cloth")
                           and _has_cloth_copies_in_other_mesh(
@@ -6779,7 +6789,7 @@ def ask_about_models_written_anew(m, arm_obj, objs, ignored=()):
 
 
 def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
-                write_cloth=False, held_of=None, arm_obj=None):
+                write_cloth=False, held_of=None, arm_obj=None, past_limit=None):
     """{(bodypart, model): vertices} for every model of `m` the scene supplies, plus the
     models it does not, the fields the file cannot carry, the objects holding a vertex whose
     fifth bone group no record can hold, the vertices whose normal moved by more than the
@@ -6795,7 +6805,10 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
     the rebuild path, for a `.vtx` written from nothing. `write_cloth` sends a quantised one
     the scene marks as cloth there too. `held_of` is {(bodypart, model):
     `_mesh_at_file_placement`'s `held`} for each moved model whose positions stay. With no
-    `arm_obj` a vertex group binds the bone the file calls by its name."""
+    `arm_obj` a vertex group binds the bone the file calls by its name. `past_limit`, a dict,
+    gets the vertex count each model would need for the scene's normals, where that is past
+    MAXSTUDIOVERTS and nothing else would have it rebuilt: it is written with the file's."""
+    from . import blender_scratch as scratch_mod
     found = mesh_objects(m, source)
     ignored = ignored_stale_models(m, source)
     bone_index = ({b.name: b.index for b in m.bones} if arm_obj is None
@@ -6835,12 +6848,26 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
         not_set = _normals_by_object.get(obj.as_pointer(), {})
         num_turned, num_beside = (_num_turned(_scene_mesh(obj), not_set)
                                   if "normals" in ok else (0, 0))
-        # StudioRender 0x2c01aba2 draws no cloth on a model of filetype 1 or 2.
-        if (rebuild_all
-                or (write_cloth and mo.filetype in mdl_mod.QUANT_MAX and needs_cloth(mo, obj))
-                or _must_rebuild(obj, mo, ok, donor_faces.get((bi, mi)),
+
+        def needs_rebuild(written):
+            return _must_rebuild(obj, mo, written, donor_faces.get((bi, mi)),
                                  (boxes or {}).get((bi, mi)), donor_meshes.get((bi, mi)))
-                or ("weights" in fields and off_bone0(obj, mo, bone_index))):
+
+        # StudioRender 0x2c01aba2 draws no cloth on a model of filetype 1 or 2.
+        is_rebuilt = (
+            rebuild_all
+            or (write_cloth and mo.filetype in mdl_mod.QUANT_MAX and needs_cloth(mo, obj))
+            or ("weights" in fields and off_bone0(obj, mo, bone_index)))
+        if not is_rebuilt and needs_rebuild(ok):
+            without, num = tuple(f for f in ok if f != "normals"), None
+            if past_limit is not None and not needs_rebuild(without):
+                num = scratch_mod.split_within_vertex_limit(
+                    obj, bone_index, fields=ok, place_by_slot=True, missing_uv=(0.0, 0.0))[1]
+            if num is None:
+                is_rebuilt = True
+            else:
+                past_limit[bi, mi], ok = num, without
+        if is_rebuilt:
             # The split writes 44-byte records, so a quantised model gains the weights and
             # normals its own record has no field for; nothing is unsupported there.
             rebuild[(bi, mi)] = obj
@@ -6848,7 +6875,7 @@ def read_meshes(m, source, fields, boxes=None, blank=None, rebuild_all=False,
                 turned.append((obj.name, num_turned, num_beside))
             continue
         unsupported |= set(no)
-        if ok:
+        if ok or (bi, mi) in (past_limit or ()):
             with (_mesh_at_file_placement(obj, held_of[bi, mi])
                   if (bi, mi) in (held_of or {}) else contextlib.nullcontext()):
                 edits[(bi, mi)], n, nb, nu = read_mesh(obj, mo, bone_index, ok)
@@ -15738,6 +15765,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
             "left_out_meshes": [], "edits_left_out": [], "turned_normals": [],
+            "normals_past_limit": [],
             "placed_as_in_file": []}
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
@@ -15759,14 +15787,14 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     blanks = () if anim_only else blanks_here(arm_obj, m)
     # Under "rewrite" a model the scene has no mesh of leaves the file as a deleted one
     # does: its triangles were in another model's .vtx, so nothing of it can be drawn.
-    blank = [] if blanks or rewrite else None
+    blank, past_limit = [] if blanks or rewrite else None, {}
     cells, rebuild, mesh["missing"], mesh["unsupported"], mesh["normals"], \
         mesh["crowded"], mesh["blind_normals"], mesh["uv_spare"], donor_faces, \
         mesh["unskinned"], mesh["stray_groups"], mesh["turned_normals"] = read_meshes(
             m, source, mesh_fields, boxes, blank, rebuild_all=rewrite,
-            write_cloth=write_cloth, held_of=held_of, arm_obj=arm_obj)
+            write_cloth=write_cloth, held_of=held_of, arm_obj=arm_obj, past_limit=past_limit)
     if anim_only:
-        cells, rebuild = {}, {}
+        cells, rebuild, past_limit = {}, {}, {}
     if (mesh_fields and not cells and not rebuild and not mesh["missing"] and not blank
             and not ignored_stale_models(m, source)
             and any(drawn_model(mo, donor_faces, bi, mi)
@@ -15833,7 +15861,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             struct.pack_into("<3f", rec.raw, 0xac, *box[1])
             mesh["rebased"].append((scene_objs[(bi, mi)].name, mo.filetype))
             place = None
-        rec.extra["verts"], n = mesh_mod.pack_model(mo, verts, mesh_fields, was_vb)
+        if (bi, mi) in past_limit:
+            mesh["normals_past_limit"].append((scene_objs[bi, mi].name, past_limit[bi, mi]))
+        rec.extra["verts"], n = mesh_mod.pack_model(
+            mo, verts, [f for f in mesh_fields if f != "normals" or (bi, mi) not in past_limit],
+            was_vb)
         if "weights" in mesh_fields and mo.filetype not in mdl_mod.QUANT_MAX:
             meshes_to_redeal |= set(
                 (bi, mi, k) for k in meshes_with_changed_bindings(mo, m.vertices(mo), verts))
@@ -15901,6 +15933,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                     (NEW_MESH_WITHOUT_CLOTH % material, on_cloth)]))
         for k in edits["without"]:
             mesh["left_out_meshes"].append((obj.name, k))
+        if edits["num_past_limit"]:
+            mesh["normals_past_limit"].append((obj.name, edits["num_past_limit"]))
         now = sum(struct.unpack_from("<i", x.raw, 0x08)[0]
                   for x in d.bodyparts[bi].kids[mi].kids)
         mesh["rebuilt"].append((obj.name, was, now))
@@ -16019,6 +16053,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                            for name, model, i, k, meshed in scene["eyes_added"]]
     for x in appended:
         mesh["unskinned"] += x["unskinned"]
+        if x["num_past_limit"]:
+            mesh["normals_past_limit"].append((x["name"], x["num_past_limit"]))
         over = crowded_vertices(x["object"], bone_index)
         if over:
             mesh["crowded"].append((x["name"], over))
@@ -16285,7 +16321,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale, placed,
                                           faceless_emptied, kept_models - faceless_emptied,
-                                          ownerless)
+                                          ownerless, past_limit)
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(
                 m, arm_obj, source, face, appended if is_own else (), eyes["at"])
