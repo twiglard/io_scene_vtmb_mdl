@@ -2002,6 +2002,16 @@ class _EditedBones(object):
         return getattr(self._m, name)
 
 
+class _ReparentedBones(_EditedBones):
+    """`m` with the bones of `parents`, {bone index: its new parent or -1}, on that parent."""
+
+    def __init__(self, m, parents):
+        self._m = m
+        self.bones = [copy.copy(b) for b in m.bones]
+        for k, parent in parents.items():
+            self.bones[k].parent = parent
+
+
 def drop_missing_bones(d, m, arm_obj):
     """Take out of `d` every bone the armature no longer has, highest index first.
 
@@ -14984,6 +14994,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if paths_mod.engine_paths(want) != paths_mod.engine_paths(d.cdtextures):
             cdtex = (list(d.cdtextures), build_mod.set_cdtextures(d, want))
 
+    blind_bones = []
+    rests = read_bones(m, arm_obj, scale, blind_bones)
+    posed = _ReparentedBones(m, {k: v[3] for k, v in rests.items() if v[3] is not None})
     edits, wrote, pending, unfitted, unkeepable, spans = {}, [], [], [], [], {}
     with ActionSampler(context, arm_obj) as sampler:
         for index, action in sorted(actions.items()):
@@ -14998,8 +15011,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if not frames:
                 raise SceneRefused("%s: empty frame range" % action.name)
 
-            poses, movements = replacing_poses(context, arm_obj, m, frames, scale, anim, action,
-                                               mode, sampler, root_motion_in_keys)
+            poses, movements = replacing_poses(context, arm_obj, posed, frames, scale, anim,
+                                               action, mode, sampler, root_motion_in_keys)
             if poses is None:
                 continue
             if mode == "extract" and lost_travel(action, movements):
@@ -15024,17 +15037,17 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             frames = list(range(a, b + 1))
             if not frames:
                 raise SceneRefused("%s: empty frame range" % action.name)
-            poses = read_poses(context, arm_obj, m, frames, scale,
+            poses = read_poses(context, arm_obj, posed, frames, scale,
                                object_motion=sampler.object_motion)
             if poses is None:
                 continue
             movements = ()
             if mode == "extract":
-                movements, poses = write_mod.extract_root_motion(m, poses)
+                movements, poses = write_mod.extract_root_motion(posed, poses)
                 if lost_travel(action, movements):
                     unfitted.append(action.name)
             elif mode == "in_place":
-                _mv, poses = write_mod.extract_root_motion(m, poses)
+                _mv, poses = write_mod.extract_root_motion(posed, poses)
             elif mode == "keep" and action.get("vtmb_movements"):
                 # Only a forced "keep" reaches this: a stamped one became "extract" above.
                 unkeepable.append(action.name)
@@ -15057,9 +15070,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
              "seqlist": {},
              "dup_models": dup_models, "copies_of_picked": copies_of_picked,
              "dup_bones": dup_bones,
-             "blind_bones": []}
-    poses = read_bones(m, arm_obj, scale, scene["blind_bones"])
-    if poses:
+             "blind_bones": blind_bones}
+    if rests:
         # Translation decodes additively over the record's own `pos`, so a bind that only
         # moved carries every animation with it for nothing. A bind that TURNED does not:
         # a rotation channel is `int16 * rotscale` with no bind base at all, so an
@@ -15069,14 +15081,14 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # carried ones not, is the defect and an option would be a second way to produce it.
         scene["reparented"] = [(m.bones[k].name,
                                 m.bones[v[3]].name if v[3] >= 0 else "nothing")
-                               for k, v in sorted(poses.items()) if v[3] is not None]
-        rebase = build_mod.set_bone_poses(d, poses)
+                               for k, v in sorted(rests.items()) if v[3] is not None]
+        rebase = build_mod.set_bone_poses(d, rests)
         # The scene's flags can be older than a hitbox or attachment the file has, and a new
         # parent can lack its child's. 4 shipped models lack a box's, so only on a change.
         if any(parent is not None or flags not in (None, m.bones[k].flags)
-               for k, (_pos, _quat, flags, parent) in poses.items()):
+               for k, (_pos, _quat, flags, parent) in rests.items()):
             build_mod.mark_bones_used(d)
-        scene["bones"] = len(poses)
+        scene["bones"] = len(rests)
         scene["rests_changed"] = [d.bones[k].name for k in rebase["moved"]]
         scene["rebased"] = rebase["anims"]
         scene["requantised"] = rebase["widened"]
