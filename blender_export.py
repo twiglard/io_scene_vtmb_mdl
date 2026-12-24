@@ -7260,18 +7260,32 @@ def curve_checksum(data_path, index, co):
     return zlib.crc32(co, zlib.crc32(b"%s %d" % (data_path.encode(), index)))
 
 
+def _curve_effects(fc):
+    """What changes the curve beside its keys: its modifiers' values, and whether it is muted."""
+    out = [(fc.data_path, fc.array_index, "muted")] if fc.mute else []
+    for mod in fc.modifiers:
+        values = [(p.identifier, getattr(mod, p.identifier)) for p in mod.bl_rna.properties
+                  if p.identifier not in ("rna_type", "name", "active", "show_expanded")]
+        out.append((fc.data_path, fc.array_index, [
+            (key, [(x.frame, x.min, x.max) for x in v] if key == "control_points"
+             else v if isinstance(v, (bool, int, float, str)) else list(v)) for key, v in values]))
+    return out
+
+
 def action_digest(action, total=None):
     """A checksum of the keys, the length and the values that only an export writing the
     action's animation takes from it, but for the curves' handles and interpolation. Every
     export writes Loops and the activity. `total` is the sum of the `curve_checksum`s, for a
     caller that has the keys: reading them back is slow."""
     from . import blender_import
+    effects = []
     for fc in blender_import.action_fcurves(action) if total is None else ():
+        effects += _curve_effects(fc)
         co = array.array("f", bytes(8 * len(fc.keyframe_points)))
         fc.keyframe_points.foreach_get("co", co)
         total = (total or 0) + curve_checksum(fc.data_path, fc.array_index, co)
     values = [action.get(k) for k in ("vtmb_fps", "vtmb_flags", MODE_ATTR)]
-    text = repr((action_frames(action), values))
+    text = repr((action_frames(action), values)) + (repr(effects) if effects else "")
     return "%08x" % (((total or 0) + zlib.crc32(text.encode())) & 0xffffffff)
 
 
