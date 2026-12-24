@@ -1506,6 +1506,7 @@ def restamp_actions(d, arm_obj, path, data):
                 act[export_mod.MODE_ATTR] = "extract"
         if export_mod.same_file(act.get("vtmb_source"), path):
             act["vtmb_anim_index"], act["vtmb_anim_name"] = a, d.anims[a].name
+            export_mod.stamp_own_uid(act)
     m = mdl_mod.Mdl(path, data)
     labels = {s.label for s in m.seqs}
     arm_obj["vtmb_sequences"] = blender_import.sequence_stash(m) + [
@@ -2132,7 +2133,7 @@ class _Cells(object):
                 self.by_name[act.name] = a
             if mine and act.get("vtmb_anim_name") is not None:
                 self.stamped.setdefault(str(act["vtmb_anim_name"]), []).append(
-                    (act.get("vtmb_anim_index"), act.name, a))
+                    (act.get("vtmb_anim_index"), act, a))
 
     def find(self, name, hint):
         """(animation index, None), or (None, why). `why` is None as well where no action
@@ -2141,11 +2142,12 @@ class _Cells(object):
         if len(got) > 1:
             hit = [x for x in got if hint is None or x[0] is None or int(x[0]) == int(hint)]
             if hit and hit[0][0] is not None and len({x[0] for x in hit}) == 1:
-                return export_mod.first_of_copies(hit, name, lambda x: x[1])[2], None
+                first = export_mod.first_of_copies([x[1] for x in hit], name)
+                return next(a for _i, act, a in hit if act == first), None
             return None, ("animation %r, which the file holds %d times as actions %s, and the "
                           "sequence does not say which"
                           % (name, len(got),
-                             export_mod.listed(sorted(n for _i, n, _a in got))))
+                             export_mod.listed(sorted(act.name for _i, act, _a in got))))
         if name in self.by_name:
             return self.by_name[name], None
         if got:

@@ -578,12 +578,12 @@ def _report_one_action_only(op, edited, new):
                      " and tick Add the rest as new" if new and not op.add_new else ""))
 
 
-def _report_copy_over_original(op, m, actions):
+def _report_copy_over_original(op, m, actions, matched):
     """Name the active action where it is a copy and the action it was copied from is in the
     scene, since the export writes the copy over that one's animation."""
     for i, act in actions.items():
         name = m.anims[i].name
-        original = bpy.data.actions.get(name)
+        original = matched.get(i)
         if original is not None and blender_export.is_copy_of(act, original):
             op.report({"WARNING"},
                       "%s is a copy of %s, and is written over the file's animation %s. To "
@@ -2482,7 +2482,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         if target == ALL or self.add_new and target == NONE:
             _report_unclear_owner(self, obj)
         if target == ACTIVE:
-            _report_copy_over_original(self, m, actions)
+            _report_copy_over_original(self, m, actions, matched)
         if target != NONE:
             written = set(actions.values()) | set(adds)
             _report_ignored_strips(self, obj, written)
@@ -3311,6 +3311,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             # is called, and `renamed_anims` cannot tell a later rename from Blender's
             # duplicate suffix.
             act["vtmb_anim_name"] = name
+            blender_export.stamp_own_uid(act)
             if not act.get("vtmb_source"):
                 act["vtmb_source"] = self.filepath
                 if obj.get(blender_import.IMPORT):

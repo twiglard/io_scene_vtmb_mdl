@@ -1624,6 +1624,7 @@ def build_actions(m, arm_obj, wanted, scale, root_motion=True):
         # scene and is indistinguishable from a rename without this. 3 of the 4445 shipped
         # models carry one, 9 surplus records between them.
         action["vtmb_anim_name"] = a.name
+        export_mod.stamp_own_uid(action)
         # An exporter has to take the root motion back out of the keys, so record whether
         # it was ever put in -- a.movements alone does not say.
         action["vtmb_root_motion"] = in_keys

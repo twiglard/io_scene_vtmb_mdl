@@ -5952,6 +5952,20 @@ def ignored_strips(arm_obj, actions):
     return out
 
 
+# On an action with an animation's stamps, its own session_uid. Blender copies it to a copy.
+OWN_UID = "vtmb_session_uid"
+
+
+def stamp_own_uid(act):
+    act[OWN_UID] = act.session_uid
+
+
+def has_own_uid(act):
+    """Whether the import or an export stamped this action. False for a copy made of it since,
+    and for one that an earlier version of the addon stamped."""
+    return act.get(OWN_UID) == act.session_uid
+
+
 def is_copy_of(act, original):
     """Whether both actions have the same animation from the same import, so that one was
     duplicated from the other. An earlier import of the file made no copies of this one's."""
@@ -5968,8 +5982,9 @@ def match_indices(anim_names, source, arm_obj=None, is_copy=False):
     an action nobody else contests.
     `action.copy()` carries custom properties over, so `run_0.001`, `run_0.002` and
     `run_0.003` all read index 0 and all claim animation 0 -- picking one is picking by
-    `bpy.data.actions` order, which the author cannot see, so none is written and the tie
-    is reported. `unwritten` is (animation, action, kept) for every candidate left out,
+    `bpy.data.actions` order, which the author cannot see, so where `has_own_uid` names no
+    single one, none is written and the tie is reported.
+    `unwritten` is (animation, action, kept) for every candidate left out,
     `kept` being the action that took the slot or None when the animation is left alone.
 
     `addable` holds the actions an append can take: those that the `anim is None` rows name,
@@ -6007,11 +6022,13 @@ def match_indices(anim_names, source, arm_obj=None, is_copy=False):
 
     found, unwritten, copies = dict(named), [], []
     for j, acts in sorted(stamped.items()):
+        first = acts if len(acts) == 1 else [a for a in acts if has_own_uid(a)]
+        if j not in found and len(first) == 1:
+            found[j] = first[0]
+            acts = [a for a in acts if a != first[0]]
         if j in found:
             unwritten += [(anim_names[j], a.name, found[j].name) for a in acts]
             copies += [a for a in acts if is_copy_of(a, found[j])]
-        elif len(acts) == 1:
-            found[j] = acts[0]
         else:
             unwritten += [(anim_names[j], a.name, None) for a in acts]
     # Came from this file and now points at no animation of it -- a rename, or a stamp
@@ -6091,10 +6108,11 @@ def appended_names(anim_names, actions):
         a.name for a in bpy.data.actions if not a.get("vtmb_source"))])
 
 
-def first_of_copies(actions, anim_name, name_of=lambda act: act.name):
-    """Which of an imported action and the copies made of it since is the imported one: the
-    one called after the animation, else the one with the shortest name."""
-    return min(actions, key=lambda x: (name_of(x) != anim_name, len(name_of(x)), name_of(x)))
+def first_of_copies(actions, anim_name):
+    """Which of an imported action and the copies made of it since has the animation's
+    sequences: the one called after it, else the imported one, else the shortest name."""
+    return min(actions, key=lambda a: (a.name != anim_name, not has_own_uid(a), len(a.name),
+                                       a.name))
 
 
 def split_unwritten(unwritten, adding, addable=()):

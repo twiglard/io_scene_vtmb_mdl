@@ -3856,10 +3856,38 @@ def sync_edited_events(_scene, depsgraph):
             _sync_events(arm_obj, act)
 
 
-def _remove_event_handler():
-    handlers = bpy.app.handlers.depsgraph_update_post
-    for h in [h for h in handlers if getattr(h, "__name__", "") == "sync_edited_events"]:
-        handlers.remove(h)
+@bpy.app.handlers.persistent
+def drop_copied_uids(*_args):
+    """Before a save, since Blender gives every action a new session_uid as it opens a file."""
+    for act in bpy.data.actions:
+        if (blender_export.OWN_UID in act and act.library is None
+                and not blender_export.has_own_uid(act)):
+            del act[blender_export.OWN_UID]
+
+
+@bpy.app.handlers.persistent
+def renew_own_uids(*_args):
+    """After a file is opened, for each action that `drop_copied_uids` left its uid."""
+    for act in bpy.data.actions:
+        if blender_export.OWN_UID in act and act.library is None:
+            blender_export.stamp_own_uid(act)
+
+
+HANDLERS = (("depsgraph_update_post", sync_edited_events), ("save_pre", drop_copied_uids),
+            ("load_post", renew_own_uids))
+
+
+def _add_handlers():
+    _remove_handlers()
+    for event, handler in HANDLERS:
+        getattr(bpy.app.handlers, event).append(handler)
+
+
+def _remove_handlers():
+    for event, handler in HANDLERS:
+        handlers = getattr(bpy.app.handlers, event)
+        for h in [h for h in handlers if getattr(h, "__name__", "") == handler.__name__]:
+            handlers.remove(h)
 
 
 class VTMB_OT_add_event(bpy.types.Operator):
@@ -5090,8 +5118,7 @@ HDR_PROPS = (
 
 
 def register_props():
-    _remove_event_handler()
-    bpy.app.handlers.depsgraph_update_post.append(sync_edited_events)
+    _add_handlers()
     for attr, key, name, desc in _PROPS:
         setattr(bpy.types.Object, attr, bpy.props.StringProperty(
             name=name, description=desc,
@@ -5250,7 +5277,7 @@ def register_props():
 
 
 def unregister_props():
-    _remove_event_handler()
+    _remove_handlers()
     for attr, _key, _name, _desc in _PROPS:
         if hasattr(bpy.types.Object, attr):
             delattr(bpy.types.Object, attr)
