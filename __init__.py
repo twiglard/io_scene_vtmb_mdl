@@ -2788,7 +2788,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         self.report({"WARNING"},
                                     blender_export.describe_unwritten(rest))
                     others = blender_export.other_imports_actions(obj)
-                    _report_other_characters(self, [
+                    new_of_others = (blender_export.actions_made_here(obj)[2]
+                                     if self.add_new else [])
+                    _report_other_characters(self, new_of_others + [
                         a for a in blender_export.named_for_another_file(
                             [x.name for x in m.anims], src, obj)
                         if a in others or not blender_export.is_imported_for(a, obj)],
