@@ -3922,11 +3922,16 @@ def sync_edited_events(_scene, depsgraph):
 
 @bpy.app.handlers.persistent
 def drop_copied_uids(*_args):
-    """Before a save, since Blender gives every action a new session_uid as it opens a file."""
+    """Before a save, since Blender gives everything a new session_uid as it opens a file. A
+    copied material keeps a 0."""
     for act in bpy.data.actions:
         if (blender_export.OWN_UID in act and act.library is None
                 and not blender_export.has_own_uid(act)):
             del act[blender_export.OWN_UID]
+    for mat in bpy.data.materials:
+        if (blender_export.OWN_UID in mat and mat.library is None
+                and not blender_export.has_own_uid(mat)):
+            mat[blender_export.OWN_UID] = 0
 
 
 @bpy.app.handlers.persistent
@@ -3943,10 +3948,11 @@ def drop_unused_added_actions(*_args):
 
 @bpy.app.handlers.persistent
 def renew_own_uids(*_args):
-    """After a file is opened, for each action that `drop_copied_uids` left its uid."""
-    for act in bpy.data.actions:
-        if blender_export.OWN_UID in act and act.library is None:
-            blender_export.stamp_own_uid(act)
+    """After a file is opened, for each action and material that `drop_copied_uids` left its
+    uid."""
+    for x in [*bpy.data.actions, *bpy.data.materials]:
+        if x.get(blender_export.OWN_UID) and x.library is None:
+            blender_export.stamp_own_uid(x)
 
 
 HANDLERS = (("depsgraph_update_post", sync_edited_events), ("save_pre", drop_copied_uids),

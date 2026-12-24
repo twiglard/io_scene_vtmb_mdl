@@ -625,6 +625,7 @@ def _named_material(name, search_paths, content):
     mat = bpy.data.materials.get(name)
     if mat is None:
         mat = bpy.data.materials.new(name)
+        export_mod.stamp_own_uid(mat)
     elif _has_image(mat):
         return mat
     # Reuse by name, but top up a material left over from an import that found no

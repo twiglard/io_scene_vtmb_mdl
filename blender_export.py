@@ -7191,7 +7191,8 @@ def ignored_strips(arm_obj, actions):
     return out
 
 
-# On an action with an animation's stamps, its own session_uid. Blender copies it to a copy.
+# On an action with an animation's stamps and an imported material, its own session_uid.
+# Blender copies it to a copy.
 OWN_UID = "vtmb_session_uid"
 
 
@@ -7200,8 +7201,8 @@ def stamp_own_uid(act):
 
 
 def has_own_uid(act):
-    """Whether the import or an export stamped this action. False for a copy made of it since,
-    and for one that an earlier version of the addon stamped."""
+    """Whether the import or an export stamped this action or material. False for a copy made
+    of it since, and for one that an earlier version of the addon stamped."""
     return act.get(OWN_UID) == act.session_uid
 
 
@@ -7548,6 +7549,15 @@ def write_skin_table(arm_obj, rows, names=None):
     arm_obj["vtmb_skin_edited"] = True
 
 
+def _is_copy_for_other_model(mat, arm_obj, objs):
+    """Whether `mat` was copied from another material, and a model other than the one of
+    `arm_obj` and its meshes `objs` has it."""
+    return OWN_UID in mat and not has_own_uid(mat) and any(
+        mat.name in (o.get("vtmb_skin_materials") or ()) if o.type == "ARMATURE" else
+        o.type == "MESH" and o not in objs and mat in list(o.data.materials)
+        for o in bpy.data.objects if o != arm_obj)
+
+
 def sync_skin_table(arm_obj, objs, materials):
     """Take what each shown slot holds into the skin table, before anything re-points it.
 
@@ -7583,12 +7593,15 @@ def sync_skin_table(arm_obj, objs, materials):
             names.append(mat.name)
         rows[fam][r] = names.index(mat.name)
         picked += 1
-    # A record no slot shows takes the new name of the one material imported under its old one.
+    # A record no slot shows takes the new name of the one material imported under its old one,
+    # before one copied from that.
     for rec in range(min(nfile, len(names)) if many else 0):
         if not names[rec] or materials.get(names[rec]) is not None:
             continue
         got = [mat for mat in materials
-               if names[rec] in vmt_names(mat) and mat.name not in names]
+               if names[rec] in vmt_names(mat) and mat.name not in names
+               and not _is_copy_for_other_model(mat, arm_obj, objs)]
+        got = [mat for mat in got if has_own_uid(mat)] or got
         if len(got) == 1:
             if "vtmb_skin_was" not in arm_obj:
                 arm_obj["vtmb_skin_was"] = names[:nfile]
