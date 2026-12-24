@@ -878,7 +878,7 @@ def _active_lands(op, context, act):
     return "replace"
 
 
-def _restamp_sequences(obj, written, src, added, dropped_seqs, seqlist=None):
+def _restamp_sequences(obj, written, src, added, dropped, seqlist=None):
     """Write `vtmb_sequences` again when the export moved how many sequences the file has,
     or which order they are in.
 
@@ -900,7 +900,9 @@ def _restamp_sequences(obj, written, src, added, dropped_seqs, seqlist=None):
     Returns how many sequences moved, and 0 when nothing was written.
     """
     sl = seqlist or {}
-    moved = (len(dropped_seqs) + len(added) + len(sl.get("added") or ())
+    # An animation removed without a sequence still renumbers the blend cells.
+    moved = (max(len(dropped["seqs"]), bool(dropped["anim"])) + len(added)
+             + len(sl.get("added") or ())
              + len(sl.get("removed") or ()) + int(sl.get("reordered") or 0))
     if not moved or not blender_export.same_file(written, src):
         return 0
@@ -911,6 +913,44 @@ def _restamp_sequences(obj, written, src, added, dropped_seqs, seqlist=None):
     if "vtmb_seqs_removed" in obj:
         del obj["vtmb_seqs_removed"]
     return moved
+
+
+def _restamp_after_removal(written, src, anim_names, removed):
+    """Stamp the actions of `src` with the slots its animations have after the one at
+    `removed` was taken out, and answer the actions of that one, which are of no file from
+    then on. `anim_names` are the names before. Nothing, where the file written is not `src`."""
+    if not blender_export.same_file(written, src):
+        return []
+    slots = {act: blender_export.stamped_index(anim_names, act) for act in bpy.data.actions
+             if act.get("vtmb_source") and blender_export.same_file(act["vtmb_source"], src)}
+    left = []
+    for act, i in slots.items():
+        if i == removed:
+            act[blender_export.COPY_OF] = str(act.get("vtmb_anim_name") or act.name)
+            for key in ("vtmb_source", "vtmb_anim_index", "vtmb_anim_name",
+                        blender_export.FILE_DIGEST):
+                if key in act:
+                    del act[key]
+            left.append(act)
+        elif i is not None:
+            act["vtmb_anim_index"] = i - (i > removed)
+    return left
+
+
+def _report_removed_animation(op, obj, src, gone, left):
+    """Says what the export removed, and what makes the next one write it again."""
+    said = "removed animation %s%s" % (
+        gone["anim"], " and the %d sequence%s that played only it"
+        % (len(gone["seqs"]), "" if len(gone["seqs"]) == 1 else "s") if gone["seqs"] else "")
+    own = [act.name for act in left
+           if act.get(blender_import.IMPORT) == obj.get(blender_import.IMPORT)]
+    if not blender_export.same_file(op.filepath, src):
+        said += (". %s still has it, so the next export from there writes it again unless "
+                 "Delete is set to it" % os.path.basename(src))
+    elif own:
+        said += (". The blend still has %s, which an export with Add the rest as new adds as a "
+                 "new animation. Delete the action to prevent that" % blender_export.listed(own))
+    op.report({"WARNING"}, said)
 
 
 def _report_deleted_names(op, r):
@@ -3229,7 +3269,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             obj, self.filepath, obj.get("vtmb_source") if r["scene"]["is_donor_a_copy"] else src,
             r["scene"]["names_by_renamed_index"], r["scene"]["anim_names"])
         stamped = _restamp_sequences(obj, self.filepath, src, r["added"],
-                                     gone["seqs"], sl)
+                                     gone, sl)
         _restamp_event_ranges(obj, self.filepath, src, sl.get("event_ranges") or {}, events)
         _report_events_outside(self, sl.get("events_outside"))
         if sl.get("removed"):
@@ -3283,14 +3323,6 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "describes %s, which is what the export read. Import the written file "
                         "to edit the sequences it holds"
                         % (", ".join(changes), os.path.basename(src)))
-        if gone["anim"]:
-            self.report({"WARNING"}, "removed animation %s%s. Its action is still in the "
-                                     "blend and will be offered as an append"
-                        % (gone["anim"],
-                           "" if not gone["seqs"] else
-                           " and the %d sequence%s that played only it"
-                           % (len(gone["seqs"]),
-                              "" if len(gone["seqs"]) == 1 else "s")))
         ren = r["scene"].get("renamed_anims") or []
         if ren:
             what = blender_export.listed("%s -> %s" % (a, b) for a, b in ren)
@@ -3319,6 +3351,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 if obj.get(blender_import.IMPORT):
                     act[blender_import.IMPORT] = obj[blender_import.IMPORT]
         blender_export.stamp_file_digests(obj, [*actions.values(), *adds], self.filepath)
+        if gone["anim"]:
+            had = [a.name for a in m.anims] + [row[1] for row in r["added"]]
+            removed = had.index(gone["anim"])
+            for i, now in r["scene"]["names_by_renamed_index"].items():
+                had[i] = now
+            _report_removed_animation(self, obj, src, gone, _restamp_after_removal(
+                self.filepath, src, had, removed))
         what = blender_export.listed("%s from %r (%d frames)" % (n, a, f)
                          for _, n, a, f, _ in r["wrote"]) or "nothing"
         if r["added"]:

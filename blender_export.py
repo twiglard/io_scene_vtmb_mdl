@@ -5555,9 +5555,23 @@ def named_index(anim_names, action):
 
 
 def stamped_index(anim_names, action):
-    """The slot `vtmb_anim_index` points at, or None when it is absent or out of range."""
-    i = action.get("vtmb_anim_index")
-    return int(i) if i is not None and 0 <= int(i) < len(anim_names) else None
+    """The slot of the animation that `vtmb_anim_index` and `vtmb_anim_name` stamp, or None.
+    The name decides where the two disagree, since an animation removed from the file moves the
+    later ones to other slots, and one renamed in the file keeps its slot."""
+    i, was = action.get("vtmb_anim_index"), action.get("vtmb_anim_name")
+    if i is None:
+        return None
+    i = int(i) if 0 <= int(i) < len(anim_names) else None
+    if was is None or i is not None and anim_names[i] == was:
+        return i
+    if anim_names.count(was) == 1:
+        return anim_names.index(was)
+    if i is not None and any(
+            a.get("vtmb_anim_name") == anim_names[i]
+            and same_file(a.get("vtmb_source"), action.get("vtmb_source"))
+            for a in bpy.data.actions if a != action):
+        return None
+    return i
 
 
 def name_index(anim_names, action):
@@ -5632,7 +5646,8 @@ def other_imports_actions(arm_obj):
 
     has = {animation(a) for a in bpy.data.actions if a.get(blender_import.IMPORT) == own}
     played = armature_actions(arm_obj)
-    return [a for a in bpy.data.actions if a.get(blender_import.IMPORT) in ids
+    return [a for a in bpy.data.actions
+            if a.get(blender_import.IMPORT) in ids and a.get("vtmb_source")
             and animation(a) in has and a not in played]
 
 
@@ -6145,7 +6160,8 @@ def renamed_anims(anim_names, source, arm_obj=None, is_copy=False):
     return out
 
 
-# On a copy "Copy into this model" made: its animation's name in the file it came from.
+# On a copy "Copy into this model" made, and on an action whose animation an export removed
+# from its file: the animation's name there.
 COPY_OF = "vtmb_copy_of"
 
 
