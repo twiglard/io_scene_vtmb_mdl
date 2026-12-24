@@ -4285,7 +4285,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                   "%.0f %.0f %.0f" % (hull[0] + hull[1] + typed[0] + typed[1]))
         if r["renumbered"]:
             self.report({"WARNING"}, "%s is written over the file this scene was imported "
-                                     "from, and its vertices and models are numbered anew. "
+                                     "from, and its vertices are numbered anew. "
                                      "The scene's meshes keep the old numbers, so import the "
                                      "model again before exporting it with a donor. An export "
                                      "without one can be repeated as it is"

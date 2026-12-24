@@ -19,6 +19,7 @@ it converges rather than accumulating.
 
 import collections
 import functools
+import itertools
 import math
 import os
 import re
@@ -1019,8 +1020,9 @@ def _imported_model_names(arm_obj):
 
 
 def scene_bodyparts(arm_obj, mesh_objs):
-    """[[(model name, object or None), ...] per bodypart to write]: the imported file's in its
-    order, None for a model the scene has no object of, then one per other object.
+    """[[(model name, object or None, number), ...] per bodypart to write]: the imported file's
+    in its order, None for a model the scene has no object of, then one per other object. The
+    number is the model's in that file, None for another object's.
 
     The engine draws one model of each bodypart, so two models of one bodypart written as two
     bodyparts would both be drawn. A copy of an imported object gets a bodypart of its own.
@@ -1041,21 +1043,21 @@ def scene_bodyparts(arm_obj, mesh_objs):
             models = []
             for name in row:
                 obj = owner.get(gi)
-                gi += 1
                 # A mesh of another file moved onto this armature has that file's number.
                 if obj is not None and obj.get("vtmb_model") != name:
                     obj = None
-                models.append((name, obj))
+                models.append((name, obj, gi))
+                gi += 1
             out.append(models)
     elif arm_obj.get("vtmb_source") is not None:
         groups = {}
-        for _gi, obj in sorted(owner.items()):
+        for gi, obj in sorted(owner.items()):
             key = (obj.get("vtmb_bodypart"), obj.get(export_mod.DIGEST_KEY))
-            groups.setdefault(key, []).append((obj.get("vtmb_model"), obj))
+            groups.setdefault(key, []).append((obj.get("vtmb_model"), obj, gi))
         out = list(groups.values())
-    out = [models for models in out if any(obj is not None for _n, obj in models)]
-    taken = {obj for models in out for _n, obj in models}
-    return out + [[(obj.get("vtmb_model"), obj)] for obj in mesh_objs if obj not in taken]
+    out = [models for models in out if any(obj is not None for _n, obj, _gi in models)]
+    taken = {obj for models in out for _n, obj, _gi in models}
+    return out + [[(obj.get("vtmb_model"), obj, None)] for obj in mesh_objs if obj not in taken]
 
 
 def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=None):
@@ -1069,26 +1071,30 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
 
     `face`, where given, collects `flexes` and `flex_records` from the shape keys and
     `eye_meshes` from `eye_slots`, for `scene_face` to point at its records, `old_model_names`
-    as {(bodypart, model): name} of the models a renamed mesh datablock renames, and
-    `models_without_mesh`, the (bodypart, model) names written with none. It gets
+    as {(bodypart, model): name} of the models a renamed mesh datablock renames,
+    `models_without_mesh`, the (bodypart, model) names written with none, and
+    `models_by_number`, {number in the imported file: (bodypart, model)}. It gets
     `all_meshes_left_out` where an answer that says so left out the last mesh to write.
     """
-    rows = [(i, name, obj) for i, models in enumerate(scene_bodyparts(arm_obj, mesh_objs))
-            for name, obj in models]
+    rows = [(i, *model) for i, models in enumerate(scene_bodyparts(arm_obj, mesh_objs))
+            for model in models]
     bodypart_names, written, meshless = {}, set(), []
-    for i, _name, obj in rows:
+    for i, _name, obj, _number in rows:
         if obj is not None:
             bodypart_names.setdefault(i, obj.get("vtmb_bodypart") or obj.name)
 
-    def add_model(i, model, meshes):
+    def add_model(i, model, meshes, number):
         """The (bodypart, model) index in `d` of `model`, of bodypart `i` of `rows`."""
         bi = build_mod.add_model(d, meshes, bodypart_names[i], model, i not in written)
         written.add(i)
-        return bi, len(d.bodyparts[bi].kids) - 1
+        mi = len(d.bodyparts[bi].kids) - 1
+        if number is not None and face is not None:
+            face["models_by_number"][number] = bi, mi
+        return bi, mi
 
     def add_meshless(i):
-        for model in meshless:
-            add_model(i, model, [])
+        for model, number in meshless:
+            add_model(i, model, [], number)
             if model and face is not None:
                 face.setdefault("models_without_mesh", []).append((bodypart_names[i], model))
         meshless.clear()
@@ -1096,16 +1102,16 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
     slot_of = {}
     total_unskinned = total_kept = 0
     crowded, cloths, stray, seams = [], [], [], []
-    for at, (part, stamped_name, obj) in enumerate(rows):
+    for at, (part, stamped_name, obj, number) in enumerate(rows):
         if at and rows[at - 1][0] != part:
             if rows[at - 1][0] in written:
                 add_meshless(rows[at - 1][0])
             meshless.clear()
         if obj is None:
-            meshless.append(stamped_name)
+            meshless.append((stamped_name, number))
             continue
         is_only = not d.bodyparts and not any(o is not None and o.data.polygons
-                                              for _i, _n, o in rows[at + 1:])
+                                              for _i, _n, o, _gi in rows[at + 1:])
         left_out = False
         if not obj.data.polygons:
             export_mod.ask("mesh_without_faces", obj.name, "%s has no faces" % obj.name,
@@ -1118,7 +1124,7 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
         if left_out:
             if is_only and face is not None:
                 face["all_meshes_left_out"] = True
-            meshless.append(stamped_name)
+            meshless.append((stamped_name, number))
             continue
         runs, unskinned, kept, _why, _edits, origins = split_mesh(
             obj, bone_index, scale, missing_uv=(0.0, 0.0))
@@ -1186,7 +1192,7 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
             if empty:
                 export_mod.ask_to_empty_model(model, nv)
             add_meshless(part)
-            bi, mi = add_model(part, model, [] if empty else meshes)
+            bi, mi = add_model(part, model, [] if empty else meshes, number)
             if owners is not None:
                 owners.append((bi, mi, obj))
             if model != old_name and face is not None:
@@ -1449,18 +1455,52 @@ def restamp_volume_models(d, arm_obj, face):
             vol[key] = numbered.get(vol["vtmb_cloth_volume_model"])
 
 
+def renumber_models(d, arm_obj, face):
+    """Each mesh object and cloth volume given the number its model has in the file written, and
+    `vtmb_bodyparts` that file's names. A mesh of the armature's import that was not written gets
+    its model's too, or a number past the file's models where the file has not got that one."""
+    from . import blender_import, blender_panel
+    starts = [0, *itertools.accumulate(len(bp.kids) for bp in d.bodyparts)]
+    import_id = arm_obj.get(blender_import.IMPORT)
+    own_numbers = {old: starts[bi] + mi for old, (bi, mi) in face["models_by_number"].items()}
+    numbers, volume_numbers = {}, {}
+    for bi, mi, obj in face["owners"]:
+        if obj.get("vtmb_index") is None:
+            continue
+        old, numbers[obj] = int(obj["vtmb_index"]), starts[bi] + mi
+        # `add_cloth_volumes` puts a volume on the first mesh that has its number.
+        volume_numbers.setdefault(old, numbers[obj])
+        if not export_mod.is_of_other_import(obj, arm_obj):
+            own_numbers.setdefault(old, numbers[obj])
+    for obj in bpy.data.objects:
+        if (obj.type == "MESH" and obj not in numbers and obj.get("vtmb_index") is not None
+                and import_id is not None and obj.get(blender_import.IMPORT) == import_id
+                and blender_panel.owning_armature(obj) in (arm_obj, None)):
+            numbers[obj] = own_numbers.setdefault(int(obj["vtmb_index"]),
+                                                  starts[-1] + len(own_numbers))
+    for vol in arm_obj.children_recursive:
+        old = vol.get("vtmb_cloth_volume_model")
+        if old in volume_numbers and export_mod.VOLUME_MESH_KEY not in vol:
+            vol["vtmb_cloth_volume_model"] = volume_numbers[old]
+    for obj, number in numbers.items():
+        obj["vtmb_index"] = number
+    if arm_obj.get("vtmb_bodyparts") is not None:
+        arm_obj["vtmb_bodyparts"] = [
+            {"name": bp.name, "models": [_model_name(x) for x in bp.kids]} for bp in d.bodyparts]
+
+
 def restamp_models_and_eyeballs(d, arm_obj, face):
     """Each eyeball empty and `vtmb_eye_slots` entry given the index and the model name its
     record has in the file written, and each renamed model its name now. An entry whose
-    eyeball is gone was answered to draw as an ordinary mesh, and goes. The meshes keep the
-    numbers of the file they were imported from, which the donor export asks about."""
+    eyeball is gone was answered to draw as an ordinary mesh, and goes."""
     eyes, extra = export_mod.eyeball_objects(arm_obj), {x[0] for x in face["eye_empties"]}
     for bi, mi, obj in face["owners"]:
         now = _model_name(d.bodyparts[bi].kids[mi])
         was = face["old_model_names"].get((bi, mi), now)
         at = dict(face["eye_at"].get((bi, mi), {}))
         added = eyes.get("", []) if (bi, mi) == (0, 0) else []
-        for empty in eyes.get(was, []) + [o for o in added if o.name not in extra]:
+        # `scene_face` gives the eyeballs to the first model that had the name.
+        for empty in eyes.pop(was, []) + [o for o in added if o.name not in extra]:
             i = int(empty["vtmb_eyeball"])
             empty["vtmb_eyeball"] = at.setdefault(i, len(at))
             empty["vtmb_eyeball_model"] = now
@@ -1474,15 +1514,6 @@ def restamp_models_and_eyeballs(d, arm_obj, face):
             continue
         me = export_mod._scene_mesh(obj)
         me["vtmb_model_name"], me["vtmb_model_label"] = now, me.name
-        if obj.get("vtmb_index") is not None and arm_obj.get("vtmb_bodyparts") is not None:
-            left, rows = int(obj["vtmb_index"]), []
-            for row in arm_obj["vtmb_bodyparts"]:
-                models = [str(n) for n in row["models"]]
-                if 0 <= left < len(models) and models[left] == obj.get("vtmb_model"):
-                    models[left] = now
-                left -= len(models)
-                rows.append({"name": row["name"], "models": models})
-            arm_obj["vtmb_bodyparts"] = rows
         obj["vtmb_model"] = now
 
 
@@ -2404,7 +2435,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
     skin_index = d.file_bones.skin_index(bone_index)
     owners = []
     face = {"flexes": 0, "flex_records": 0, "eye_meshes": [], "emptied_models": set(),
-            "old_model_names": {}}
+            "old_model_names": {}, "models_by_number": {}}
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
         d, arm_obj, mesh_objs, skin_index, scale, owners, face)
     odd_groups = [(dict(stray)[o.name], o) for o in mesh_objs if o.name in dict(stray)]
@@ -2592,6 +2623,8 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "attachments": d.attachments_written, "hitboxsets": d.hitboxsets_written},
             d.volumes_written)
         restamp_models_and_eyeballs(d, arm_obj, face)
+        if face["owners"]:
+            renumber_models(d, arm_obj, face)
         restamp_actions(d, arm_obj, path, data)
         export_mod.adopt_objects(arm_obj)
         arm_obj.pop(export_mod.COPIES_KEY, None)
