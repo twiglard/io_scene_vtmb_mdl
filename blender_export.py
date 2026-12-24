@@ -6464,14 +6464,11 @@ def ask_about_stale_stamps(m, source, arm_obj, stale, numbers, rewrite):
                    "the models anew" if is_before else
                    "Nothing in the scene says which of its models, vertices and collision "
                    "solids are which"))
-        paired = {n for (_obj, key), n in (numbers or {}).items() if key == "vtmb_index"}
-        flat = [mo for bp in m.bodyparts for mo in bp.models]
-        is_paired = bool(numbers) and not (rewrite and any(
-            mo.numvertices and gi not in paired for gi, mo in enumerate(flat)))
         choices = [("by_name", "Pair the scene with the file by name",
                     "Each mesh, cloth volume and collision hull is written as the scene has it, "
-                    "to the record of its name, and a model that no object has the name of is "
-                    "written as the file has it")] * is_paired + [without_donor]
+                    "to the record of its name, and a model whose object was deleted is written "
+                    "%s" % ("with no vertex" if rewrite or blanks_here(arm_obj, m) else
+                            "as the file has it"))] * bool(numbers) + [without_donor]
     elif arm_obj.get(WRITTEN_ANEW_KEY):
         text = ("%s on disk was written by an export without a donor, which numbers the vertices "
                 "anew, and this scene has the numbers of the file before it: %s. "
@@ -14988,7 +14985,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         raise ExportWithoutDonor("the answer is to export without a donor")
     if answer == "by_name":
         renumber_by_name(m, source, arm_obj, numbers)
-        unpaired = models_without_object(m, source)
     elif answer == "keep":
         names = {n for n, _why in stale}
         if not arm_obj.get(WRITTEN_ANEW_KEY):
