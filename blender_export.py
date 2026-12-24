@@ -10299,8 +10299,11 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     members = set(v.index for v in obj.data.vertices
                   if vg is not None and any(g.group == vg.index for g in v.groups))
     has_next, all_pinned = scratch_mod.stamped_particles(obj, nth + 1) is not None, False
-    if stamps and not members and not any(stamp != 0 for stamp in stamps):
-        # The cloth's faces were separated or deleted, and the object kept its keys.
+    on_it = {vi for vi, stamp in enumerate(stamps or ()) if stamp != 0}
+    if stamps and (on_it and on_it <= scratch_mod.vertices_on_rigid_faces(obj.data)
+                   or not on_it and not members):
+        # The cloth's faces were separated or deleted, and the object kept its keys. A rigid face
+        # beside them can still have copies of the pins, whose own vertices left.
         return (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
                 if has_next else None)
     # On every shipped model the cloth binds each vertex at a free particle's place, but only
