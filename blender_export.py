@@ -926,6 +926,8 @@ def deleted_bone_names(m, arm_obj, deleted):
             votes[obj.parent_bone, was] += 1
     for obj in armature_meshes(bpy.context.scene, arm_obj):
         groups |= {g.name for g in obj.vertex_groups if g.name not in dbs} - claimed_groups(obj)
+    # Blender leaves a renamed bone's group as it was where another group has the new name.
+    groups -= {was for was, names in _stash_claims(arm_obj).items() if deleted & set(names)}
     literal = (held | groups) & deleted
     votes = {k: n for k, n in votes.items() if k[0] not in literal and k[1] not in literal}
     out = {name: was for (name, was), n in votes.items()
