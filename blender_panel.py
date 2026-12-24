@@ -3534,16 +3534,17 @@ def _first_label(arm_obj, act):
 
 def _events_of_animation(stash, act):
     """The events of the sequences in `stash` whose first animation is the one that `act` was
-    imported from."""
-    alike, exact = [], []
+    imported from, or None where there is no such sequence."""
+    alike, exact, is_played = [], [], False
     for seq in stash:
         name, index = ([str(x) for col in list(seq.get(key) or ())[:1] for x in col[:1]]
                        for key in ("blends", "blend_index"))
         if name == [act.get("vtmb_anim_name")]:
+            is_played = True
             alike += (dict(e) for e in seq.get("events") or ())
             if index == [str(act.get("vtmb_anim_index"))]:
                 exact += (dict(e) for e in seq.get("events") or ())
-    return exact or alike
+    return exact or alike if is_played else None
 
 
 def _file_events(act):
@@ -3551,8 +3552,35 @@ def _file_events(act):
     try:
         m = mdl_mod.Mdl(str(act.get("vtmb_source")))
     except (OSError, mdl_mod.UnreadableFile):
-        return []
+        return None
     return _events_of_animation(blender_import.sequence_stash(m), act)
+
+
+def _has_markers_of_0_2_52(act):
+    """Whether version 0.2.52 of the addon imported the action, or the one it is a copy of, and
+    put the event markers on it, which it kept no record of."""
+    return bool(_markers(act)) and "vtmb_numframes" in act and not any(
+        key in act for key in (blender_import.IMPORT, blender_export.COPY_OF, EVENT_MARKERS,
+                               EVENT_FRAMES))
+
+
+def _stamp_markers_of_0_2_52(arm_obj, act):
+    """Stamp the markers of a copied action as the original's events that they stand for.
+    Returns the ids of the markers whose events neither the scene nor the file has."""
+    in_scene = _events_of_animation(arm_obj.get("vtmb_sequences") or (), act)
+    ids = {int(mk.name[6:]) for mk in _markers(act)}
+    events = in_scene or []
+    lacking = ids - {int(e.get("event") or 0) for e in events}
+    in_file = _file_events(act) if lacking else None
+    events += [e for e in in_file or () if in_scene is None or int(e.get("event") or 0) in lacking]
+    if not events:
+        return sorted(ids) if in_scene is None and in_file is None else []
+    # As that version placed them.
+    span = [0, max(1, int(act["vtmb_numframes"]) - 1)]
+    act[EVENT_MARKERS] = span + [x for e in events for x in (
+        int(e.get("event") or 0), blender_export.frame_at(span, float(e.get("cycle") or 0.0)), 1)]
+    act[MARKED_EVENTS] = events
+    return []
 
 
 def _copied_events(arm_obj, act, file_events=()):
@@ -3561,7 +3589,7 @@ def _copied_events(arm_obj, act, file_events=()):
     # A .blend that an earlier version of the addon saved has them on the armature alone.
     left = ([dict(e) for e in act.get(MARKED_EVENTS) or ()]
             or _events_of_animation(arm_obj.get("vtmb_sequences") or (), act)
-            or list(file_events))
+            or list(file_events or ()))
     span, rows = _stamped_markers(act)
     out = []
     for eid, frame, is_addons, _mk in rows:
@@ -3587,6 +3615,7 @@ def _add_first_sequence(arm_obj, act, label=None):
     """Give an action with no sequence one in the stash, which the export appends, with the
     events a copy took along. With no activity or flags here, they are the action's own or the
     export's. Returns the ids of the copied events whose type and options nothing has."""
+    unknown = _stamp_markers_of_0_2_52(arm_obj, act) if _has_markers_of_0_2_52(act) else []
     had = [int(mk.name[6:]) for mk in _markers(act)
            if act.get(EVENT_FRAMES) and not act.get(MARKED_EVENTS)]
     known = had and _events_of_animation(arm_obj.get("vtmb_sequences") or (), act)
@@ -3597,8 +3626,8 @@ def _add_first_sequence(arm_obj, act, label=None):
                   "groupsize": [1, 1], "blends": [[name]], "params": [], "autolayers": [],
                   "events": _copied_events(arm_obj, act, file_events)})
     _write_stash(arm_obj, stash)
-    known = {int(e.get("event") or 0) for e in known or file_events}
-    return [eid for eid in dict.fromkeys(had) if eid not in known]
+    known = {int(e.get("event") or 0) for e in known or file_events or ()}
+    return unknown + [eid for eid in dict.fromkeys(had) if eid not in known]
 
 
 def _follow_renamed_actions(arm_obj):
@@ -3903,7 +3932,7 @@ def _give_marked_actions_sequences(arm_obj, with_new):
                   and a.get(blender_import.IMPORT) == own)]:
         if ((_markers(act) or act.get(EVENT_MARKERS)) and not _action_seqs(arm_obj, act)
                 and can_have_new_sequence(arm_obj, act)
-                and (not _event_stamp(act)
+                and (not _event_stamp(act) and not _has_markers_of_0_2_52(act)
                      if _stash_name(arm_obj, act) == act.get("vtmb_anim_name") else with_new)):
             unknown += [(act, eid) for eid in _add_first_sequence(arm_obj, act)]
     return unknown
