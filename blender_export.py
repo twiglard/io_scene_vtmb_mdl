@@ -12344,6 +12344,45 @@ def _float_changed(value, text):
         return True
 
 
+def hull_ordinals(arm_obj, m, labels, names):
+    """({hull object's name: the ordinal of its solid in a `.phy` whose solids are `labels`, or
+    None where the file has none}, [hulls that several solids may be of]) over the hulls an
+    import or an export numbered. `names` is {armature bone name: file bone name}.
+
+    A `.phy` written over the donor's since the scene was saved, or before Ctrl+Z, has its
+    solids in another order, and so has a no-donor copy, so a hull's solid is the one named for
+    its bone. The number decides where the file has no such name."""
+    labels = [n.lower() for n in labels]
+    gone = {n.lower() for n in getattr(m, "gone", ())}
+    in_file, imported = {}, {was.lower(): {name.lower()} for name, was in
+                             imported_bone_names(m, arm_obj).items() if name.lower() in gone}
+    for bone, (was, had) in bone_name_history(arm_obj).items():
+        if bone in names:
+            for n in had:
+                in_file.setdefault(n.lower(), set()).add(names[bone].lower())
+            if was is not None:
+                imported[was.lower()] = {names[bone].lower()}
+    in_file.update(imported)
+    out, unmatched, unsure = {}, [], []
+    for o in hull_objects(arm_obj):
+        k = o.get("vtmb_phy_solid")
+        if not isinstance(k, int):
+            continue
+        k = k if 0 <= k < len(labels) else None
+        own = str(o.get("vtmb_phy_name") or "").lower()
+        at = [j for j, n in enumerate(labels) if own and n in in_file.get(own, (own,))] or [
+            j for j, n in enumerate(labels) if own and n == own]
+        if k in at or len(at) == 1:
+            out[o.name] = k if k in at else at[0]
+        elif at:
+            unsure.append(o)
+        else:
+            unmatched.append((o, k))
+    named = set(out.values())
+    out.update((o.name, None if k in named else k) for o, k in unmatched)
+    return out, unsure
+
+
 def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     """What the armature's collision hulls change in the donor's `.phy` bytes `data`, or
     None when the import did not give every solid its object (`vtmb_phy_solids`), or when no
@@ -12369,7 +12408,8 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
     object)], "taken": {name of a hull object that took a solid over: its ordinal},
     "deleted": [the names in "drop" whose hull object is gone from the scene], "limits":
-    {solid name in lower case: the nine joint limits its hull carries},
+    {solid name in lower case: the nine joint limits its hull carries}, "renumbered": {name of
+    a hull object whose stamp is not its solid's ordinal: that ordinal},
     "rebuilt": [(solid, volume was, volume now)], "edited": [(solid, key, was, now)]}, keys
     as `phy.edit_solids` takes them."""
     if not arm_obj.get("vtmb_phy_solids"):
@@ -12380,6 +12420,16 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     for b in m.bones:
         low.setdefault(b.name.lower(), b.name)
     claims, new, gone_bone = {}, [], set()
+    ordinals, unsure = hull_ordinals(arm_obj, m, [kv.get("name", "") for kv in solids], names)
+    if unsure:
+        ask("hull_solids_unknown", None,
+            "the solids of the file's ragdoll (.phy) are in another order than when this scene "
+            "was made, and nothing tells which of them %s %s. Re-import the model to edit it"
+            % (_quoted([o.name for o in unsure]), "is" if len(unsure) == 1 else "are"),
+            [("keep", "Keep the file's .phy",
+              "The .phy, the ragdoll with its joints, is written as the file has it, and the "
+              "changes made to the hull objects are not")])
+        return {}
     prop = (len(solids) == 1 and low.get(solids[0].get("name", "").lower()) is None
             and solids[0].get("name", "").lower() not in
             {b.lower() for b in getattr(m, "gone", ())})
@@ -12387,8 +12437,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
         fb = None
         if o.parent_type == "BONE":
             fb = names.get(o.parent_bone)
-        k = o.get("vtmb_phy_solid")
-        k = int(k) if isinstance(k, int) and 0 <= k < len(f.solids) else None
+        k = ordinals.get(o.name)
         if o.parent_type == "BONE" and fb is None:
             if k is not None:
                 gone_bone.add(k)
@@ -12451,7 +12500,9 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
                 _leave_out(o for o, _ in objs if o.name != got)
             claims[k] = [objs[names_k.index(got)]]
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
-           "deleted": [], "limits": {}, "rebuilt": [], "edited": []}
+           "deleted": [], "limits": {}, "rebuilt": [], "edited": [],
+           "renumbered": {name: k for name, k in ordinals.items()
+                          if k != bpy.data.objects[name]["vtmb_phy_solid"]}}
     pieces = []
     if prop and 0 in claims:
         # vampire.dll's PhysModelCreate (0x1002e3a0) takes `solids[0]` whatever the count.
@@ -12608,7 +12659,7 @@ def add_hull_solids(data, adds, m, rest, limits=None):
     it with the object's nine limits (0 each unless set, rigid), and the `solid` values
     off the object where it carries them, else studiomdl's: the mass `phy.masses` gives
     it among the file's, the first solid's surfaceprop, damping 0, rotdamping 0, inertia
-    1. `rest` is {file bone: its rest transform, a 3x4 in model space}, written as
+    1, and no massbias. `rest` is {file bone: its rest transform, a 3x4 in model space}, written as
     `origin`/`angles` when the file's solids carry them.
 
     Where no ancestor owns a solid it asks. A bone above the ragdoll's root becomes the root,
@@ -12691,7 +12742,8 @@ def add_hull_solids(data, adds, m, rest, limits=None):
             mass = float(o["vtmb_phy_mass"])
         else:
             mass = phy_mod.masses([text(kv, "volume", 0.0) for kv in solids] + [vol],
-                                  [text(kv, "massbias", 1.0) for kv in solids] + [1.0],
+                                  [text(kv, "massbias", 1.0) for kv in solids]
+                                  + [num("massbias", 1.0)],
                                   text(edit, "totalmass", 1.0))[-1]
         pairs = [("name", fb)]
         if parent is not None:
@@ -12708,6 +12760,8 @@ def add_hull_solids(data, adds, m, rest, limits=None):
                   ("rotdamping", phy_mod.float_text(num("rotdamping", 0.0))),
                   ("inertia", phy_mod.float_text(num("inertia", 1.0))),
                   ("volume", phy_mod.float_text(vol))]
+        if o.get("vtmb_phy_massbias") is not None:
+            pairs.append(("massbias", phy_mod.float_text(num("massbias", 1.0))))
         added.append(fb)
         if parent is None:
             data = phy_mod.add_root_solid(data, surf, pairs, {
@@ -13219,12 +13273,13 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
         out, remap, dropped, moved, joined = drop_solids_or_ask(out, removed, h, moves, m,
                                                                 pairs)
         added, placed = [], {}
-        stamped = {o: remap[k] for o, k in h.get("taken", {}).items()}
+        stamped = {o: remap.get(k) for o, k in (*h.get("renumbered", {}).items(),
+                                                *h.get("taken", {}).items())}
         if h.get("add"):
             added, out, front, placed = add_hull_solids(out, h["add"], m, rest or {},
                                                         h["limits"])
             remap = {k: None if v is None else v + front for k, v in remap.items()}
-            stamped = {o: v + front for o, v in stamped.items()}
+            stamped = {o: None if v is None else v + front for o, v in stamped.items()}
             at = {n: k for k, n in enumerate(phy_mod.solid_names(out))}
             stamped.update((o.name, at[fb]) for fb, _surf, o in h["add"] if fb in added)
         out, changed = (phy_mod.rename_bones(out, pairs) if any(a != b for a, b in pairs)
@@ -13274,7 +13329,7 @@ def restamp_hulls(arm_obj, data, ordinals):
     joint's limits as written, any other only those it lacks, and one with no solid loses the
     stamp. Answers the hulls that lost it on a bone the armature has not got."""
     remap, stamped = ordinals
-    joints = phy_mod.text_values(data)[1]
+    solids, joints, _edit = phy_mod.text_values(data)
     dropped = []
     for o in hull_objects(arm_obj):
         k = stamped.get(o.name, remap.get(o.get("vtmb_phy_solid")))
@@ -13284,6 +13339,9 @@ def restamp_hulls(arm_obj, data, ordinals):
             del o["vtmb_phy_solid"]
             if o.parent_type == "BONE" and o.parent_bone not in arm_obj.data.bones:
                 dropped.append(o)
+        if k is not None and k < len(solids) and (
+                o.name in stamped or not o.get("vtmb_phy_name")):
+            o["vtmb_phy_name"] = solids[k].get("name", "")
         o.pop("vtmb_phy_replaces", None)
         for key in JOINT_KEYS if k in joints else ():
             if key in joints[k] and (o.name in stamped or o.get("vtmb_phy_" + key) is None):

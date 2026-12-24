@@ -1304,6 +1304,7 @@ def _solid_without_hull(context, arm_obj, bone):
             return None
         solids, joints, _edit = phy_mod.text_values(data)
         m = mdl_mod.Mdl(source)
+        names = {v: k for k, v in blender_export.bone_map(m, arm_obj).items()}
     except (OSError, ValueError, struct.error, phy_mod.PhyError):
         return None
     labels = [kv.get("name", "").lower() for kv in solids]
@@ -1316,7 +1317,7 @@ def _solid_without_hull(context, arm_obj, bone):
         k = 0
     else:
         return None
-    if any(o.get("vtmb_phy_solid") == k for o in blender_export.hull_objects(arm_obj)):
+    if k in blender_export.hull_ordinals(arm_obj, m, labels, names)[0].values():
         return None
     return k, solids[k], joints.get(k)
 
