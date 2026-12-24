@@ -627,7 +627,7 @@ def _named_material(name, search_paths, content):
     if search_paths:
         mat["vtmb_search_paths"] = list(search_paths)
         # What finds the .vmt again after the material is renamed, or copied and renamed.
-        mat["vtmb_vmt_name"] = name
+        mat["vtmb_vmt_name"] = [name]
 
     bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
     if bsdf is not None:

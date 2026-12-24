@@ -174,8 +174,8 @@ def _record_only_text(names):
 
 def _vmt_names(context, arm_obj, mat, name, old=None):
     """The names the `.vmt` of `mat`, written as `name`, may be found under, best first. `old` is
-    the name its texture record had. `vtmb_vmt_name` is the name it was imported under. An older
-    import stamped none, so an export stamps the first of the other names, for a later one."""
+    the name its texture record had. An older import stamped no `vtmb_vmt_name`, so an export
+    stamps the first of the other names, for a later one."""
     if mat is None:
         return [name] + ([old] if old and old not in bpy.data.materials else [])
     was, numbered = [old] if old else [], None
@@ -192,14 +192,32 @@ def _vmt_names(context, arm_obj, mat, name, old=None):
 
     was = [n for n in was if n not in (name, mat.name) and is_own_name(n)]
     if was and "vtmb_vmt_name" not in mat:
-        mat["vtmb_vmt_name"] = was[0]
-    return [name, str(mat.get("vtmb_vmt_name", name))] + was
+        mat["vtmb_vmt_name"] = [was[0]]
+    return [name] + blender_export.vmt_names(mat) + was
 
 
-def _vmt_to_copy(context, content, arm_obj, mat, name, old=None):
-    """The bytes of the `.vmt` that `mat`, written as `name`, was imported with, or None."""
+def _follow_vmts(op, context, arm_obj, dirs, names):
+    """After an export, puts each imported material's name first in its `vtmb_vmt_name` where a
+    `.vmt` of that name is there now, so that its next copy is made from that one."""
+    content = None
+    for name in names if dirs else ():
+        mat = bpy.data.materials.get(name)
+        if mat is None or not mat.get("vtmb_search_paths"):
+            continue
+        had = blender_export.vmt_names(mat)
+        if had[:1] == [name]:
+            continue
+        content = content or blender_import.Content(_roots(context, arm_obj, op.filepath))
+        if any(content.where(s + ".vmt") for s in paths.material_stems(name, dirs)):
+            mat["vtmb_vmt_name"] = [name] + [x for x in had if x != name]
+
+
+def _vmt_to_copy(context, content, arm_obj, mat, name, dirs, old=None):
+    """The bytes of the `.vmt` that `mat`, written as `name`, has under an earlier name, or was
+    imported with, or None. An export with other directories than its own wrote it in `dirs`."""
     search = ((list(mat.get("vtmb_search_paths") or ()) if mat is not None else [])
               or blender_scratch.scene_cdtextures(arm_obj))
+    search += [x for x in dirs or () if x not in search]
     return next((b for b in (content.read(s + ".vmt")
                              for n in _vmt_names(context, arm_obj, mat, name, old)
                              for s in paths.material_stems(n, search))
@@ -247,7 +265,7 @@ def _copied_vmts(op, context, arm_obj, dirs, names):
         mat = bpy.data.materials.get(name)
         if (mat is not None and mat.get("vtmb_search_paths")
                 and not os.path.exists(os.path.join(where, name + ".vmt"))):
-            blob = _vmt_to_copy(context, content, arm_obj, mat, name)
+            blob = _vmt_to_copy(context, content, arm_obj, mat, name, dirs)
             if blob is not None:
                 out[name] = _copied_vmt_text(op, dirs, mat, name, blob)
     return out
@@ -272,7 +290,7 @@ def _eye_vmts(context, arm_obj, dirs, dest, names, enabled, tth=False):
         if os.path.exists(os.path.join(where, rel)):
             continue
         mat = bpy.data.materials.get(name)
-        blob = _vmt_to_copy(context, content, arm_obj, mat, name)
+        blob = _vmt_to_copy(context, content, arm_obj, mat, name, dirs)
         if blob is None:
             bad.append((name, (paths.MATERIALS_DIR + "/" + rel).replace("\\", "/")))
             continue
@@ -335,7 +353,7 @@ def _write_missing_vmts(op, context, arm_obj, dirs, renamed, drawn, eyes):
                 "material %r is named %r in the file now, and no .vmt of that name is found"
                 % (old, new))
         # Read with the option off too, which leaves `vtmb_vmt_name` for a later export.
-        blob = _vmt_to_copy(context, content, arm_obj, mat, new, old)
+        blob = _vmt_to_copy(context, content, arm_obj, mat, new, dirs, old)
         if not is_ticked:
             op.report({"WARNING"}, "%s, so the game draws the purple checkerboard. It looks for "
                                    "%s: write that, or tick Write .vmt for new materials"
@@ -3365,6 +3383,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         extra += _write_missing_vmts(self, context, obj, out_dirs, scene["renamed_materials"],
                                      () if r.get("only_animations")
                                      else drawn_materials - set(scene["added_materials"]), eyes)
+        _follow_vmts(self, context, obj, out_dirs, sorted(drawn_materials))
         if scene.get("skin_families"):
             extra += "; wrote the scene's %d skin famil%s" % (
                 scene["skin_families"], "y" if scene["skin_families"] == 1 else "ies")
@@ -4139,6 +4158,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                                dict(_copied_vmts(self, context, obj, dirs, mats), **eye_vmts))
             said += _write_tths(context, dirs, self.filepath, mats, self.write_tth,
                                 self.tth_format)
+            _follow_vmts(self, context, obj, dirs, mats)
             if said:
                 self.report({"INFO"}, "%d material%s: %s%s"
                             % (len(mats), "" if len(mats) == 1 else "s",

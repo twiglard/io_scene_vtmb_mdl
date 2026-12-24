@@ -5906,6 +5906,13 @@ def armature_meshes(scene, arm_obj):
                                    for mo in o.modifiers))]
 
 
+def vmt_names(mat):
+    """The names a `.vmt` of `mat` is under, the import's among them, the latest used first. An
+    older addon version stamped one string."""
+    got = mat.get("vtmb_vmt_name") or ()
+    return [got] if isinstance(got, str) else [str(x) for x in got]
+
+
 def unnumbered_name(name):
     """`name` without the `.001` Blender ends a second material of one name with, or None."""
     hit = re.match(r"(.+)\.\d{3,}$", name)
@@ -5935,7 +5942,7 @@ def materials_with_imported_name(objs, arm_obj):
     names, out = {mat.name for mat in used}, {}
     for mat in sorted(used, key=lambda x: x.name):
         name = unnumbered_name(mat.name)
-        if (name and (name in imported or name == mat.get("vtmb_vmt_name"))
+        if (name and (name in imported or name in vmt_names(mat))
                 and name not in names and mat.name not in in_file
                 and mat.get("vtmb_search_paths") and mat.library is None):
             names.add(name)
