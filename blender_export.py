@@ -48,11 +48,10 @@ from .mdl_build import listed, listed_by_reason
 
 UV_TOL = 1e-6
 # Custom split normals are stored as two 16-bit angles, so an untouched mesh's corners
-# disagree by up to 9.2e-03; under this a normal is taken as unedited.
+# disagree by up to 1.25e-02; under this a normal is taken as unedited.
 NORMAL_EPS = 1.5e-2
-# The round trip's own worst error, so between this and NORMAL_EPS a vertex may have been
-# edited and cannot be told from storage noise. `_one_normal` counts those and the export
-# reports them rather than deciding in silence.
+# Few untouched normals are off by more. `_one_normal` counts the edited ones between this
+# and NORMAL_EPS, and the export reports them.
 NORMAL_NOISE = 9.2e-3
 # How far one normal per vertex may be from what Blender shows before the export says so.
 TURNED_DEGREES = 5.0
@@ -176,7 +175,8 @@ _scene_mesh_by_object = {}
 _normals_by_object = {}
 # {object pointer: `slot_faces` of its mesh} from before `placed` moved the mesh.
 _slot_faces_by_object = {}
-# {mesh pointer: (the import's normals, `_live_normals`)} from before `placed` moved the mesh.
+# {mesh pointer: (the import's normals, `_live_normals`, `_vertices_off_by_rounding`)} from
+# before `placed` moved the mesh.
 # The move rounds custom normals a second time, on a sliver face by more than NORMAL_NOISE.
 _normals_before_move = {}
 # One entry while `scene_stamps` runs: None, or what the export says of the copy it wrote.
@@ -2881,7 +2881,9 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
                 obj.data = me = scene_me.copy()
             held = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
             if held and me.has_custom_normals:
-                _normals_before_move[me.as_pointer()] = held, _live_normals(me)
+                live = _live_normals(me)
+                _normals_before_move[me.as_pointer()] = (
+                    held, live, _vertices_off_by_rounding(me, held, live))
             co = array.array("f", [0.0]) * (len(me.vertices) * 3)
             me.vertices.foreach_get("co", co)
             keys = []
@@ -3827,9 +3829,31 @@ def _live_normals(me):
                        skip=_dead_loops(me))
 
 
+def _vertices_off_by_rounding(me, stash, live):
+    """The vertices of `live`, `_live_normals` of `me`, that a copy of `me` shows the same once
+    it takes the normals of `stash`, though both are more than NORMAL_NOISE off `stash`."""
+    def is_apart(a, b, eps):
+        return any(abs(x - y) > eps for x, y in zip(a, b))
+
+    far = [vi for vi, corners in enumerate(live) if stash[vi] and any(stash[vi]) and any(
+        is_apart(n, mdl_mod.unit_normal(stash[vi]), NORMAL_NOISE) for n in corners)]
+    if not far:
+        return set()
+    copied = me.copy()
+    try:
+        copied.normals_split_custom_set([stash[loop.vertex_index] or (0.0, 0.0, 0.0)
+                                         for loop in me.loops])
+        shown = _live_normals(copied)
+    finally:
+        bpy.data.meshes.remove(copied)
+    # Object > Apply sets each normal again, which moves it by one more rounding.
+    return {vi for vi in far if len(shown[vi]) == len(live[vi])
+            and not any(is_apart(a, b, 1e-3) for a, b in zip(shown[vi], live[vi]))}
+
+
 def _one_normal(me, count, stash):
     """One normal per vertex, how many came from Blender rather than `stash`, and how many
-    sat in the band where the two cannot be told apart.
+    were edited by too little to be told from the round trip's error.
 
     Averaging the corners is only ever a fallback: the round trip through custom split
     normals is lossy, so a vertex still within NORMAL_EPS of the normal the importer
@@ -3862,8 +3886,8 @@ def _one_normal(me, count, stash):
     dead = _dead_loops(me)
     per = _per_vertex(me, count, corner, skip=dead)
     every = _per_vertex(me, count, corner) if dead else per
-    unmoved, live = _normals_before_move.get(me.as_pointer(), (stash, per))
-    out, edited, blind = [], 0, 0
+    unmoved, live, rounded = _normals_before_move.get(me.as_pointer(), (stash, per, None))
+    out, edited, near = [], 0, []
     for i, vs in enumerate(per):
         if not vs and stash and stash[i]:
             out.append(stash[i])
@@ -3882,11 +3906,13 @@ def _one_normal(me, count, stash):
         if dev is not None and (stash[i] == (0.0, 0.0, 0.0) or dev <= NORMAL_EPS):
             out.append(stash[i])
             if stash[i] != (0.0, 0.0, 0.0) and dev > NORMAL_NOISE:
-                blind += 1
+                near.append(i)
         else:
             out.append(avg)
             edited += 1
-    return out, edited, blind
+    if near and rounded is None:
+        rounded = _vertices_off_by_rounding(me, stash, per)
+    return out, edited, sum(i not in rounded for i in near)
 
 
 def _stashed(me, name, count, width=4, field="color"):

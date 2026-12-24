@@ -47,8 +47,8 @@ BONE_FLAGS = build_mod.BONE_USED
 # Two loops of one vertex whose UVs agree to this are one file vertex, normals aside.
 UV_Q = 1e-6
 
-# `blind` is the normals that moved past the round trip's own error and not past
-# NORMAL_EPS: written from the file, so the edit is lost. Same band the in-place path reports.
+# `blind` is the edited normals between NORMAL_NOISE and NORMAL_EPS off the import's: written
+# from the file, so the edit is lost. Same band the in-place path reports.
 # "added_in_scene" counts those of "added" that are vertices the file never had, each once.
 NO_EDITS = (("uvs", 0), ("normals", 0), ("blind", 0), ("added", 0), ("added_in_scene", 0),
             ("deleted", 0))
@@ -408,7 +408,7 @@ def _settled_normal(stashed, vectors):
 
     Averaged rather than read per corner, which is what the in-place path does and for the
     same reason: a custom split normal round-trips through two 16-bit angles and comes back
-    up to 9.2e-03 out, differing between loops of one vertex, so reading the corners raw
+    up to 1.25e-02 out, differing between loops of one vertex, so reading the corners raw
     would split every edited vertex into one copy per corner. BUGS 39 is what averaging the
     corners on a face with no area costs.
 
@@ -507,7 +507,7 @@ def split_mesh(obj, bone_index, scale=1.0, fields=("uvs", "normals"), carry=None
         uv_layer = types.SimpleNamespace(data=[corner_uv] * len(me.loops))
     me.calc_loop_triangles()
     normals = me.corner_normals
-    # Custom split normals round-trip through two 16-bit angles, come back up to 9.2e-03
+    # Custom split normals round-trip through two 16-bit angles, come back up to 1.25e-02
     # out and differ between loops of one vertex, which would split every vertex there is.
     stash = _point_vectors(me, "vtmb_normal", 3)
     uvs = _point_vectors(me, "vtmb_uv", 2)
@@ -641,7 +641,8 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
                 for at, (slot, members) in enumerate(runs)]
     new = {vi for vi in fresh if vi not in originals}
     added = new | {vi for vi in _marked_added(me) if vi in corners_of}
-    unmoved, live_unmoved = export_mod._normals_before_move.get(me.as_pointer(), (stash, None))
+    unmoved, live_unmoved, rounded = export_mod._normals_before_move.get(
+        me.as_pointer(), (stash, None, None))
 
     def averaged(vi):
         """`_settled_normal` of an original, and an added vertex's own average."""
@@ -704,7 +705,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         return best[2], best[3], best[4], best[0]
 
     edits = dict(NO_EDITS)
-    where, run_of_slot, out, seen, kept = {}, {}, [], [], 0
+    where, run_of_slot, out, seen, kept, near = {}, {}, [], [], 0, []
     origins = []
     for ri, (slot, members) in enumerate(runs):
         run_of_slot[slot] = ri
@@ -719,7 +720,7 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
             if moved[vi] > export_mod.NORMAL_EPS:
                 edits["normals"] += 1
             elif moved[vi] > export_mod.NORMAL_NOISE:
-                edits["blind"] += 1
+                near.append(vi)
             keys[key_of(vi, u, w)] = [(n, len(verts))]
             verts.append(rec(vi, n, u, w))
             orig.append(vi)
@@ -727,6 +728,9 @@ def _split_preserved(me, runs, stash, uvs, normals, uv_layer, rec, key_of, why, 
         out.append((verts, []))
         origins.append(orig)
         seen.append(keys)
+    if near and rounded is None:
+        rounded = export_mod._vertices_off_by_rounding(me, stash, export_mod._live_normals(me))
+    edits["blind"] = sum(vi not in rounded for vi in near)
 
     for tri in me.loop_triangles:
         # A triangle whose originals all sit in one run but whose slot names another was

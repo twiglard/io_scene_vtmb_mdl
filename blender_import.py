@@ -1218,7 +1218,7 @@ def build_meshes(context, m, arm_obj, name, scale, content, with_flexes=True):
         me.normals_split_custom_set_from_vertices([v_.normal for v_ in verts])
         export_mod.stash_corner_angles(me)
         # Custom split normals are stored as two 16-bit angles and come back off by
-        # up to 9.2e-03, so the exporter needs the exact ones to write back.
+        # up to 1.25e-02, so the exporter needs the exact ones to write back.
         att = me.attributes.new("vtmb_normal", "FLOAT_VECTOR", "POINT")
         att.data.foreach_set("vector", [c for v_ in verts for c in v_.normal])
 
