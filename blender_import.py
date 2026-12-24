@@ -1705,7 +1705,7 @@ def build_actions(m, arm_obj, wanted, scale, root_motion=True):
         action["vtmb_root_motion_mode"] = "keep" if a.movements else "none"
         action[export_mod.FILE_DIGEST] = export_mod.action_digest(action, checksum)
         if src is not m:
-            action[export_mod.FILE_SEQUENCE_FIELDS] = export_mod.sequence_fields(arm_obj, action)
+            export_mod.record_sequence_fields(action, seq)
         made.append(action)
     # Leave the first action assigned and slotted. Blender 4.4+ actions hold channels
     # per slot, and an unslotted assignment shows an empty Action Editor.

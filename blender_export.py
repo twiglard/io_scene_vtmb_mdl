@@ -7609,6 +7609,15 @@ def _include_dest(inc, source, content):
     return None
 
 
+def _is_written_to(inc, dest, source, content):
+    """Whether `_include_dest` of `inc` is `dest`."""
+    if "!" not in inc:
+        return same_file(inc, dest)
+    # Compared first, since `_include_dest` asks the disk.
+    return (dest.replace("\\", "/").lower().endswith(inc.split("!", 1)[1].replace("\\", "/").lower())
+            and same_file(_include_dest(inc, source, content), dest))
+
+
 def write_include_actions(context, arm_obj, source, scale, content=None, root_motion="keep",
                           root_motion_in_keys=True, emitted=None):
     """Writes each action an export of `source` skips into the include it was imported from,
@@ -7620,6 +7629,10 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
         context, arm_obj, source, scale, content, root_motion, root_motion_in_keys)
     if not files:
         return rows
+    from . import blender_import
+    of_dest = {dest: [a for a in bpy.data.actions if a.get("vtmb_source") and a.library is None
+                      and _is_written_to(a["vtmb_source"], dest, source, content)]
+               for dest, _data in files}
     try:
         for dest, _data in files:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -7631,7 +7644,13 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
         for _anim, name in wrote:
             act = bpy.data.actions[name]
             act[FILE_DIGEST] = action_digest(act)
-            act[FILE_SEQUENCE_FIELDS] = sequence_fields(arm_obj, act)
+    for dest, data in files:
+        m = mdl_mod.Mdl(dest, data)
+        first_seqs, names = blender_import._first_seq(m), [a.name for a in m.anims]
+        written = {name for path, wrote, _why in rows if path == dest for _anim, name in wrote}
+        for act in of_dest[dest]:
+            _take_sequence_fields(act, first_seqs.get(stamped_index(names, act)),
+                                  act.name in written)
     return rows
 
 
@@ -7743,6 +7762,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
     """`write_include_actions`'s rows and [(include path, bytes)], writing nothing, so a
     question any include raises comes before any file is written. `actions` are the ones to
     write, the `include_edits` of `skipped_actions` by default."""
+    from . import blender_import
     groups, played = {}, armature_actions(arm_obj)
     if actions is None:
         actions = include_edits(arm_obj, skipped_actions(arm_obj, source), content)
@@ -7778,6 +7798,11 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
             now = mdl_digest(m.d)
             was = next((a[INCLUDE_DIGEST] for a in bpy.data.actions if INCLUDE_DIGEST in a
                         and a.get("vtmb_source") == inc), now)
+            first_seqs = blender_import._first_seq(m)
+            for act in bpy.data.actions:
+                # The file was put back, so what an export wrote into it is an edit again.
+                if act.get(INCLUDE_DIGEST) == now and act.get("vtmb_source") == inc:
+                    record_sequence_fields(act, first_seqs.get(stamped_index(names, act)))
             slots = {}
             for act in acts:
                 slots.setdefault(stamped_index(names, act), []).append(act)
@@ -7820,14 +7845,15 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                                 "fps": stored_rate(act), "flags": act.get("vtmb_flags"),
                                 "is_edited": True}
                 wrote.append((names[index], act.name))
-                if act.get(INCLUDE_DIGEST) == now or is_sequence_edited(arm_obj, act):
+                if is_sequence_edited(arm_obj, act):
                     seq_edits[index] = act
                 act[INCLUDE_DIGEST] = was
             if edits:
                 d = build_mod.apply_anims(build_mod.from_bytes(bytes(m.d)), edits, inc)
                 citers = _first_citers(d, seq_edits)
+                edited = {a: edited_sequence_fields(arm_obj, a) for a in seq_edits.values()}
                 for k, citing in citers.items():
-                    _apply_seq_action(arm_obj, d.seqs[k], citing)
+                    _apply_seq_action(arm_obj, d.seqs[k], citing, edited)
                 uncited = [a.name for a in seq_edits.values()
                            if not any(a in citing for citing in citers.values())]
                 if uncited:
@@ -7858,21 +7884,64 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
 
 # `action_digest` of an imported action as the file has it.
 FILE_DIGEST = "vtmb_file_digest"
-# `sequence_fields` of an included model's action as that model has them.
+# On an included model's action: the flags and the activity its sequence has in that model.
 FILE_SEQUENCE_FIELDS = "vtmb_file_sequence_fields"
 
 
-def sequence_fields(arm_obj, action):
-    """The sequence flags and the activity of the action, as text."""
-    return "%d %s" % (int(action_field(arm_obj, action, "vtmb_seq_flags") or 0),
-                      action_field(arm_obj, action, "vtmb_activity") or "")
+def _values_of_sequence(seq):
+    return {"vtmb_seq_flags": seq.flags if seq is not None else 0,
+            "vtmb_activity": (seq.activity or "") if seq is not None else ""}
+
+
+def record_sequence_fields(action, seq):
+    """Record on the action of an included model what that model has. `seq` is the sequence its
+    flags and activity are of, or None."""
+    action[FILE_SEQUENCE_FIELDS] = "%(vtmb_seq_flags)d %(vtmb_activity)s" % _values_of_sequence(seq)
+
+
+def _recorded_sequence_fields(action):
+    had = action.get(FILE_SEQUENCE_FIELDS)
+    if had is None:
+        return {}
+    flags, _space, activity = had.partition(" ")
+    return {"vtmb_seq_flags": int(flags), "vtmb_activity": activity}
+
+
+def edited_sequence_fields(arm_obj, action):
+    """{property: the included model's value} for the sequence flags and the activity that differ
+    from that model's. Empty for an action that an earlier version of the addon imported."""
+    return {key: had for key, had in _recorded_sequence_fields(action).items()
+            if type(had)(action_field(arm_obj, action, key) or type(had)()) != had}
 
 
 def is_sequence_edited(arm_obj, action):
     """Whether the action of an included model has other sequence flags or another activity than
     that model. False for one that an earlier version of the addon imported."""
-    had = action.get(FILE_SEQUENCE_FIELDS)
-    return had is not None and had != sequence_fields(arm_obj, action)
+    return bool(edited_sequence_fields(arm_obj, action))
+
+
+def with_sequence_edit(key, had, now, have):
+    """`have`, a value of the property `key`, with the edit that made `now` of `had`: only the
+    flags that it changed."""
+    if key == "vtmb_seq_flags":
+        changed = had ^ int(now or 0)
+        return have & ~changed | int(now or 0) & changed
+    return have if (now or "") == had else now
+
+
+def _take_sequence_fields(action, seq, is_written):
+    """After an export wrote the included model that the action is of, gives it what `seq`, the
+    sequence its flags and activity are of, has there now. An edit that no export wrote stays."""
+    if seq is None:
+        return
+    had, have = _recorded_sequence_fields(action), _values_of_sequence(seq)
+    if not had and not is_written and any(
+            (action.get(key) or type(v)()) != v for key, v in have.items()):
+        return
+    for key, v in have.items():
+        action[key] = v if is_written or not had else with_sequence_edit(
+            key, had[key], action.get(key), v)
+    record_sequence_fields(action, seq)
 
 
 def curve_checksum(data_path, index, co):
@@ -13505,14 +13574,22 @@ def _first_citers(d, actions):
     return out
 
 
-def _seq_action_value(arm_obj, rec, acts, key, have, conv):
+def _seq_action_value(arm_obj, rec, acts, key, have, conv, edited=None):
     """The one value `acts` set `key` to where it differs from `have`, else `have`.
 
     Every action of one sequence was stamped with the same value, so the one that differs
     is the edit. Two that differ from the file and from each other cannot both be written,
-    and ask which to write.
+    and ask which to write. `edited` is for an included model, which another scene or another
+    character may have written since the import: {action: its `edited_sequence_fields`}.
     """
     got = {}
+    if edited is not None:
+        acts = [act for act in acts if key in edited[act]]
+        if key == "vtmb_seq_flags":
+            now = have
+            for act in acts:
+                now = with_sequence_edit(key, edited[act][key], action_field(arm_obj, act, key), now)
+            return now
     for act in acts:
         v = action_field(arm_obj, act, key)
         if v is not None and conv(v) != have:
@@ -13534,9 +13611,9 @@ def _seq_action_value(arm_obj, rec, acts, key, have, conv):
     return next(iter(got), have)
 
 
-def _apply_seq_action(arm_obj, rec, acts):
+def _apply_seq_action(arm_obj, rec, acts, edited=None):
     """The two sequence fields the panel puts on an Action, after the stash has had its
-    say. Returns what moved.
+    say. Returns what moved. `edited` is `_seq_action_value`'s.
 
     An action carrying neither key says nothing and the stash stands; `vtmb_activity`
     present and empty is a sequence with no activity, which is the only way a donor's own
@@ -13544,12 +13621,12 @@ def _apply_seq_action(arm_obj, rec, acts):
     """
     n = 0
     have = struct.unpack_from("<i", rec.raw, mdl_mod.SEQ_FLAGS)[0]
-    flags = _seq_action_value(arm_obj, rec, acts, "vtmb_seq_flags", have, int)
+    flags = _seq_action_value(arm_obj, rec, acts, "vtmb_seq_flags", have, int, edited)
     if flags != have:
         struct.pack_into("<i", rec.raw, mdl_mod.SEQ_FLAGS, flags)
         n += 1
     have = rec.extra.get("activity")
-    activity = _seq_action_value(arm_obj, rec, acts, "vtmb_activity", have, str)
+    activity = _seq_action_value(arm_obj, rec, acts, "vtmb_activity", have, str, edited)
     if activity != have:
         rec.extra["activity"], n = activity, n + 1
     return n

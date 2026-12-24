@@ -3066,7 +3066,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     [a for a in addable if a not in written and a != act])
             if chained_actions == "write":
                 _report_includes(self, blender_export.write_include_actions(
-                    context, obj, src, arm_scale, emitted=included))
+                    context, obj, src, arm_scale, content=content, emitted=included))
                 written |= set(into_includes)
         _report_out_of_chain(self, out_of_chain)
         left = [a for a in skipped if a not in written and a not in out_of_chain
