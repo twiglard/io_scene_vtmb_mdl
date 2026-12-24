@@ -121,6 +121,9 @@ IN_COPIES_KEY = "vtmb_in_copies"
 COPY_BONES_KEY = "vtmb_copies_bones"
 # As COPY_BONES_KEY, but "names" has the stamp's name of each animation of the file, or "".
 COPY_ANIMS_KEY = "vtmb_copies_animations"
+# On the armature, {"anim": the animation's name, "action": the action} for each animation that
+# an export without a donor wrote into its own file from another file's action.
+OTHER_FILES_ANIMS_KEY = "vtmb_anims_of_other_files"
 # As COPY_BONES_KEY, but "names" has the "src" of the `vtmb_sequences` entry that each sequence
 # of the file was written from, or "".
 COPY_SEQS_KEY = "vtmb_copies_sequences"
@@ -2433,6 +2436,15 @@ def rename_anims_in_copies(arm_obj, renamed):
             now = {was: iter(to) for was, to in renamed.items() if names.count(was) == len(to)}
             row["names"] = [next(now[was]) if was in now else was for was in names]
         arm_obj[COPY_ANIMS_KEY] = copies
+
+
+def name_in_own_file(arm_obj, act):
+    """The name of the action's animation in the armature's own file, or None where it has none
+    that an import or an export stamped."""
+    if same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source")):
+        return act.get("vtmb_anim_name")
+    return next((x["anim"] for x in arm_obj.get(OTHER_FILES_ANIMS_KEY) or ()
+                 if x.get("action") == act), None)
 
 
 def stash_sequences(arm_obj, m, srcs, left=()):

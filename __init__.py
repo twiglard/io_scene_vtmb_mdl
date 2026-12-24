@@ -1399,6 +1399,8 @@ def _restamp_renamed_anims(obj, written, src, renames, anim_names):
             continue
         act["vtmb_anim_name"] = now
         n += 1
+    for x in obj.get(blender_export.OTHER_FILES_ANIMS_KEY) or ():
+        x["anim"] = name_now(x["anim"], None) or x["anim"]
     blender_export.rename_anims_in_copies(obj, {
         was: [renames.get(i, was) for i, name in enumerate(anim_names) if name == was]
         for was in {anim_names[i] for i in renames}})

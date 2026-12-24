@@ -3444,17 +3444,19 @@ def _stash_name(arm_obj, act):
     An action imported with the armature has its animation's name, also after a rename or
     where Blender had to call it "run_0.001". A copy made of it since has its own.
     """
-    was = act.get("vtmb_anim_name")
-    if was is None or not blender_export.same_file(arm_obj.get("vtmb_source"),
-                                                   act.get("vtmb_source")):
+    is_own = blender_export.same_file(arm_obj.get("vtmb_source"), act.get("vtmb_source"))
+    was = blender_export.name_in_own_file(arm_obj, act)
+    if was is None:
         return act.name
-    if (act.get(blender_import.IMPORT) != arm_obj.get(blender_import.IMPORT)
+    if (is_own and act.get(blender_import.IMPORT) != arm_obj.get(blender_import.IMPORT)
             and act not in blender_export.armature_actions(arm_obj)):
         return None
     if act.name == was or any(str(col[0]) == act.name
                               for seq in arm_obj.get("vtmb_sequences") or ()
                               for col in list(seq.get("blends") or ())[:1] if len(col)):
         return act.name
+    if not is_own:
+        return str(was)
     keys = ("vtmb_anim_name", "vtmb_anim_index", "vtmb_source", blender_import.IMPORT)
     alike = [a for a in bpy.data.actions if all(a.get(k) == act.get(k) for k in keys)]
     return str(was) if blender_export.first_of_copies(alike, was) == act else act.name
@@ -4029,11 +4031,13 @@ def drop_new_copies_uids(_scene, depsgraph):
 
 @bpy.app.handlers.persistent
 def drop_unused_added_actions(*_args):
-    """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY` still uses, as
-    it does one that nothing uses."""
+    """Before a save, for Blender to discard an action that only `COPY_ANIMS_KEY` or
+    `OTHER_FILES_ANIMS_KEY` still uses, as it does one that nothing uses."""
     added = [x for obj in bpy.data.objects if obj.library is None
-             for row in obj.get(blender_export.COPY_ANIMS_KEY) or ()
-             for x in row.get("added") or () if x.get("action")]
+             for rows in (*(row.get("added") or ()
+                            for row in obj.get(blender_export.COPY_ANIMS_KEY) or ()),
+                          obj.get(blender_export.OTHER_FILES_ANIMS_KEY) or ())
+             for x in rows if x.get("action")]
     num_uses = collections.Counter(x["action"] for x in added)
     for x in [x for x in added if x["action"].users <= num_uses[x["action"]]]:
         del x["action"]

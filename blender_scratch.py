@@ -1732,6 +1732,9 @@ def restamp_actions(d, arm_obj, path, data):
             export_mod.imported_anims_written(arm_obj, d.actions_written).items()):
         renamed.setdefault(was, []).append(d.anims[a].name)
     export_mod.rename_anims_in_copies(arm_obj, renamed)
+    arm_obj[export_mod.OTHER_FILES_ANIMS_KEY] = [
+        {"anim": d.anims[a].name, "action": act} for act, a in d.actions_written
+        if act.get("vtmb_source") and not export_mod.same_file(act["vtmb_source"], path)]
     for act, a in d.actions_written:
         if not act.get("vtmb_source"):
             act["vtmb_source"] = path
@@ -2342,12 +2345,11 @@ def add_actions(context, arm_obj, d, actions, scale=1.0, use_range=False,
 
 
 def _has_no_sequence_in_scene(arm_obj, act, labels_left_out):
-    """True when the action is an animation of the armature's import that no sequence of the
+    """True when the action is an animation of the armature's own file that no sequence of the
     scene plays: the file had none, or Remove sequence took it. False for a new action, a copy,
     one that a sequence of `labels_left_out` plays, and where the import kept no sequences."""
-    name = act.get("vtmb_anim_name")
-    if (name is None or arm_obj.get("vtmb_sequences") is None
-            or not export_mod.same_file(act.get("vtmb_source"), arm_obj.get("vtmb_source"))):
+    name = export_mod.name_in_own_file(arm_obj, act)
+    if name is None or arm_obj.get("vtmb_sequences") is None:
         return False
     alike = [a for a in bpy.data.actions if a == act or export_mod.is_copy_of(a, act)]
     if export_mod.first_of_copies(alike, str(name)) != act:
@@ -2393,11 +2395,12 @@ class _Cells(object):
     stamped with that animation name, which is a rename. A name the file carried twice
     is matched by `blend_index`, the file's own index, since the name cannot say which. Of
     an action and copies made of it, which share both stamps, `first_of_copies` answers.
+    Last comes an action of another file by `name_in_own_file`, or an include's by its own name.
     """
 
     def __init__(self, arm_obj, written):
         source = arm_obj.get("vtmb_source")
-        self.by_name, self.stamped = {}, {}
+        self.by_name, self.stamped, self.of_other_files = {}, {}, {}
         for act, a in written:
             mine = export_mod.same_file(act.get("vtmb_source"), source)
             if mine or not act.get("vtmb_source"):
@@ -2405,6 +2408,10 @@ class _Cells(object):
             if mine and act.get("vtmb_anim_name") is not None:
                 self.stamped.setdefault(str(act["vtmb_anim_name"]), []).append(
                     (act.get("vtmb_anim_index"), act, a))
+            elif not mine:
+                name = export_mod.name_in_own_file(arm_obj, act)
+                if name is not None or export_mod.is_included(act, arm_obj):
+                    self.of_other_files[str(name or act.name)] = a
 
     def find(self, name, hint):
         """(animation index, None), or (None, why). `why` is None as well where no action
@@ -2423,7 +2430,7 @@ class _Cells(object):
             return self.by_name[name], None
         if got:
             return got[0][2], None
-        return None, None
+        return self.of_other_files.get(name), None
 
 
 def _leave_sequence_out_choice(label):
