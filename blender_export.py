@@ -6327,6 +6327,10 @@ def ask_about_stale_stamps(m, source, arm_obj, stale, numbers, rewrite):
     writers = {o.parent.name for o in bpy.data.objects if o.type == "MESH" and o.parent is not None
                and o.parent != arm_obj and o.parent.type == "ARMATURE"
                and o.get(DIGEST_KEY) == digest}
+    writers |= {o.name for o in bpy.data.objects
+                if o != arm_obj and o.get(WRITTEN_ANEW_KEY) == digest}
+    by_other_import = ("is the file as %s has it, another import of the model in this scene"
+                       % listed(sorted(writers)))
     keep = ("keep", "Keep the file's mesh",
             "The model of each object named is written as the file has it, %sand the rest "
             "as the scene has it" % ("" if arm_obj.get(WRITTEN_ANEW_KEY)
@@ -6336,9 +6340,10 @@ def ask_about_stale_stamps(m, source, arm_obj, stale, numbers, rewrite):
                      "anew, and nothing is taken from %s" % name)
     if is_other_than_written(m, source, arm_obj):
         is_before = any(o.get(DIGEST_KEY) == digest for o in arm_obj.children_recursive)
-        text = ("%s on disk is not the file this scene's last export wrote there. %s. Re-import "
-                "the model to edit the file on disk"
-                % (name, "It is the one from before an export without a donor, which numbered "
+        text = ("%s on disk %s. %s. Re-import the model to edit the file on disk"
+                % (name, by_other_import if writers and not is_before else
+                   "is not the file this scene's last export wrote there",
+                   "It is the one from before an export without a donor, which numbered "
                    "the models anew" if is_before else
                    "Nothing in the scene says which of its models, vertices and collision "
                    "solids are which"))
@@ -6356,15 +6361,15 @@ def ask_about_stale_stamps(m, source, arm_obj, stale, numbers, rewrite):
                 "Re-import the model, or go on exporting it without a donor" % (name, said))
         choices = [keep, without_donor]
     elif writers:
-        text = ("%s on disk is the file as %s has it, another import of the model in this scene, "
-                "and %s has the numbers of the file before it: %s. Export it without a donor to "
-                "another file to keep its edits, or re-import the model"
-                % (name, listed(sorted(writers)), arm_obj.name, said))
+        text = ("%s on disk %s, and %s has the numbers of the file before it: %s. Export it "
+                "without a donor to another file to keep its edits, or re-import the model"
+                % (name, by_other_import, arm_obj.name, said))
         choices = [without_donor if rewrite else keep]
     else:
         text = ("%s on disk is not the file this scene's vertex numbering was taken from: %s. "
-                "Ctrl+Z after an export leaves the file written, and a .blend saved before an "
-                "export describes the file as it was. Re-import the model" % (name, said))
+                "The file can come from an export that Ctrl+Z undid, from one made after this "
+                ".blend was saved, or from another import of the model. Re-import the model"
+                % (name, said))
         choices = [keep, without_donor]
     if not rewrite:
         return ask("stale_stamps", None, text, choices)
