@@ -4207,8 +4207,14 @@ def take_over_joined_models(m, source):
             if number in without_object and round(checks[vi][0]) == tag_check(tags[vi]):
                 found.setdefault(number, {})[vi] = tags[vi]
         if found:
-            number = max(found, key=lambda x: len(found[x]))
+            number, was = max(found, key=lambda x: len(found[x])), obj.get("vtmb_index")
             _stamp_as_model(m, obj, without_object.pop(number), found[number])
+            meshes = volume_model_meshes(arm_obj)[0]
+            _attach_volumes(arm_obj, obj, [
+                o for o in arm_obj.children_recursive if o.library is None
+                and o.get("vtmb_cloth_volume_model") is not None
+                and (o[VOLUME_MESH_KEY] == obj if VOLUME_MESH_KEY in o
+                     else o["vtmb_cloth_volume_model"] == was and was not in meshes)])
 
 
 def number_joined_vertices(m, source):
@@ -4221,6 +4227,8 @@ def number_joined_vertices(m, source):
     from . import blender_scratch as scratch_mod
     take_over_joined_models(m, source)
     digest, models = mdl_digest(m.d), {(b, i): mo for b, i, _bp, mo in mesh_mod.models_of(m)}
+    if getattr(m, "exported_armature", None) is not None:
+        attach_joined_volumes(m.exported_armature, owned_meshes(m.exported_armature), digest)
     for key, obj in mesh_objects(m, source).items():
         me, mo = obj.data, models[key]
         scratch_mod.mark_vertices_with_cancelled_normals(obj)
@@ -12125,6 +12133,9 @@ def restamp_accessories(arm_obj, written, volumes):
 
 # On a volume added to a mesh object no file holds yet: that object. The export numbers it.
 VOLUME_MESH_KEY = "vtmb_cloth_volume_mesh"
+# On a volume that an export without a donor numbered anew: the `MODEL_ATTR` and the tag of a
+# vertex that only its mesh has, since a piece separated before has the numbers of the same model.
+VOLUME_VERTEX_KEY = "vtmb_cloth_volume_vertex"
 
 
 def volume_model_meshes(arm_obj):
@@ -12136,6 +12147,65 @@ def volume_model_meshes(arm_obj):
               and blender_panel.owning_armature(o) in (arm_obj, None)}
     count = sum(len(row["models"]) for row in arm_obj.get("vtmb_bodyparts") or ())
     return meshes, set(range(count)) - set(meshes)
+
+
+def numbered_vertices(me):
+    """{(its `MODEL_ATTR`, its tag)} of each vertex of `me` that an import or export numbered."""
+    from . import blender_scratch as scratch_mod
+    models, tags = (scratch_mod._point_ints(me, name) for name in (MODEL_ATTR, "vtmb_orig"))
+    checks = scratch_mod._point_vectors(me, TAG_CHECK_ATTR, 3)
+    if models is None or tags is None or checks is None:
+        return set()
+    return {(model, tag) for model, tag, (check, *_first) in zip(models, tags, checks)
+            if round(check) == tag_check(tag)}
+
+
+def _attach_volumes(arm_obj, obj, volumes):
+    """Puts `volumes`, cloth volume empties of one model, on the model of the mesh object `obj`,
+    numbered past those it has."""
+    from . import blender_panel
+    model = obj.get("vtmb_index")
+    for key in ("vtmb_cloth_capsule", "vtmb_cloth_sphere"):
+        past = blender_panel._next_volume(arm_obj, model, obj, key)
+        ordinals = sorted({int(o[key]) for o in volumes if o.get(key) is not None})
+        for o in volumes:
+            if o.get(key) is not None:
+                o[key] = past + ordinals.index(int(o[key]))
+    for o in volumes:
+        if model is None:
+            o[VOLUME_MESH_KEY] = obj
+        else:
+            o["vtmb_cloth_volume_model"] = model
+            o.pop(VOLUME_MESH_KEY, None)
+        o.pop(VOLUME_VERTEX_KEY, None)
+        if VOLUME_SPACE_KEY in o:
+            o["vtmb_cloth_added"] = True
+
+
+def attach_joined_volumes(arm_obj, objs, digest=None):
+    """Puts the cloth volumes of each model that no mesh object has on the one of `objs` with
+    vertices of that model, as after the model's object was joined to that one. `digest` is the
+    donor's."""
+    from . import blender_scratch as scratch_mod
+    meshes, volumes = volume_model_meshes(arm_obj)[0], collections.defaultdict(list)
+    for o in arm_obj.children_recursive:
+        gi = o.get("vtmb_cloth_volume_model")
+        if gi is not None and gi not in meshes and VOLUME_MESH_KEY not in o and o.library is None:
+            volumes[gi].append(o)
+    if not volumes:
+        return
+    is_anew, joined = WRITTEN_ANEW_KEY in arm_obj, {}
+    digests = {digest, *(o.get(DIGEST_KEY) for o in objs)} - {None}
+    for obj in objs:
+        numbers = scratch_mod._point_ints(obj.data, MODEL_ATTR)
+        joined[obj] = numbered_vertices(obj.data) if is_anew else {
+            numbers[vi] for vi in scratch_mod.vertices_of_other_models(obj.data)}
+    for gi, of_model in sorted(volumes.items()):
+        numbers = ({tuple(o[VOLUME_VERTEX_KEY]) for o in of_model if VOLUME_VERTEX_KEY in o}
+                   if is_anew else {model_number(x, gi) for x in digests})
+        found = [obj for obj in objs if joined[obj] & numbers]
+        if len(found) == 1:
+            _attach_volumes(arm_obj, found[0], of_model)
 
 
 def _models_written_anew(m, arm_obj):
@@ -12199,12 +12269,12 @@ def cloth_volume_objects(arm_obj, appended=None, renumbered=None, deleted=()):
 
 
 def volume_model_text(gi, obj):
-    if VOLUME_MESH_KEY not in obj:
-        return "model %d" % gi if gi >= 0 else "a deleted mesh object"
-    mesh = obj[VOLUME_MESH_KEY]
-    return ("a deleted mesh object" if mesh is None else
+    if gi >= 0 and VOLUME_MESH_KEY not in obj:
+        return "model %d" % gi
+    mesh = obj.get(VOLUME_MESH_KEY)
+    return ("a mesh object that was joined to another or deleted" if mesh is None else
             "mesh object %r" % mesh.name if mesh.users_scene else
-            "the deleted mesh object %r" % mesh.name)
+            "mesh object %r, which was joined to another or deleted" % mesh.name)
 
 
 def ask_to_leave_out_volumes(caps, sphs, is_written, absent_text):

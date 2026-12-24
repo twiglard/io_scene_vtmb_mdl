@@ -1718,13 +1718,14 @@ def renumber_models(d, arm_obj, face):
     starts = [0, *itertools.accumulate(len(bp.kids) for bp in d.bodyparts)]
     import_id = arm_obj.get(blender_import.IMPORT)
     own_numbers = {old: starts[bi] + mi for old, (bi, mi) in face["models_by_number"].items()}
-    numbers, volume_numbers = {}, {}
+    numbers, volume_numbers, volume_meshes = {}, {}, {}
     for bi, mi, obj in face["owners"]:
         if obj.get("vtmb_index") is None:
             continue
         old, numbers[obj] = int(obj["vtmb_index"]), starts[bi] + mi
         # `add_cloth_volumes` puts a volume on the first mesh that has its number.
         volume_numbers.setdefault(old, numbers[obj])
+        volume_meshes.setdefault(old, obj)
         if not export_mod.is_of_other_import(obj, arm_obj):
             own_numbers.setdefault(old, numbers[obj])
     for obj in bpy.data.objects:
@@ -1733,10 +1734,18 @@ def renumber_models(d, arm_obj, face):
                 and blender_panel.owning_armature(obj) in (arm_obj, None)):
             numbers[obj] = own_numbers.setdefault(int(obj["vtmb_index"]),
                                                   starts[-1] + len(own_numbers))
-    for vol in arm_obj.children_recursive:
-        old = vol.get("vtmb_cloth_volume_model")
-        if old in volume_numbers and export_mod.VOLUME_MESH_KEY not in vol:
-            vol["vtmb_cloth_volume_model"] = volume_numbers[old]
+    volumes = [o for o in arm_obj.children_recursive if export_mod.VOLUME_MESH_KEY not in o
+               and o.get("vtmb_cloth_volume_model") in volume_numbers]
+    vertices = {o: export_mod.numbered_vertices(o.data) for o in numbers} if volumes else {}
+    of_mesh = {old: min(vertices[mesh].difference(*(x for o, x in vertices.items() if o != mesh)),
+                        default=None)
+               for old, mesh in volume_meshes.items() if volumes}
+    for vol in volumes:
+        old = vol["vtmb_cloth_volume_model"]
+        vol["vtmb_cloth_volume_model"] = volume_numbers[old]
+        vol.pop(export_mod.VOLUME_VERTEX_KEY, None)
+        if of_mesh[old] is not None:
+            vol[export_mod.VOLUME_VERTEX_KEY] = of_mesh[old]
     for obj, number in numbers.items():
         obj["vtmb_index"] = number
     if arm_obj.get("vtmb_bodyparts") is not None:
@@ -2792,6 +2801,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
             "old_model_names": {}, "models_by_number": {}}
     for obj in mesh_objs:
         mark_vertices_with_cancelled_normals(obj)
+    export_mod.attach_joined_volumes(arm_obj, mesh_objs)
     export_mod.attach_joined_eyes(arm_obj, {
         o: str(o.get("vtmb_model") or o.name + ".smd") for o in mesh_objs})
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
