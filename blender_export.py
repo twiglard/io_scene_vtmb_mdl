@@ -12278,7 +12278,8 @@ def is_sequence_in_copy(arm_obj, src):
     return any(str(src) in map(str, row["names"]) for row in arm_obj.get(COPY_SEQS_KEY) or ())
 
 
-def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbered=None):
+def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbered=None,
+                    field_actions=None):
     """Label, activity, group size and the blend grid out of `arm_obj["vtmb_sequences"]`.
 
     `match_sequences` finds the file's sequence for each entry. An entry the file has none for
@@ -12545,7 +12546,8 @@ def apply_sequences(d, m, arm_obj, anim_names, actions=None, spans=None, renumbe
         n += _apply_seq_tail(rec, s, labels, bones)
     # After the grid, not inside the loop: which animation a sequence names is what picks
     # the action, and the stash has just rewritten it.
-    for k, acts in _first_citers(d, actions).items():
+    for k, acts in _first_citers(d, actions if field_actions is None
+                                 else field_actions).items():
         n += _apply_seq_action(d.seqs[k], acts)
     # Last, off the grid the stash has just written: `_action_seq` reaches only the
     # earlier of two sequences playing one animation.
@@ -15627,6 +15629,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     pending_renames = [(d.anims[i], i, n) for i, n in sorted(renames.items())]
     donor_anims = list(d.anims)
     played_by = sequence_actions(anim_names, source, arm_obj, actions, slots)
+    matched = match_indices(anim_names, source, arm_obj, slots)[0]
+    # Replace put these over another action's animation, whose sequences keep their Activity.
+    over = {i: matched.get(i) for i, act in (actions or {}).items()
+            if matched.get(i) != act and slot_in_donor(m, act) not in (None, i)}
     of_added = {id(d.anims[i]): act for i, act in
                 (match_actions(m, source, arm_obj)[0] if is_copy else {}).items()}
 
@@ -15650,7 +15656,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             renumbered[action["vtmb_anim_name"]] = i
     scene["sequences"], scene["blends_out_of_range"], scene["seqlist"] = apply_sequences(
         d, m, arm_obj, anim_names + [r.name for r in d.anims[len(anim_names):]],
-        {**played_by, **new_actions}, spans, renumbered)
+        {**played_by, **new_actions}, spans, renumbered,
+        {i: act for i, act in {**played_by, **new_actions, **over}.items() if act is not None})
     cited = _cited_counts(d)
     unplayed = [i for i in new_actions if i not in cited]
     for i in unplayed:

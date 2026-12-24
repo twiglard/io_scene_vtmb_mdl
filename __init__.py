@@ -1572,7 +1572,8 @@ def _target_items(self, context):
                              "(*) is where the active action came from, so this writes "
                              "back to its own slot" if cur else
                              "Use this to put a pose authored elsewhere into a slot it "
-                             "did not come from")))
+                             "did not come from. The sequences that play %s keep their "
+                             "activity and flags" % n)))
     _ANIM_ITEMS = items
     return _ANIM_ITEMS
 
