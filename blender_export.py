@@ -13275,7 +13275,7 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
     for x in _numbers_of_own_file(arm_obj, objs) - in_file.keys():
         in_file[x] = of_armature
     for obj, (own, others) in joined.items():
-        rows, clashes, unread = _flex_rows(stamped_flex_keys(obj)), [], []
+        rows, clashes, unread, unnamed = _flex_rows(stamped_flex_keys(obj)), [], [], []
         was, authored = dict(rows), set(obj.get(blender_panel.FLEX_AUTHORED) or ())
         numbers = sorted(others, key=lambda x: -len(others[x]))
         blocks = obj.data.shape_keys.key_blocks
@@ -13295,6 +13295,15 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
                 if not is_own and name in of_armature:
                     rows[name] = of_armature[name]
                 unread.append(name)
+            elif moving and not own & moved:
+                copied = re.fullmatch(r"(.+)\.\d{3,}", name)
+                taken = {row for key, row in rows.items() if key in blocks and key != name}
+                left = [row for x in moving for key, row in in_file[x].items() if copied
+                        and row[0] == copied[1] and key not in blocks and row not in taken]
+                if left:
+                    rows[name] = left[0]
+                unnamed.append("%s is written as %s" % (
+                    name, _flex_row_text(rows.get(name, (name, build_mod.FLEX_TARGET)))))
             for row in dict.fromkeys(found) if moving else ():
                 if row != rows[name]:
                     clashes.append("%s is written as %s, and the other model has %s"
@@ -13310,6 +13319,10 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
             texts.append("%s: the file of a model joined into it isn't known here, so the flex "
                          "and window of these shape keys can be wrong: %s. Import that model to "
                          "see its own. %s" % (obj.name, listed(unread), SET_WINDOW_TEXT))
+        if unnamed:
+            texts.append("%s: the file of the model joined into it has no shape keys of these "
+                         "names, and a join drops the flex and window set in the panel: %s. %s"
+                         % (obj.name, listed(unnamed, "; "), SET_WINDOW_TEXT))
     return texts
 
 
