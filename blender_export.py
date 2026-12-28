@@ -2827,11 +2827,15 @@ def _show_joined_stamps_of_copy(me, name, before):
     """Gives the vertices of the objects joined to that of `me` since the copy `name` was written
     the stamps they had for it. `before` is `me`'s own attributes, read before it was given the
     copy's. A join drops what says which of them a joined object had otherwise in the copy, and
-    leaves 0 on all its vertices in each one that it had not."""
+    leaves 0 on all its vertices in each one that it had not. An object imported since then had
+    none, so its vertices keep those in `before`."""
     joined, numbers = {}, me.attributes.get("%s@%s" % (MODEL_ATTR, name))
+    numbers_before = before.get(MODEL_ATTR)
     for vi, x in enumerate(numbers.data if numbers is not None else ()):
-        if x.value not in (0, me.get(MODEL_ATTR)):
-            joined.setdefault(x.value, []).append(vi)
+        model = ((x.value, 0) if x.value or numbers_before is None
+                 else (0, numbers_before[2][vi]))
+        if model not in ((0, 0), (me.get(MODEL_ATTR), 0)):
+            joined.setdefault(model, []).append(vi)
     if not joined:
         return
     in_copy = {att.name.partition("@")[0]: _read_attribute(att) for att in me.attributes
