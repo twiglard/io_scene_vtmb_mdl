@@ -1340,25 +1340,27 @@ def meshless_model(d, allowed):
     return True
 
 
-def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0):
-    """One mstudioflex_t per shape key per mesh of model `mi` it moves. (keys, records).
+def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0, given=()):
+    """One mstudioflex_t per shape key per mesh of model `mi` it moves. (keys, records, [the
+    keys written as the file's records]).
 
-    Every key is encoded, none carried: the written numbering is Blender's and not the
-    file's. A vertex a seam split takes the key's delta on every copy. An object imported
+    `given` is `flexes_of_other_models`'s. A key that moves each of its vertices as their
+    records say is written as those, normal deltas included, and any other key is encoded
+    whole. A vertex a seam split takes the key's delta on every copy. An object imported
     before `vtmb_flex_descs` asks whether to write no flexes, since some of its keys sum two
     steps.
     """
     me = obj.data
     keys = me.shape_keys
     if keys is None or len(keys.key_blocks) < 2:
-        return 0, 0
+        return 0, 0, []
     if export_mod.prestamp_flexes(obj):
         export_mod.ask("shape_keys_summed_by_old_import_without_donor", obj.name,
                        export_mod._summed_keys(obj.name),
                        [("none", "Write it with no flexes",
                          "%s is written with no flex records, so the file lacks its morphs, "
                          "and the rest as the scene has it" % obj.name)])
-        return 0, 0
+        return 0, 0, []
     copies = {}
     for k, run in enumerate(origins):
         for j, vi in enumerate(run):
@@ -1371,24 +1373,47 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0):
     names = list(obj.get("vtmb_flex_names") or [])
     descs = obj.get("vtmb_flex_descs")
     targets = obj.get("vtmb_flex_targets") or []
+    meshes = d.bodyparts[bi].kids[mi].kids
+    held = build_mod.flex_groups(d, bi, mi, [kids for kids, _at in given])
+    of_file = {vi: (len(meshes) + i, j) for i, (_kids, at) in enumerate(given)
+               for j, vi in at.items()}
     nkeys = nrec = 0
+    carried = []
     for kb in blocks[1:]:
         co = export_mod.key_coordinates(obj, kb, base)
         moved = export_mod.moved_vertices(co, base)
+        fd, t = export_mod.key_flex(kb.name, names, descs, targets)
+        # A key with no stamp is one the user made, whatever its name.
+        recs, total = held.get(t and (fd, build_mod.flex_target_key(t)), ((), {}))
+        off = export_mod._vertices_off_sum(co, base, of_file, total, scale)
+        deltas = export_mod.key_deltas(me, co, base, base_n, moved, scale, weld)
+        is_unedited = bool(recs) and (
+            not off or export_mod._is_written_key(recs, off, deltas, of_file))
         per_mesh = {}
-        for vi, delta, ndelta in export_mod.key_deltas(me, co, base, base_n, moved, scale,
-                                                       weld):
-            for k, j in copies.get(vi, ()):
+        for vi, delta, ndelta in deltas:
+            for k, j in () if is_unedited and vi in of_file else copies.get(vi, ()):
                 per_mesh.setdefault(k, []).append((j, delta, ndelta))
+        if is_unedited:
+            heads = {bytes(rec.raw[:0x14]) for _k, rec in recs}
+            build_mod.copy_flexes(d, bi, mi, origins, [[None] * len(run) for run in origins],
+                                  emptied=given, heads=heads)
+            for k in sorted(per_mesh):
+                build_mod.extend_flex(d, bi, mi, k, fd, sorted(per_mesh[k]), t, heads)
+            n = sum(struct.unpack_from("<i", rec.raw, 0x14)[0] & 0xFFFF
+                    for mesh in meshes for rec in mesh.kids if bytes(rec.raw[:0x14]) in heads)
+            if n:
+                nkeys += 1
+                nrec += n
+                carried.append(kb.name)
+            continue
         if not per_mesh:
             continue
-        fd, t = export_mod.key_flex(kb.name, names, descs, targets)
         nkeys += 1
         for k in sorted(per_mesh):
             recs = sorted(per_mesh[k])
             build_mod.add_flex(d, bi, mi, k, fd, recs, t)
             nrec += len(recs)
-    return nkeys, nrec
+    return nkeys, nrec, carried
 
 
 def eye_slots(obj, bi, mi, slots):
@@ -1604,8 +1629,8 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
                     face["emptied_models"].add((bi, mi))
                 continue
             if face is not None:
-                nk, nr = add_mesh_flexes(d, obj, bi, origins if cloth is None
-                                         or has_shared_particles else [corig], scale, mi)
+                nk, nr, _ = add_mesh_flexes(d, obj, bi, origins if cloth is None
+                                            or has_shared_particles else [corig], scale, mi)
                 face["flexes"] += nk
                 face["flex_records"] += nr
                 face["eye_meshes"] += eye_slots(obj, bi, mi, [s for s, _v, _f in runs])

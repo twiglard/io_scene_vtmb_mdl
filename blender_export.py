@@ -17396,7 +17396,10 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for obj, bi, mi, origins in flexes_by_origin + [
                 (x["object"], x["bodypart"], 0, x["origins"]) for x in appended]:
             if (bi, mi) not in emptied:
-                k, r = scratch_mod.add_mesh_flexes(d, obj, bi, origins, scale, mi)
+                k, r, carried = scratch_mod.add_mesh_flexes(
+                    d, obj, bi, origins, scale, mi,
+                    flexes_of_other_models(obj.data, flexed, scale))
+                mesh["flex_carried"].extend(carried)
                 mesh["flexes"] += k
                 mesh["flex_records"] += r
     # A dropped mesh's morphs leave with it, so nothing below may count on them.
