@@ -10706,8 +10706,9 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     cloth the particles are the file's, as `stamped_particles` has them, and so is each cloth
     object after the first, `nth` being `cloth.nth_cloth_name`'s.
 
-    {particles, pinned, rigid, ignored_pins, meshes, numbers, models, flips}, `rigid` counting
-    that part's vertices, `ignored_pins` what `_num_ignored_pins` does, `meshes`
+    {particles, pinned, rigid, ignored_pins, joined_by_face, meshes, numbers, models, flips},
+    `rigid` counting that part's vertices, `ignored_pins` what `_num_ignored_pins` does,
+    `joined_by_face` those of `unpinned_vertices_joined_by_face` with a particle, `meshes`
     the bound ones, `numbers` the `nth` of each cloth object made, `models` what
     `garments_with_other_settings` reads and `flips` the bit per Blender vertex of a
     two-sided sheet, whose sides take opposite ones whatever Flip normals says. None for an
@@ -10922,6 +10923,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
            "rigid": sum(1 for j in set(j for t in corners for j in t) if of[j] not in index),
            "ignored_pins": _num_ignored_pins(obj.data, stamps, members, place, {
                place[vi] for vi, p in zip(vertex, of) if p in index}),
+           "joined_by_face": len(scratch_mod.unpinned_vertices_joined_by_face(obj, nth) & {
+               vi for vi, p in zip(vertex, of) if p in index}),
            "models": [(nth, models, preset, cscale, slack, sigma, _bend_sigma(c))],
            "flips": dict(zip(vertex, flips)) if two_sided else None}
     more = (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
@@ -10929,7 +10932,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     if more is not None:
         out["meshes"] = sorted({*bind, *more["meshes"]})
         out.update((key, out[key] + more[key]) for key in (
-            "particles", "pinned", "rigid", "ignored_pins", "numbers", "models"))
+            "particles", "pinned", "rigid", "ignored_pins", "joined_by_face", "numbers",
+            "models"))
     return out
 
 
@@ -17721,6 +17725,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "joined_garments": [(x["name"], *row) for x in cloth_added
                                 for row in x["other_settings"]],
             "ignored_pins": [(x["name"], x["ignored_pins"]) for x in cloth_added],
+            "joined_by_face": [(x["name"], x["joined_by_face"]) for x in cloth_added],
             "cloth_box_off": cloth_box_off,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],

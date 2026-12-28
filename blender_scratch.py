@@ -1036,8 +1036,8 @@ def stamped_particles(obj, nth=0):
 
 
 def _connected_parts(me, vertices, is_by_place):
-    """The sets of `vertices` that faces with every corner among them join, and where
-    `is_by_place` one position too."""
+    """The sets of `vertices` that the faces of `me` join, each those of its corners that are
+    among them, and where `is_by_place` one position too."""
     parent, at = {vi: vi for vi in vertices}, {}
 
     def root(vi):
@@ -1048,9 +1048,9 @@ def _connected_parts(me, vertices, is_by_place):
     for vi in parent if is_by_place else ():
         parent[root(vi)] = root(at.setdefault(tuple(round(c, 4) for c in me.vertices[vi].co), vi))
     for p in me.polygons:
-        if all(vi in parent for vi in p.vertices):
-            for vi in p.vertices[1:]:
-                parent[root(vi)] = root(p.vertices[0])
+        corners = [vi for vi in p.vertices if vi in parent]
+        for vi in corners[1:]:
+            parent[root(vi)] = root(corners[0])
     parts = {}
     for vi in parent:
         parts.setdefault(root(vi), set()).add(vi)
@@ -1104,6 +1104,14 @@ def vertices_on_unstamped_cloth(obj, nth=0):
             if not vs.isdisjoint(pinned) and not vs <= pinned:
                 found |= vs
     return found
+
+
+def unpinned_vertices_joined_by_face(obj, nth=0):
+    """Those of `vertices_on_unstamped_cloth` in a part of the user's that has no pin of its own,
+    and is on the cloth only because a face joins it to the file's."""
+    pinned = _pinned_vertices(obj, nth)
+    return set().union(*(part for part in _connected_parts(
+        obj.data, vertices_on_unstamped_cloth(obj, nth), True) if pinned.isdisjoint(part)))
 
 
 def _stamps_of_file_vertices(obj, nth):
@@ -1640,7 +1648,8 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
                 if got is not None:
                     cloths.append((obj.name, got["pinned"], got["particles"], got["rigid"]))
                     if face is not None:
-                        face.setdefault("ignored_pins", []).append((obj.name, got["ignored_pins"]))
+                        for key in ("ignored_pins", "joined_by_face"):
+                            face.setdefault(key, []).append((obj.name, got[key]))
                         face.setdefault("joined_garments", []).extend(
                             (obj.name, *row) for row in export_mod.garments_with_other_settings(
                                 obj, got["models"]))
@@ -3260,6 +3269,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
                 o.name for o in mesh_objs if has_cloth_with_box_off(o)],
             "joined_garments": face.get("joined_garments") or [],
             "ignored_pins": face.get("ignored_pins") or [],
+            "joined_by_face": face.get("joined_by_face") or [],
             "cloth_flexed": build_mod.flexed_cloth_vertices(
                 d, export_mod.vtx_mod.Vtx(path, vtx)),
             "stray_groups": stray, "stray_text": face["stray_text"],

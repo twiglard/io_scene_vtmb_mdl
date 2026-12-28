@@ -2246,6 +2246,17 @@ def _report_ignored_pins(op, r):
                                    "their own" % (name, num))
 
 
+def _report_vertices_joined_by_face(op, r):
+    for name, num in r["joined_by_face"]:
+        if num:
+            op.report({"WARNING"}, "%s: %d %s simulated as cloth, though not in the file and in a "
+                                   "part with no pin of its own, since a face joins that part to "
+                                   "the imported cloth. It stays rigid when it's kept as a "
+                                   "separate object, or joined with no vertex merged and no face "
+                                   "between the two"
+                      % (name, num, "vertex is" if num == 1 else "vertices are"))
+
+
 def _report_settings_of_joined_cloth(op, rows):
     for name, model in rows:
         op.report({"WARNING"}, "%s: the object of model %r was joined into it, and a join drops "
@@ -3681,6 +3692,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_cloth_box_off(self, r)
         _report_joined_garments(self, r)
         _report_ignored_pins(self, r)
+        _report_vertices_joined_by_face(self, r)
         _report_flexed_cloth(self, r)
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
@@ -4877,6 +4889,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_cloth_box_off(self, r)
         _report_joined_garments(self, r)
         _report_ignored_pins(self, r)
+        _report_vertices_joined_by_face(self, r)
         _report_flexed_cloth(self, r)
         for name, copies in r.get("seams") or ():
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "
