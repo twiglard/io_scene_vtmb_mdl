@@ -2926,16 +2926,17 @@ def flex_target_key(t):
     return struct.unpack("<4f", struct.pack("<4f", *t))
 
 
-def flex_groups(d, bi, mi):
+def flex_groups(d, bi, mi, others=()):
     """{(flexdesc name, target): (records, summed deltas)} over one model's flexes, grouped
     the way the import makes shape keys of them.
 
     `records` is [(mesh, Rec)] in file order and the sum is {(mesh, mesh-local index):
-    delta}, what the import puts in the one key.
+    delta}, what the import puts in the one key. `others` holds lists of records counted as
+    those of further meshes.
     """
     groups = {}
-    for k, mesh in enumerate(d.bodyparts[bi].kids[mi].kids):
-        for rec in mesh.kids:
+    for k, recs in enumerate([*(x.kids for x in d.bodyparts[bi].kids[mi].kids), *others]):
+        for rec in recs:
             fd = struct.unpack_from("<i", rec.raw, 0)[0]
             if not 0 <= fd < len(d.flexdescs):
                 continue
@@ -3515,7 +3516,7 @@ def _remap_flexes(mesh, carry, new_n):
             out += rec
         fx.extra["payload"] = bytes(out)
         struct.pack_into("<i", fx.raw, 0x14, len(out) // w)
-        if not out:
+        if pay and not out:
             emptied += 1
     return dropped, emptied
 

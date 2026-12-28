@@ -3076,8 +3076,15 @@ def _transform_applied(obj):
     if home is None or tags is None:
         return None
     home = list(home)
-    pairs = [(home[j * 3:j * 3 + 3], tuple(v.co)) for v, j in zip(obj.data.vertices, tags)
-             if 0 <= j and j * 3 + 3 <= len(home)]
+    return _move_of_most([(home[j * 3:j * 3 + 3], tuple(v.co))
+                          for v, j in zip(obj.data.vertices, tags)
+                          if 0 <= j and j * 3 + 3 <= len(home)])
+
+
+def _move_of_most(pairs):
+    """The 4x4 that carries the first point of more than half of `pairs`, each (where a vertex
+    was, where it is), to the second, or None where that is no one move, or another vertex
+    stayed where it was."""
     if not pairs:
         return None
     # Ten times what float32 leaves of the largest coordinate after one transform.
@@ -3714,6 +3721,22 @@ def _skin_ref_text(d, ref):
             % listed(map(repr, drawn)))
 
 
+def _give_file_flexes(d, row, models, scale):
+    """Gives a model `append_models` added, `row` being its row, the flex records its vertices
+    have in the donor. `models` is `flexed_models`'s. How many of its shape keys move a vertex
+    otherwise than these do."""
+    obj, bi, origins = row["object"], row["bodypart"], row["origins"]
+    given = flexes_of_other_models(obj.data, models, scale)
+    build_mod.copy_flexes(d, bi, 0, origins, [[None] * len(run) for run in origins],
+                          emptied=given)
+    if not has_shape_keys(obj):
+        return 0
+    if not given:
+        return len(obj.data.shape_keys.key_blocks) - 1
+    return len(_shape_keys_off_file(d, bi, 0, obj, {
+        vi: (k, j) for k, run in enumerate(origins) for j, vi in enumerate(run)}, scale)[1])
+
+
 def append_models(d, objs, bone_index, family, added, scale=1.0, shown=None):
     """Each object appended as a bodypart of one model, read as the no-donor path reads it.
     The caller writes the shape keys, once it knows which models are past the vertex limit.
@@ -4064,6 +4087,11 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     obj["vtmb_filetype"] = mo.filetype
     if not first:
         return None
+    if tags is None and rows is not None and MODEL_ATTR in me.attributes and not _mesh_sharers(obj):
+        # For an object this one is joined to. Without the positions, `identity_map` reads none.
+        obj.pop("vtmb_orig_co", None)
+        tags = [own.get(vi, -1) for vi in range(len(me.vertices))]
+        me.attributes.new("vtmb_orig", "INT", "POINT").data.foreach_set("value", tags)
     if tags is not None:
         if TAG_CHECK_ATTR not in me.attributes:
             me.attributes.new(TAG_CHECK_ATTR, "FLOAT_VECTOR", "POINT")
@@ -6556,17 +6584,21 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
     return nkeys, nrec, skipped, None, two
 
 
-def _shape_keys_off_file(d, bi, mi, obj, local, scale):
+def _shape_keys_off_file(d, bi, mi, obj, local, scale, others=()):
     """({vertices}, [key names]) that the shape keys of `obj` move otherwise than the flex
     records of the model at (bi, mi) of `d`, keys the scene no longer has included. `local` is
     {vertex: (the file's mesh, index in it)}, a copy's being its original's. Where the model has
-    records, `mdl_build.copy_flexes` counts the moved vertices that are in no file mesh."""
+    records, `mdl_build.copy_flexes` counts the moved vertices that are in no file mesh. `others`
+    is `flexes_of_other_models`'s, whose vertices are compared with their own records."""
     me = obj.data
     blocks = list(me.shape_keys.key_blocks)
     base = [tuple(v.co) for v in blocks[0].data]
     names = list(obj.get("vtmb_flex_names") or [])
     descs, targets = obj.get("vtmb_flex_descs"), obj.get("vtmb_flex_targets") or []
-    held = build_mod.flex_groups(d, bi, mi)
+    held = build_mod.flex_groups(d, bi, mi, [kids for kids, _at in others])
+    num_meshes = len(d.bodyparts[bi].kids[mi].kids)
+    local = {**local, **{vi: (num_meshes + i, j) for i, (_kids, at) in enumerate(others)
+                         for j, vi in at.items()}}
     verts, edited, claimed, normals = set(), [], set(), None
     for kb in blocks[1:]:
         co = key_coordinates(obj, kb, base)
@@ -6594,15 +6626,80 @@ def _shape_keys_off_file(d, bi, mi, obj, local, scale):
     return verts, edited
 
 
+def flexed_models(d, m):
+    """{model number: a copy of the model} for each model of the donor with a flex record, for
+    `flexes_of_other_models` to read once the export has changed `d`."""
+    digest, models = mdl_digest(m.d), [mr for bp in d.bodyparts for mr in bp.kids]
+    return {model_number(digest, gi): copy.deepcopy(mr) for gi, mr in enumerate(models)
+            if any(mesh.kids for mesh in mr.kids)}
+
+
+def _vertices_by_number(me, models):
+    """{model number: {file vertex: [the vertices of `me` numbered as it]}} for the numbers in
+    `models`. An edit that averaged a vertex's number leaves it out."""
+    from . import blender_scratch as scratch_mod
+    tags, numbers = (scratch_mod._point_ints(me, k) for k in ("vtmb_orig", MODEL_ATTR))
+    checks = scratch_mod._point_vectors(me, TAG_CHECK_ATTR, 3)
+    out = {}
+    for vi, (tag, number, check) in enumerate(zip(tags or (), numbers or (), checks or ())):
+        if number in models and round(check[0]) == tag_check(tag):
+            out.setdefault(number, {}).setdefault(tag, []).append(vi)
+    return out
+
+
+def _num_deltas_elsewhere(obj, objs, models, carry):
+    """How many flex deltas of the donor's model of `obj` move a vertex that `obj` lost to
+    another of `objs`, as a piece cut off it. `carry` is `rebuild_cell`'s."""
+    number = obj.data.get(MODEL_ATTR)
+    if number not in models:
+        return 0
+    elsewhere = {j for o in objs if o != obj
+                 for j in _vertices_by_number(o.data, {number}).get(number, ())}
+    n = 0
+    for mesh, was in zip(models[number].kids, carry):
+        first = struct.unpack_from("<i", mesh.raw, 0x0c)[0]
+        lost = {j - first for j in elsewhere}.difference(was or ())
+        n += sum(len(lost & build_mod.flex_entries(fx).keys()) for fx in mesh.kids)
+    return n
+
+
+def flexes_of_other_models(me, models, scale, own=None):
+    """`mdl_build.copy_flexes`'s `emptied` for the vertices of `me` that have the number of a
+    vertex in one of `models`, `flexed_models`'s, as those of a piece cut off that model or
+    joined from it have. The records are turned as most of its vertices here were since.
+    `own` is the number of the model that `me` itself is, which is left out."""
+    out = []
+    for number, at in sorted(_vertices_by_number(me, models.keys() - {own}).items()):
+        mr = models[number]
+        filetype = struct.unpack_from("<i", mr.raw, 0x9c)[0]
+        verts = mr.extra["verts"]
+        verts = mdl_mod.decode_vertices(
+            filetype, verts, 0, len(verts) // mdl_mod.VERTEX_STRIDE[filetype],
+            struct.unpack_from("<3f", mr.raw, 0xa0), struct.unpack_from("<3f", mr.raw, 0xac))
+        move = _move_of_most([(tuple(verts[j].pos), tuple(me.vertices[vi].co / scale))
+                              for j, vis in at.items() if j < len(verts) for vi in vis])
+        if move is not None and all(abs(move[r][c] - (r == c)) <= 1e-4
+                                    for r in range(3) for c in range(3)):
+            move = None
+        for mesh, (first, kids) in zip(mr.kids, build_mod.mesh_flexes(
+                mr, range(len(mr.kids)), move)):
+            n = struct.unpack_from("<i", mesh.raw, 0x08)[0]
+            here = {j - first: vis for j, vis in at.items() if first <= j < first + n}
+            out += [(kids, {j: vis[nth] for j, vis in here.items() if nth < len(vis)})
+                    for nth in range(max(map(len, here.values()), default=0))]
+    return out
+
+
 def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale, is_rebuilt,
-                   empty=()):
+                   empty=(), flexed=None):
     """[(option, number of vertices, [shape key names])] for each mesh option not ticked that
     would write an edit of `obj`, compared with the model at (bi, mi) of the donor.
 
     `fields` and `write_flexes` are the options ticked, and `held` is
     `_mesh_at_file_placement`'s, so a move in Object mode is no edit. A rebuilt model is
     written at the scene's positions and weights whatever is ticked, and `empty` names its
-    meshes that are not written from the scene, besides those that lost every vertex.
+    meshes that are not written from the scene, besides those that lost every vertex. `flexed`
+    is `flexed_models`'s, whose records a rebuilt model's joined vertices get.
     """
     from . import blender_scratch as scratch_mod
     mo = m.bodyparts[bi].models[mi]
@@ -6661,7 +6758,9 @@ def edits_left_out(d, m, bi, mi, obj, fields, write_flexes, held, arm_obj, scale
             local = {vi: (k, j) for k, ((_slot, members), (_n, kept_at))
                      in enumerate(zip(runs, spans)) for vi, j in zip(members, kept_at)}
             local.update({vi: local[o] for vi, o in copied.items() if o in local})
-            verts, names = _shape_keys_off_file(d, bi, mi, obj, local, scale)
+            verts, names = _shape_keys_off_file(
+                d, bi, mi, obj, local, scale, flexes_of_other_models(
+                    me, flexed, scale, me.get(MODEL_ATTR)) if is_rebuilt else ())
             out.append(("Shape keys as flexes", len(verts), names))
     return [row for row in out if row[1] or row[2]]
 
@@ -16744,6 +16843,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     for key in faceless_emptied | kept_models:
         cells.pop(key, None)
         rebuild.pop(key, None)
+    flexed = {} if anim_only else flexed_models(d, m)
     for (bi, mi), obj in sorted(scene_objs.items()) if not anim_only else ():
         if (bi, mi) in faceless_emptied | kept_models:
             continue
@@ -16755,7 +16855,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             held = [x for row in mathutils.Matrix(place).inverted_safe() for x in row]
         left = edits_left_out(d, m, bi, mi, obj, mesh_fields, write_flexes, held, arm_obj,
                               scale, (bi, mi) in rebuild,
-                              {*eye_drops.get((bi, mi), ()), *eyes_from_file.get((bi, mi), ())})
+                              {*eye_drops.get((bi, mi), ()), *eyes_from_file.get((bi, mi), ())},
+                              flexed)
         if left:
             mesh["edits_left_out"].append((obj.name, left))
     for bi, mi, name in blank or ():
@@ -16878,19 +16979,24 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         # `_carry_with_copies` can take one of these off "added" again.
         mesh["added_in_scene"] += min(edits["added_in_scene"], edits["added"])
         mesh["rebuilt_deleted"] += edits["deleted"]
-        mesh["flex_dropped"] += edits.get("flex_dropped", 0)
-        mesh["flex_emptied"] += edits.get("flex_emptied", 0)
+        mesh["flex_dropped"] += max(0, edits["flex_dropped"] - _num_deltas_elsewhere(
+            obj, [*scene_objs.values(), *new_objs], flexed, edits["carry"]))
+        mesh["flex_emptied"] += edits["flex_emptied"]
         mesh["tangents"] += edits["tangents"]
         if "cloth_map" in edits:
             cloth_maps[(bi, mi)] = edits["cloth_map"]
         numbering[(bi, mi)] = (edits["origins"], edits["carry"], [x[1:3] for x in new])
+        of_joined = flexes_of_other_models(obj.data, flexed, scale, obj.data.get(MODEL_ATTR))
+        edits["emptied_flexes"] += of_joined
         flex_sources[(bi, mi)] = (edits["carry"], edits["copied"], edits["emptied_flexes"])
         if rewritten and all(x is None for x in edits["carry"]):
             flexes_by_origin.append((obj, bi, mi, edits["origins"]))
         if not write_flexes:
-            copied, unmatched = build_mod.copy_flexes(d, bi, mi, edits["origins"],
-                                                      edits["carry"], edits["copied"],
-                                                      edits["emptied_flexes"])
+            copied, unmatched = build_mod.copy_flexes(
+                d, bi, mi, edits["origins"],
+                edits["carry"] if kept or not of_joined
+                else [[None] * len(run) for run in edits["origins"]],
+                edits["copied"], edits["emptied_flexes"])
             unmatched = len(moved_by_shape_keys(obj, unmatched))
             if copied or unmatched:
                 mesh["flex_copies"].append((obj.name, copied, unmatched))
@@ -16938,6 +17044,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     appended, add_faces, mesh["not_appended"] = append_models(
         d, new_objs, bone_index, family, scene["added_materials"], scale, shown)
     revised.update(add_faces)
+    mesh["appended_without_flexes"] = [
+        (x["name"], n) for x in appended if not write_flexes
+        for n in [_give_file_flexes(d, x, flexed, scale)] if n]
     if not anim_only:
         # After the append, so a volume can name an appended model.
         vol = apply_cloth_volumes(d, m, arm_obj, scale, {
@@ -17305,10 +17414,6 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if volume_centres is not None:
         scene["cloth_volumes_of_older_version"] = volume_centres.report(
             (is_in_place or bool(_written_copy)) and not is_written_elsewhere)
-    if not write_flexes:
-        mesh["appended_without_flexes"] = [
-            (x["name"], len(x["object"].data.shape_keys.key_blocks) - 1)
-            for x in appended if has_shape_keys(x["object"])]
     mesh["appended"] = [dict((k, v) for k, v in x.items()
                              if k not in ("object", "origins", "carry"))
                         for x in appended]

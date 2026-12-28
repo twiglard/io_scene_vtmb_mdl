@@ -1021,12 +1021,21 @@ def vertices_on_rigid_faces(me):
 def stamped_particles(obj, nth=0):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
     or an edit added among `vertices_on_rigid_faces`, and None for another one it added. A
-    vertex merged from several at one place of the file has the particle there. None for a mesh
-    no import with cloth made."""
+    vertex merged from several at one place of the file has the particle there. On a mesh without
+    the file's positions, as an exported piece, every stamp stands unless a join brought those of
+    another model. None for a mesh no import with cloth made."""
     stamps = _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
     tags, home = stamped_tags(obj.data), obj.get("vtmb_orig_co")
-    if stamps is None or tags is None or home is None:
+    if stamps is None or tags is None:
         return stamps
+    # An added vertex has the mean of its neighbours' numbers, which names another particle.
+    rigid, others = vertices_on_rigid_faces(obj.data), vertices_of_other_models(obj.data)
+    if home is None:
+        models = _point_ints(obj.data, export_mod.MODEL_ATTR) or ()
+        if len({number for number, s in zip(models, stamps) if s}) < 2:
+            return stamps
+        return [s if not s or vi not in others else 0 if vi in rigid else None
+                for vi, s in enumerate(stamps)]
     claims = collections.Counter(tags)
     # Copies the edit moved along with their original leave none at the file's place.
     ident = identity_map(obj, obj.data) if len(claims) < len(tags) else {}
@@ -1038,10 +1047,8 @@ def stamped_particles(obj, nth=0):
             claims[o] == 1 or ident.get(o) == v.index or (o + 1) * 3 <= len(home) and max(
                 abs(a - b) for a, b in zip(v.co, home[o * 3:o * 3 + 3])) <= HOME_TOL)
 
-    # An added vertex has the mean of its neighbours' numbers, which names another particle.
-    rigid = vertices_on_rigid_faces(obj.data)
-    # An exported piece has no tags, and joining an object with tags to it leaves 0 on its own.
-    others, raw = vertices_of_other_models(obj.data), _point_ints(obj.data, "vtmb_orig")
+    # A piece can lack tags, and joining an object with tags to it leaves 0 on its own.
+    raw = _point_ints(obj.data, "vtmb_orig")
     own = set(range(len(tags))) - others if others else set()
     if any(raw[vi] for vi in own):
         own = set()
