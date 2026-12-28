@@ -13211,8 +13211,8 @@ def attach_joined_volumes(arm_obj, objs, digest=None):
 
 def vertices_by_model(obj):
     """({vertices of the model `obj` was imported as}, {`MODEL_ATTR` of each joined one: its
-    vertices}). A vertex that the user added, or that an edit averaged from two models, is in
-    neither."""
+    vertices}), with 0 for the models an import before `MODEL_ATTR` made. A vertex that the user
+    added, or that an edit averaged from two models, is in neither."""
     from . import blender_scratch as scratch_mod
     me = obj.data
     if scratch_mod._point_ints(me, "vtmb_orig") is None:
@@ -13223,7 +13223,14 @@ def vertices_by_model(obj):
     for vi, x in enumerate(scratch_mod._point_ints(me, MODEL_ATTR) or [0] * len(me.vertices)):
         if x == own_number != 0 or vi not in left_out:
             by_number[x].add(vi)
-    return by_number.pop(own_number, set()), dict(by_number)
+    own = by_number.pop(own_number, set())
+    if own and not own_number:
+        ident = scratch_mod.identity_map(obj, me)
+        joined = own if obj.get("vtmb_index") is None else set() if ident is None else (
+            own - set(ident.values()) - scratch_mod.copied_vertices(obj, me).keys())
+        if joined:
+            own, by_number[0] = own - joined, joined
+    return own, dict(by_number)
 
 
 def _flex_rows(named):
@@ -13234,6 +13241,19 @@ def _flex_rows(named):
 
 def _flex_row_text(row):
     return "flex %s at window (%s)" % (row[0], ", ".join("%g" % c for c in row[1]))
+
+
+# The panel sets no window on a key it takes for the file's own.
+SET_WINDOW_TEXT = ("To give a key other ones, copy it, use Set flex and window on the copy and "
+                   "delete the original")
+
+
+def _numbers_of_own_file(arm_obj, objs):
+    """The `model_number` of each model in the file that the armature was imported from, by the
+    hashes on those of `objs` that came with it."""
+    digests = {o.get(DIGEST_KEY) for o in objs if not is_of_other_import(o, arm_obj)} - {None}
+    num_models = sum(len(bp["models"]) for bp in arm_obj.get("vtmb_bodyparts") or ())
+    return {model_number(digest, gi) for digest in digests for gi in range(num_models)}
 
 
 def attach_joined_flex_keys(arm_obj, objs, m=None):
@@ -13252,8 +13272,10 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
     models = _models_by_number({x for _own, others in joined.values() for x in others}, m)
     in_file = {x: _flex_rows(blender_import.named_flex_keys(mo)) for x, (_m, mo) in models.items()}
     of_armature = _flex_rows(stamped_flex_keys(arm_obj))
+    for x in _numbers_of_own_file(arm_obj, objs) - in_file.keys():
+        in_file[x] = of_armature
     for obj, (own, others) in joined.items():
-        rows, clashes = _flex_rows(stamped_flex_keys(obj)), []
+        rows, clashes, unread = _flex_rows(stamped_flex_keys(obj)), [], []
         was, authored = dict(rows), set(obj.get(blender_panel.FLEX_AUTHORED) or ())
         numbers = sorted(others, key=lambda x: -len(others[x]))
         blocks = obj.data.shape_keys.key_blocks
@@ -13267,9 +13289,12 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
                 continue
             if not is_own and found:
                 rows[name] = found[0]
-            elif (not is_own and name in of_armature
-                  and any(x not in in_file for x in moving or numbers)):
-                rows[name] = of_armature[name]
+            # Subdivided vertices of a mesh without a model number can count as joined, under 0.
+            elif any(x not in models and name not in in_file.get(x, ()) for x in moving
+                     if x or obj.data.get(MODEL_ATTR) or not own & moved):
+                if not is_own and name in of_armature:
+                    rows[name] = of_armature[name]
+                unread.append(name)
             for row in dict.fromkeys(found) if moving else ():
                 if row != rows[name]:
                     clashes.append("%s is written as %s, and the other model has %s"
@@ -13281,6 +13306,10 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
                          "draw at different windows, and a key has only one: %s. To keep both, "
                          "copy the key, undo in each of the two what it does to one model, and "
                          "use Set flex and window on the copy" % (obj.name, listed(clashes, "; ")))
+        if unread:
+            texts.append("%s: the file of a model joined into it isn't known here, so the flex "
+                         "and window of these shape keys can be wrong: %s. Import that model to "
+                         "see its own. %s" % (obj.name, listed(unread), SET_WINDOW_TEXT))
     return texts
 
 
