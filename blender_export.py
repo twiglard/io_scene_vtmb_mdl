@@ -6277,7 +6277,11 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         keys = [kb.name for kb in obj.data.shape_keys.key_blocks[1:]]
         flexes = {rows.get(name, (name,))[0] for name in keys}
         held = build_mod.flex_groups(d, bi, mi)
-        edits["flex_gone"] = _unclaimed(held, {x for x in held if x[0] in flexes},
+        # A flex at a window that `obj` has no stamp of is a replaced mesh's, which any key of
+        # that flex stands in for.
+        claimed = {rows.get(name) for name in keys} | {
+            x for x in held if x[0] in flexes and x not in rows.values()}
+        edits["flex_gone"] = _unclaimed(held, claimed,
                                         *(obj.get(key) or () for key in FLEX_KEY_STAMPS))
         # The mesh never had the file's normals where the import put no number on its vertices.
         if not has_scene_numbering(obj):
