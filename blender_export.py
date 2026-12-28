@@ -13281,8 +13281,11 @@ def vertices_by_model(obj):
     own = by_number.pop(own_number, set())
     if own and not own_number:
         ident = scratch_mod.identity_map(obj, me)
+        # `identity_map` also has a tag past the file's last vertex, if one vertex alone has it.
+        num_in_file = len(obj.get("vtmb_orig_co") or ()) // 3
         joined = own if obj.get("vtmb_index") is None else set() if ident is None else (
-            own - set(ident.values()) - scratch_mod.copied_vertices(obj, me).keys())
+            own - {vi for j, vi in ident.items() if j < num_in_file}
+            - scratch_mod.copied_vertices(obj, me).keys())
         if joined:
             own, by_number[0] = own - joined, joined
     return own, dict(by_number)
