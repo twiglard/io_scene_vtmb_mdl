@@ -1079,7 +1079,8 @@ def _vertices_off_file_cloth(me, unstamped):
 def vertices_on_unstamped_cloth(obj, nth=0):
     """The vertices with no particle in the file, as those of a cloth made in Blender and joined
     with an imported one, on each part of the `nth` cloth that has both a pin and a free
-    particle. One that an export stamped, as while no pin held it, needs a pin in its own part.
+    particle. They are in a part with the file's cloth where a face joins them, and lying at the
+    place of one of its vertices doesn't. One that an export stamped needs a pin in its own part.
     A part that no pin holds is an ordinary mesh, and one on an earlier cloth isn't on this one."""
     me = obj.data
     if _point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth)) is None:
@@ -1095,7 +1096,7 @@ def vertices_on_unstamped_cloth(obj, nth=0):
             continue
         stamps = _stamps_of_file_vertices(obj, number) if unstamped else ()
         stamps = [None if vi in unstamped else s for vi, s in enumerate(stamps or ())]
-        for part in cloth_parts(obj, stamps) if stamps else ():
+        for part in cloth_parts(obj, stamps, unstamped) if stamps else ():
             vs = {v for particle in part for v in particle}
             if not vs.isdisjoint(pinned) and not vs <= pinned:
                 found |= vs & unstamped
@@ -1186,9 +1187,10 @@ def first_cloth_number(obj):
     return 0
 
 
-def cloth_parts(obj, stamps):
+def cloth_parts(obj, stamps, unstamped=()):
     """The vertices of the cloth that `stamps`, `stamped_particles`', describe: a list per part
-    joined by faces, of the vertices on each particle of it."""
+    joined by faces, of the vertices on each particle of it. Vertices at one place share a
+    particle, except one in `unstamped` with one that isn't."""
     me, att = obj.data, obj.data.attributes.get(export_mod.FACE_ATTR)
     at, parent = {}, list(range(len(me.vertices)))
 
@@ -1198,7 +1200,8 @@ def cloth_parts(obj, stamps):
         return i
 
     for v, s in zip(me.vertices, stamps):
-        for key in (s, tuple(round(c, 4) for c in v.co)) if s != 0 else ():
+        place = v.index in unstamped, *(round(c, 4) for c in v.co)
+        for key in (s, place) if s != 0 else ():
             if key is not None:
                 parent[root(v.index)] = root(at.setdefault(key, v.index))
     particles = {}
