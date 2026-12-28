@@ -2942,6 +2942,7 @@ def scene_stamps(source, arm_obj, dest):
         return
     objs = _stamped_objects(arm_obj)
     for obj in objs:
+        _put_own_flex_keys_back(obj)
         if obj.type == "MESH" and obj.get("vtmb_orig_co") is not None:
             _take_applied_transform(obj)
     before = _stamps(arm_obj, objs)
@@ -4086,6 +4087,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
         if why is None:
             stamped.append(obj)
             obj.pop(SETTINGS_MODEL_KEY, None)
+            obj.pop(OWN_FLEX_KEYS_KEY, None)
             obj[DIGEST_KEY] = digest
             if own_id is not None:
                 obj[blender_import.IMPORT] = own_id
@@ -4106,7 +4108,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
                              if key.startswith(HOME_PARTICLE_KEY)}
                 for key in (DIGEST_KEY, PLACEMENT_KEY, DIVISOR_KEY, "vtmb_meshes",
                             "vtmb_eye_slots", "vtmb_filetype", "vtmb_orig_co", HOME_UV_KEY,
-                            *particles):
+                            OWN_FLEX_KEYS_KEY, *particles):
                     twin.pop(key, None)
                     if key in obj:
                         got = obj[key]
@@ -4432,6 +4434,7 @@ def _stamp_as_model(m, obj, gi, own):
     refs.update(zip(slots, (x.material for x in mo.meshes)))
     eyes = [[slot, x.materialparam] for slot, x in zip(slots, mo.meshes) if x.materialtype == 1]
     for key in ["vtmb_appended", "vtmb_eye_slots", "vtmb_skinrefs", PLACEMENT_KEY, DIVISOR_KEY,
+                OWN_FLEX_KEYS_KEY,
                 *(k for k in obj.keys() if k.startswith(HOME_PARTICLE_KEY))]:
         obj.pop(key, None)
     obj["vtmb_index"], obj["vtmb_filetype"], obj[DIGEST_KEY] = gi, mo.filetype, digest
@@ -13337,6 +13340,21 @@ def take_unsure_flex_texts(obj):
     return texts
 
 
+# The `FLEX_KEY_STAMPS` of the object's own keys that got a joined model's flex and window.
+OWN_FLEX_KEYS_KEY = "vtmb_own_flex_keys"
+
+
+def _put_own_flex_keys_back(obj):
+    """Gives the keys in `OWN_FLEX_KEYS_KEY` their own flex and window again, where the last export
+    was cancelled or gave `obj` no new stamps. The joined model can have left `obj` since."""
+    from . import blender_import
+    if OWN_FLEX_KEYS_KEY in obj:
+        rows = {**_flex_rows(stamped_flex_keys(obj)),
+                **_flex_rows(stamped_flex_keys(obj[OWN_FLEX_KEYS_KEY]))}
+        blender_import.stamp_flex_keys(obj, rows)
+        del obj[OWN_FLEX_KEYS_KEY]
+
+
 def _numbers_of_own_file(arm_obj, objs):
     """The `model_number` of each model in the file that the armature was imported from, by the
     hashes on those of `objs` that came with it."""
@@ -13351,13 +13369,15 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
     of its own. A join makes one key of two with one name. All keys of a flex get what the model
     has whose vertices they move most, except one that the user set. Without a vertex of the
     object's own model, the stamps that `prestamp_flexes` finds go too. `UNSURE_FLEXES_KEY` gets
-    the keys to warn the user about. An export in place without flexes numbers the joined vertices
-    as the object's own, so a later one finds none."""
+    the keys to warn the user about, and `OWN_FLEX_KEYS_KEY` what the changed ones had. An export
+    in place without flexes numbers the joined vertices as the object's own, so a later one finds
+    none."""
     from . import blender_import
     from . import blender_panel
     joined = {}
     for obj in objs:
         if has_shape_keys(obj) and obj.library is None:
+            _put_own_flex_keys_back(obj)
             own, others = vertices_by_model(obj)
             if others and not (own and prestamp_flexes(obj)):
                 joined[obj] = own, others
@@ -13419,13 +13439,17 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
                 clashes[name] = "%s, and another model has %s" % (
                     _flex_row_text(rows, name),
                     listed([_flex_row_text({name: row}, name) for row in differing]))
-            # An export in place that was cancelled left the other model's row on the object.
-            elif chosen and of_flex[None] and last_clash:
+            # An export without flexes numbered that clash's other model as the object's own.
+            elif last_clash and of_flex[None] and rows[name] == was.get(name):
                 clashes[name] = last_clash
         for key in FLEX_KEY_STAMPS if prestamp_flexes(obj) else ():
             obj.pop(key, None)
         if rows != was:
             blender_import.stamp_flex_keys(obj, rows)
+            changed, own_keys = {k: row for k, row in was.items() if rows[k] != row}, {}
+            blender_import.stamp_flex_keys(own_keys, changed)
+            if own_keys:
+                obj[OWN_FLEX_KEYS_KEY] = own_keys
         if any(unsure.values()):
             obj[UNSURE_FLEXES_KEY] = unsure
         else:
