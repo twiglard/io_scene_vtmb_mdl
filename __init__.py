@@ -3455,6 +3455,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, why in mesh["flex_refused"]:
             self.report({"WARNING"},
                         "%s: no shape key could be written -- %s" % (name, why))
+        for name, why, keys in mesh["flex_recomputed"]:
+            self.report({"WARNING"},
+                        "%s: the file's own vertex numbering could not be recovered -- %s -- so "
+                        "the normals of these morphs were computed again: %s"
+                        % (name, why, blender_export.listed(keys)))
         _report_unsure_flexes(self, map(bpy.data.objects.get, mesh["flex_written"]))
         if mesh.get("flex_carried"):
             n = len(mesh["flex_carried"])

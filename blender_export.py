@@ -6096,7 +6096,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     `edits["num_past_limit"]` is `split_within_vertex_limit`'s vertex count.
 
     `are_flexes_rewritten` is `is_every_flex_rewritten`'s. A lost numbering then loses only the
-    flexes that no shape key is for, `edits["flex_gone"]` holding them as `_unclaimed` does.
+    flexes that no shape key is for, `edits["flex_gone"]` holding them as `_unclaimed` does, and
+    `edits["numbering_lost"]` is (why, {name of each shape key that the file has a flex of}).
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -6272,13 +6273,15 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             mr.extra["cloth"] = None
     # After every question, since the file's mesh is kept with its flexes.
     if are_flexes_rewritten and not kept:
-        stamps = [obj.get(key) for key in FLEX_KEY_STAMPS]
-        names, descs, targets = stamps[0] or (), stamps[1], stamps[2] or ()
-        flexes = {key_flex(kb.name, list(names), descs, targets)[0]
-                  for kb in obj.data.shape_keys.key_blocks[1:]}
+        rows = _flex_rows(stamped_flex_keys(obj))
+        keys = [kb.name for kb in obj.data.shape_keys.key_blocks[1:]]
+        flexes = {rows.get(name, (name,))[0] for name in keys}
         held = build_mod.flex_groups(d, bi, mi)
         edits["flex_gone"] = _unclaimed(held, {x for x in held if x[0] in flexes},
-                                        names, descs, targets)
+                                        *(obj.get(key) or () for key in FLEX_KEY_STAMPS))
+        # The mesh never had the file's normals where the import put no number on its vertices.
+        if not has_scene_numbering(obj):
+            edits["numbering_lost"] = why, {name for name in keys if rows.get(name) in held}
         build_mod.clear_flexes(d, bi, mi)
     lost = []
     if drop_cloth:
@@ -17526,6 +17529,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "cloth_promoted": [], "cloth_rigid": [], "left_out_on_rebuild": [],
             "flexes": 0, "flex_records": 0, "flex_skipped": 0, "flex_refused": [],
             "flex_carried": [], "flex_gone": [], "flex_unkeyed": [], "flex_written": [],
+            "flex_recomputed": [],
             "stray_groups": [], "stray_text": [], "bound_to_neighbours": 0,
             "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
@@ -17659,7 +17663,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     flex_sources = {}
     # The eyeball records whose lid morphs went with a rebuild the user answered.
     lids_dropped = []
-    flexes_by_origin = []
+    flexes_by_origin, lost_numberings = [], {}
     # A family past the written table falls to row 0 in `_skin_ref`, as the engine draws it.
     if family is None:
         family = int(arm_obj.get("vtmb_skin_family") or 0)
@@ -17738,6 +17742,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if rewritten and all(x is None for x in edits["carry"]):
             flexes_by_origin.append((obj, bi, mi, edits["origins"]))
             mesh["flex_gone"].extend((obj.name,) + g for g in edits["flex_gone"])
+            lost_numberings[bi, mi] = edits.get("numbering_lost", ("", ()))
         # With no key to write, `shape_key_flexes` leaves the records as they are here.
         elif not write_flexes or not has_shape_keys(obj) or prestamp_flexes(obj):
             copied, unmatched = build_mod.copy_flexes(
@@ -17902,11 +17907,15 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         for obj, bi, mi, origins, unit in [(*x, 1.0) for x in flexes_by_origin] + [
                 (x["object"], x["bodypart"], 0, x["origins"], scale) for x in appended]:
             if (bi, mi) not in emptied:
-                k, r, carried = scratch_mod.add_mesh_flexes(
+                k, r, carried, encoded = scratch_mod.add_mesh_flexes(
                     d, obj, bi, origins, unit, mi,
                     flexes_of_other_models(obj.data, flexed, unit))
                 mesh["flex_carried"].extend(carried)
                 mesh["flex_written"].append(obj.name)
+                why, in_file = lost_numberings.get((bi, mi), ("", ()))
+                recomputed = [name for name in encoded if name in in_file]
+                if recomputed:
+                    mesh["flex_recomputed"].append((obj.name, why, recomputed))
                 mesh["flexes"] += k
                 mesh["flex_records"] += r
     # A dropped mesh's morphs leave with it, so nothing below may count on them.

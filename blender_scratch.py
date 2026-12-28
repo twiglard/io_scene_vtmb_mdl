@@ -1433,7 +1433,7 @@ def meshless_model(d, allowed):
 
 def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0, given=()):
     """One mstudioflex_t per shape key per mesh of model `mi` it moves. (keys, records, [the
-    keys written as the file's records]).
+    keys written as the file's records], [the other keys written]).
 
     `given` is `flexes_of_other_models`'s. A key that moves each of its vertices as their
     records say is written as those, normal deltas included, and any other key is encoded
@@ -1444,14 +1444,14 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0, given=()):
     me = obj.data
     keys = me.shape_keys
     if keys is None or len(keys.key_blocks) < 2:
-        return 0, 0, []
+        return 0, 0, [], []
     if export_mod.prestamp_flexes(obj):
         export_mod.ask("shape_keys_summed_by_old_import_without_donor", obj.name,
                        export_mod._summed_keys(obj.name),
                        [("none", "Write it with no flexes",
                          "%s is written with no flex records, so the file lacks its morphs, "
                          "and the rest as the scene has it" % obj.name)])
-        return 0, 0, []
+        return 0, 0, [], []
     copies = {}
     for k, run in enumerate(origins):
         for j, vi in enumerate(run):
@@ -1469,7 +1469,7 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0, given=()):
     of_file = {vi: (len(meshes) + i, j) for i, (_kids, at) in enumerate(given)
                for j, vi in at.items()}
     nkeys = nrec = 0
-    carried = []
+    carried, encoded = [], []
     for kb in blocks[1:]:
         co = export_mod.key_coordinates(obj, kb, base)
         moved = export_mod.moved_vertices(co, base)
@@ -1500,11 +1500,12 @@ def add_mesh_flexes(d, obj, bi, origins, scale=1.0, mi=0, given=()):
         if not per_mesh:
             continue
         nkeys += 1
+        encoded.append(kb.name)
         for k in sorted(per_mesh):
             recs = sorted(per_mesh[k])
             build_mod.add_flex(d, bi, mi, k, fd, recs, t)
             nrec += len(recs)
-    return nkeys, nrec, carried
+    return nkeys, nrec, carried, encoded
 
 
 def eye_slots(obj, bi, mi, slots):
@@ -1720,8 +1721,8 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
                     face["emptied_models"].add((bi, mi))
                 continue
             if face is not None:
-                nk, nr, _ = add_mesh_flexes(d, obj, bi, origins if cloth is None
-                                            or has_shared_particles else [corig], scale, mi)
+                nk, nr, *_ = add_mesh_flexes(d, obj, bi, origins if cloth is None
+                                             or has_shared_particles else [corig], scale, mi)
                 face["flexes"] += nk
                 face["flex_records"] += nr
                 face["eye_meshes"] += eye_slots(obj, bi, mi, [s for s, _v, _f in runs])
