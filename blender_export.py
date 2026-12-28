@@ -3236,13 +3236,18 @@ def _restore_applied_normals(obj, move, stash):
     return sum(any(stash[vi * 3:vi * 3 + 3]) for vi in drawn - kept), len(kept)
 
 
-def _take_applied_transform(obj):
+def _take_applied_transform(obj, scale=1.0):
     """What Object > Apply leaves behind when it moves the vertices, moved with them: the
     stashed normals, the stashed positions, the place of each slot's first face, and the
     placement the file holds the mesh at.
     The custom normals the Apply bent are restored in the scene's mesh, so the next export
-    reads the same."""
+    reads the same. Where too many vertices moved since to find the move, the lengths of the
+    edges tell whether it brought the mesh to `scale`, the armature's."""
     move = _transform_applied(obj)
+    if move is None and scale != 1.0:
+        ratio = _edge_ratio(obj.data, None, list(obj.get("vtmb_orig_co") or ()))
+        if ratio is not None and _nearer_unit(ratio, scale) == (scale, True):
+            move = mathutils.Matrix.Scale(scale, 4)
     if move is None or not move.determinant():
         return
     me, back = obj.data, move.inverted()
@@ -3531,7 +3536,7 @@ def placed(objs, arm_obj, fields=("positions", "normals"), m=None, scale=1.0):
         return _divided_placement(rel, _units_by_object[obj.name][0])
 
     for obj in objs:
-        _take_applied_transform(obj)
+        _take_applied_transform(obj, scale if obj.as_pointer() in in_file else 1.0)
         # A part cut out of a copy shows other normals along the cut than the file's model has.
         _normals_by_object[obj.as_pointer()] = (
             {} if obj.as_pointer() in of_new_models else _normals_not_set(obj, fields))
