@@ -2288,10 +2288,14 @@ def _report_pins_with_vertex_taken_out(op, r):
 
 
 def _report_settings_of_joined_cloth(op, rows):
-    for name, model in rows:
+    for name, model, has_own in rows:
         op.report({"WARNING"}, "%s: the object of model %r was joined into it, and a join drops "
                                "that object's Cloth settings. If you changed any after the last "
-                               "export, set them on %s too" % (name, model, name))
+                               "export, set them on %s too%s" % (
+                                   name, model, name, ". The cloth %s already had was on the "
+                                   "default settings and now has those of model %r too. To give "
+                                   "them different ones, separate the two" % (name, model)
+                                   if has_own else ""))
 
 
 def _report_flexed_cloth(op, r):

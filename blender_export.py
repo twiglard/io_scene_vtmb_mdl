@@ -4396,6 +4396,14 @@ def _add_missing_cloth_settings(obj, of_file, nth, own):
     return all(obj.get(key) == of_file.get(key) for key in (preset, scale, slack, sigma))
 
 
+def _has_own_cloth_without_settings(obj):
+    """Whether `obj` has a cloth made in Blender and none of the Cloth settings. A garment joined
+    into it then brings its settings to both."""
+    from . import blender_scratch as scratch_mod
+    return bool(scratch_mod.vertices_on_unstamped_cloth(obj)) and not any(
+        "vtmb_cloth_" + x in obj for x in ("preset", "sigma", "slack", "scale", "bend_sigma"))
+
+
 def _stamp_as_model(m, obj, gi, own):
     """Gives `obj` the stamps an import of `m` puts on the object of its model at flat index
     `gi`. `own` is {vertex: its number in that model} for the vertices that were on that object.
@@ -4492,8 +4500,8 @@ def take_over_joined_models(m, source):
     """An object that no file holds, or whose model an export appended, becomes the object of the
     model whose object was joined into it, as if the join had been made the other way round. A
     join keeps the other object's numbers on its vertices and drops the rest of its stamps, its
-    Cloth settings too. Answers [(object name, model name)] of those that now show the settings of
-    a cloth as the file has them."""
+    Cloth settings too. Answers [(object name, model name, `_has_own_cloth_without_settings`
+    before that)] of those that now show the settings of a cloth as the file has them."""
     from . import blender_scratch as scratch_mod
     arm_obj = getattr(m, "exported_armature", None)
     if arm_obj is not None:
@@ -4518,9 +4526,9 @@ def take_over_joined_models(m, source):
                 found.setdefault(number, {})[vi] = tags[vi]
         if found:
             number, was = max(found, key=lambda x: len(found[x])), obj.get("vtmb_index")
-            gi = without_object.pop(number)
+            gi, has_own = without_object.pop(number), _has_own_cloth_without_settings(obj)
             if _stamp_as_model(m, obj, gi, found[number]):
-                with_cloth.append((obj.name, models[gi][3].name))
+                with_cloth.append((obj.name, models[gi][3].name, has_own))
             meshes = volume_model_meshes(arm_obj)[0]
             _attach_volumes(arm_obj, obj, [
                 o for o in arm_obj.children_recursive if o.library is None
@@ -4564,6 +4572,7 @@ def add_settings_of_joined_cloth(objs):
         for nth, c in zip(scratch_mod.numbers_of_file_cloths(obj, len(cloths), own), cloths):
             settings.append((nth, {}))
             blender_import.stamp_cloth_settings(settings[-1][1], c, verts, nth)
+        has_own = _has_own_cloth_without_settings(obj)
         _tick_box_of_joined_cloth(obj, own)
         is_as_in_file = all([_add_missing_cloth_settings(obj, of_file, nth, own)
                              for nth, of_file in settings or [(nth, {
@@ -4572,7 +4581,7 @@ def add_settings_of_joined_cloth(objs):
                                  for nth in on_cloth]])
         obj[SETTINGS_MODEL_KEY] = number if settings and is_as_in_file else -1
         if settings and is_as_in_file and obj["vtmb_cloth"]:
-            with_cloth.append((obj.name, model))
+            with_cloth.append((obj.name, model, has_own))
     return with_cloth
 
 
