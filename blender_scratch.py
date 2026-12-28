@@ -947,8 +947,9 @@ def pin_first(obj, verts, faces, group, scale=1.0):
     vg = obj.vertex_groups.get(group)
     if vg is None:
         export_mod.ask("cloth_without_pin_group", obj.name,
-                       "%s is marked as cloth and carries no vertex group %r naming the "
-                       "pinned particles" % (obj.name, group), [_ordinary_mesh_choice(obj)])
+                       "%s has its Cloth box ticked and carries no vertex group %r, which "
+                       "holds the pinned vertices" % (obj.name, group),
+                       [_ordinary_mesh_choice(obj)])
         return None
     pinned = set()
     for v in obj.data.vertices:
@@ -1755,8 +1756,7 @@ def _leave_mesh_out_choice(obj, is_only=False):
                 "bodypart of one model with no mesh, as ticking Skeleton without mesh does, so "
                 "the game draws nothing of the model" % obj.name)
     return ("leave", "Leave it out",
-            "%s is not written, as the export with a donor leaves out an appended mesh it "
-            "cannot write, and the rest is written as the scene has it" % obj.name)
+            "%s is not written, and the rest is written as the scene has it" % obj.name)
 
 
 def zero_uvs_choice(obj, has_uvs_ticked=True):
@@ -1773,7 +1773,7 @@ def zero_uvs_choice(obj, has_uvs_ticked=True):
 
 def _ordinary_mesh_choice(obj):
     return ("ordinary", "Write it as an ordinary mesh",
-            "%s is written as a mesh with no cloth, as unticking its cloth mark would, and "
+            "%s is written as a mesh with no cloth, as unticking its Cloth box would, and "
             "the rest as the scene has it" % obj.name)
 
 
@@ -2759,7 +2759,7 @@ class _Cells(object):
 
 def _leave_sequence_out_choice(label):
     return ("leave", "Leave this sequence out",
-            "Sequence %r is left out, and each action it cites that no other sequence cites "
+            "Sequence %r is left out, and each action it plays that no other sequence plays "
             "gets a sequence of its own" % label)
 
 

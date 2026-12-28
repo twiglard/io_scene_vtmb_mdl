@@ -2959,9 +2959,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 elif target == ACTIVE and blender_export.slot_in_donor(m, act) is None:
                     got = blender_export.ask(
                         "active_action_matches_no_animation", act.name,
-                        "action %r is not named after any animation of %s and carries no "
-                        "usable index: tick \"Add the rest as new\" to append it, or pick "
-                        "the animation it replaces" % (act.name, os.path.basename(m.path)),
+                        "action %r is not named after any animation of %s, and the import did "
+                        "not make it from one: tick \"Add the rest as new\" to append it, or "
+                        "pick the animation it replaces under Replace"
+                        % (act.name, os.path.basename(m.path)),
                         [("append", "Append it as a new animation",
                           "%s is written as a new animation with a sequence of its own, as "
                           "ticking Add the rest as new does, and the rest as the scene has it"

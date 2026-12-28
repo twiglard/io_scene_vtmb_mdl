@@ -1304,10 +1304,10 @@ def cloth_volumes_past_limit(d):
             continue
         split = [c for c in counts if c[k]]
         out.append((what, limit,
-                    "the model draws up to %d cloth %ss at once against %d: cloth collision "
-                    "copies them into a 16-record stack array and never checks the count%s, "
-                    "so the ones past it overwrite the stack%s. Delete %s, or put them on "
-                    "submodels of one bodypart that are never drawn together"
+                    "the model draws up to %d cloth %ss at once against %d the game has room "
+                    "for. It never checks the count%s, so the ones past it overwrite other "
+                    "memory of the game%s. Delete %s, or put them on models of one bodypart, of "
+                    "which the game draws one at a time"
                     % (n, what, limit,
                        ", and the game adds one capsule of its own" if k == 1 else "",
                        "" if len(split) < 2 else " (%s)" % listed(
@@ -2350,8 +2350,8 @@ def bone_removal_stop(d, i):
     for k, r in enumerate(d.bonecontrollers):
         if struct.unpack_from("<i", r.raw, 0x00)[0] == i:
             return ("deleted_bone_has_controller",
-                    "bone controller %d drives bone %r, and the engine resolves it by index "
-                    "with nothing to fall back on" % (k, name))
+                    "bone controller %d drives bone %r, and has no other bone to drive"
+                    % (k, name))
     for r in d.ikchains:
         links = r.extra.get("links") or b""
         for j in range(len(links) // 28):
@@ -2377,7 +2377,7 @@ def bone_removal_stop(d, i):
     bound = ["procedural bone %r" % r.name for r in d.bones
              if r.extra.get("proc") and struct.unpack_from("<i", r.extra["proc"], 0x00)[0] == i]
     for k, r in enumerate(d.hitboxsets):
-        bound += ["hitbox %d.%d" % (k, j) for j, x in enumerate(r.kids)
+        bound += ["hitbox %d of set %d" % (j, k) for j, x in enumerate(r.kids)
                   if struct.unpack_from("<i", x.raw, 0x00)[0] == i]
     bound += ["attachment %r" % r.name for r in d.attachments
               if struct.unpack_from("<i", r.raw, 0x08)[0] == i]
@@ -2393,16 +2393,17 @@ def bone_removal_stop(d, i):
             bound += ["eyeball %d of %s" % (j, where)
                       for j, x in enumerate(mr.extra.get("eyes") or [])
                       if struct.unpack_from("<i", x.raw, 0x04)[0] == i]
-            for key, stride, fields in (("clothcollide", 36, (0x00, 0x04)),
-                                        ("clothsphere", 20, (0x00,))):
+            for key, what, stride, fields in (
+                    ("clothcollide", "cloth capsule", 36, (0x00, 0x04)),
+                    ("clothsphere", "cloth sphere", 20, (0x00,))):
                 buf = mr.extra.get(key) or b""
-                bound += ["%s %d of %s" % (key, j, where)
+                bound += ["%s %d of %s" % (what, j, where)
                           for j in range(len(buf) // stride) for f in fields
                           if struct.unpack_from("<i", buf, j * stride + f)[0] == i]
     if bound:
         return ("deleted_root_bone_has_records",
-                "bone %r is a root, so there is no parent to pass %d record(s) to: %s"
-                % (name, len(bound), listed(bound)))
+                "bone %r is a root, so there is no parent for what the file puts on it to move "
+                "to: %s" % (name, listed(bound)))
     return None
 
 

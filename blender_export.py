@@ -513,7 +513,7 @@ def leave_out_parts_not_carried(d):
         return False
     parts = ", ".join("%s x%d" % (k, v) for k, v in sorted(d.dropped.items()))
     ask("parts_not_carried", d.name or None,
-        "%s: the writer cannot carry %s" % (d.name or "the model", parts),
+        "%s: the export cannot write %s" % (d.name or "the model", parts),
         [("leave", "Write the file without them",
           "The file loses %s, and the rest is written as the scene has it" % parts)])
     return True
@@ -574,11 +574,12 @@ def swap_reversed_hitbox_corners(boxes, d, set_name):
         if any(a > c for a, c in zip(lo, hi)):
             bname = d.bones[bone].name if 0 <= bone < len(d.bones) else str(bone)
             ask("hitbox_corners_reversed", "%s/%d" % (set_name, k),
-                "hitbox %d of set %r, on bone %r, has bbmin %s past bbmax %s"
+                "hitbox %d of set %r, on bone %r, has its lower corner %s past its "
+                "upper corner %s"
                 % (k, set_name, bname, tuple(lo), tuple(hi)),
                 [("swap", "Swap the corners on each such axis",
-                  "The box is written over the same span with bbmin below bbmax, and the "
-                  "rest as the scene has it")])
+                  "The box is written over the same span with the lower corner below the "
+                  "upper one, and the rest as the scene has it")])
             lo, hi = (tuple(min(a, c) for a, c in zip(lo, hi)),
                       tuple(max(a, c) for a, c in zip(lo, hi)))
         out.append((bone, group, lo, hi))
@@ -1198,15 +1199,15 @@ def unwritable_scale(pbs, world, frame, without_scale=False):
         singular = abs(_det3(w)) < SINGULAR_DET
         if any(abs(x - 1.0) > POSE_SCALE_EPS for x in sc) and (singular or not without_scale):
             return ("pose_bone_without_volume" if singular else "pose_bone_scaled",
-                    "%r is scaled (%.4g, %.4g, %.4g) at frame %d. A v2531 bone holds a "
-                    "position and a rotation and has no scale field, so there is nowhere "
-                    "to write this: key the scale back to 1 and build the size into the "
-                    "geometry instead" % (pb.name, sc[0], sc[1], sc[2], frame))
+                    "%r is scaled (%.4g, %.4g, %.4g) at frame %d. The file holds a "
+                    "position and a rotation for each bone and has no scale field: key the "
+                    "scale back to 1 and build the size into the mesh instead"
+                    % (pb.name, sc[0], sc[1], sc[2], frame))
         if singular:
             return ("pose_bone_without_volume",
-                    "%r has no volume at frame %d, so its pose matrix cannot be inverted "
-                    "and no child of it can be taken back into its frame. A constraint or "
-                    "a driver is the usual cause where the bone's own scale reads 1"
+                    "%r has no volume at frame %d: it is scaled flat, so where its child bones "
+                    "stand from it cannot be worked out. A constraint or a driver is the usual "
+                    "cause where the bone's own scale reads 1"
                     % (pb.name, frame))
     return None
 
@@ -1886,12 +1887,12 @@ def reparented(m, k, db, file_of, kept=()):
     if now >= k:
         was = m.bones[b.parent].name if b.parent >= 0 else "nothing"
         ask("reparented", b.name,
-            "bone %r was reparented from %s to %r, which sits at index %d against its own "
-            "%d -- the engine builds each bone's world matrix off its parent's while "
-            "walking the array in order, so a parent must come first, and nothing here "
-            "renumbers the bone array" % (b.name, was, m.bones[now].name, now, k),
+            "bone %r was reparented from %s to %r. In the file's list of bones a parent must "
+            "come first, and there %r is number %d and %r number %d, an order the export keeps"
+            % (b.name, was, m.bones[now].name, m.bones[now].name, now, b.name, k),
             [("keep", "Keep the file's parent",
-              "The bone keeps %s as its parent, and its rest is taken against it" % was)])
+              "The bone keeps %s as its parent in the file and stands where the scene has it"
+              % was)])
         return None
     return now
 
@@ -3457,8 +3458,14 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
         if rel is None:
             continue
         if rel.determinant() < 0:
-            choices = [_mesh_local_choice(obj)]
-            if not obj.get("vtmb_cloth") and {"positions", "normals"} <= set(fields):
+            choices, way_out = [_mesh_local_choice(obj)], ""
+            if obj.get("vtmb_cloth"):
+                way_out = (". A mesh with cloth can't be written mirrored: clear the negative "
+                           "scale in Object mode")
+            elif not {"positions", "normals"} <= set(fields):
+                way_out = (". Tick Positions and Normals to have the export offer to write it "
+                           "mirrored")
+            else:
                 choices.append((
                     "mirrored", "Write it mirrored where it stands",
                     "%s is written where the viewport draws it, each face wound the other way "
@@ -3466,7 +3473,7 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
                     "mesh stays as it is" % obj.name))
             if ask("mesh_mirrored_in_object_mode", obj.name,
                    "%s has a negative scale in Object mode, which would turn its faces inside "
-                   "out in the file -- clear it before exporting" % obj.name,
+                   "out in the file%s" % (obj.name, way_out),
                    choices) == "local":
                 continue
             moved_as_copy.add(obj.as_pointer())
@@ -4688,7 +4695,7 @@ def _model_name_within_field(name, was=None):
         return name
     cut = b[:127].decode("latin-1")
     ask("model_name_too_long", name,
-        "model name %r is %d bytes, and the field holds 127 plus a terminator"
+        "model name %r is %d bytes, and the file has room for 127"
         % (name, len(b)),
         [("cut", "Write the name cut to 127 bytes",
           "The model is named %r in the file, and the rest is written as the scene has it"
@@ -5964,8 +5971,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     mismatch = None
     if problems or (len(obj.get("vtmb_meshes") or ()) != count
                     and (kept or len(runs) != count)):
-        mismatch = ("%d meshes in the scene against %d in bodypart %d model %d%s; the file's "
-                    "mesh partition is what the .vtx indexes" % (
+        mismatch = ("%d meshes in the scene against %d in bodypart %d model %d%s, so its faces "
+                    "cannot be matched to the file's meshes" % (
                         len(runs), count - (0 if kept else len(empty)), bi, mi,
                         ", where " + " and ".join(problems) if problems else ""))
     if not kept:
@@ -5976,9 +5983,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         elif has_flexes and _is_split_as_in_file(mr, runs, donor_tris, place):
             has_flexes = False
         if has_flexes:
-            carries.append("morph targets, which are keyed by vertex")
+            carries.append("morphs, which the file keeps by vertex number")
         if cloth:
-            carries.append("a cloth binding, which is one entry per vertex per row")
+            carries.append("a cloth, which the file ties to its vertices by number")
         if carries:
             asked = ("%s: the file's own vertex numbering could not be recovered -- %s -- "
                      "and this model carries %s%s%s"
@@ -5994,10 +6001,10 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             else:
                 lidded = _eyes_with_lid_morphs_only_on_model(d, bi, mi) if has_flexes else []
                 lacks = listed(w for w, on in (
-                    ("its morph targets", has_flexes),
+                    ("its morphs", has_flexes),
                     ("the lid flexes of %d eyeball%s naming them"
                      % (len(lidded), "" if len(lidded) == 1 else "s"), bool(lidded)),
-                    ("its cloth binding", bool(cloth)), (gone, bool(without))) if on)
+                    ("its cloth", bool(cloth)), (gone, bool(without))) if on)
                 asked = _offer_rebuild_within_vertex_limit(asked, choices, (
                     "rebuild", "Rebuild it without them",
                     "%s's model is rebuilt from the scene, and the file then lacks %s%s"
@@ -6572,8 +6579,8 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
     if prestamp_flexes(obj):
         ask("shape_keys_summed_by_old_import", obj.name, _summed_keys(obj.name),
             [("keep", "Keep the file's flex records",
-              "%s's flex records are written as the file has them, as unticking Write flexes "
-              "would for this object alone" % obj.name)])
+              "%s's flex records are written as the file has them, as unticking Shape keys as "
+              "flexes would do for this object alone" % obj.name)])
         return 0, 0, 0, None, two
     why = []
     runs = scratch_mod.original_runs(obj, me, why, empty=meshes_not_in_scene)
@@ -7508,9 +7515,9 @@ def resolve_target(m, action, name):
     i = slot_in_donor(m, action)
     if i is None:
         raise build_mod.Refused(
-            "action %r is not named after any animation of %s and carries no usable "
-            "index: tick \"Add the rest as new\" to append it, or pick the animation it "
-            "replaces" % (action.name, os.path.basename(m.path)))
+            "action %r is not named after any animation of %s, and the import did not make "
+            "it from one: tick \"Add the rest as new\" to append it, or pick the "
+            "animation it replaces under Replace" % (action.name, os.path.basename(m.path)))
     return i
 
 
@@ -12584,9 +12591,8 @@ def _lid_targets_refused(bad):
     if not bad:
         return
     text = ("an eyeball's Upper aim and Lower aim (VTMB eyeball panel) have to lie inside its "
-            "radius, since the game takes asin(aim / radius) and past the radius that has no "
-            "value and Blender disables the lid driver: %s. Lower the number or enlarge the "
-            "sphere"
+            "radius, since past it the game has no angle to turn the lid to and Blender "
+            "disables the lid driver: %s. Lower the number or enlarge the sphere"
             % listed(("%s %s is %g, radius %g" % x[:4] for x in bad), "; "))
     if any(write_mod.f32(x[3]) <= 0.0 for x in bad):
         raise build_mod.Refused(text)
@@ -13078,11 +13084,11 @@ def cloth_volume_objects(arm_obj, appended=None, renumbered=None, deleted=()):
         caps.setdefault((gi, k), {})[end] = objs[0] if len(objs) == 1 else _pick_volume_empty(
             "empties_claim_one_capsule_end", "%d/%d/%d" % (gi, k, end), objs,
             "end %d of cloth capsule %d on %s" % (end, k, volume_model_text(gi, objs[0])),
-            "Add Cloth Capsule")
+            "Add cloth capsule")
     for (gi, k), objs in sph_claims.items():
         sphs[(gi, k)] = objs[0] if len(objs) == 1 else _pick_volume_empty(
             "empties_claim_one_cloth_sphere", "%d/%d" % (gi, k), objs,
-            "cloth sphere %d on %s" % (k, volume_model_text(gi, objs[0])), "Add Cloth Sphere")
+            "cloth sphere %d on %s" % (k, volume_model_text(gi, objs[0])), "Add cloth sphere")
     return caps, sphs
 
 
@@ -13300,7 +13306,7 @@ def _capsule_end_gone(ends, gi, k, donor=True, file_capsule=False):
                         % (k, gi)))
     return ask("cloth_capsule_end_gone" + ("" if donor else "_without_donor"), names[0],
                "%s of cloth capsule %d on model %d and the other end is gone; delete it "
-               "too, or add a capsule with Add Cloth Capsule"
+               "too, or add a capsule with Add cloth capsule"
                % ("%r is end %d" % (names[0], next(iter(ends))) if len(names) == 1
                   else "%s are ends %s" % (" and ".join(repr(n) for n in names),
                                            " and ".join(str(e) for e in ends)),
@@ -14100,7 +14106,7 @@ def _seq_action_value(arm_obj, rec, acts, key, have, conv, edited=None):
             key, ("the activity", "%r"))
         ids = {"%s=%s" % (key, v): v for v in list(got)[:3]}
         pick = ask("actions_set_sequence_field_apart", "%s/%s" % (rec.name, key),
-                   "sequence %r is the first to cite %s, which set %s to %s; a sequence "
+                   "sequence %r is the first to play %s, which set %s to %s; a sequence "
                    "holds one" % (rec.name, listed(sorted(n for names in got.values()
                                                           for n in names)),
                                   field, listed(text % v for v in got)),
@@ -14568,7 +14574,7 @@ ANIMATIONS_ONLY_CHOICE = ("animations_only", "Export the animations only",
                           "is copied as it is, so the game still draws no geometry for this "
                           "model")
 REMAKE_DX7_CHOICE = ("remake", "Remake the .dx7_2bone.vtx (recommended)",
-                     "Written from nothing off the triangles of the .dx80.vtx")
+                     "It is written again from the triangles of the .dx80.vtx")
 KEEP_DX7_CHOICE = ("keep", "Keep it as it is",
                    "Under -dxlevel 70 the game draws no geometry for this model")
 NO_VTX_CHOICE = ("keep", "Export without a .vtx", "The game draws no geometry for this model")
@@ -15125,18 +15131,18 @@ def _ask_to_switch_spring_on(k):
     """Asks whether spring bone chain `k`, 32 or later and switched off in the scene, is
     written switched on."""
     ask("spring_chain_off_past_mask", str(k),
-        "spring bone chain %d cannot start switched off: the engine sets bit %d of a 32-bit "
-        "mask for it, which belongs to chain %d"
-        % (k, k % SPRING_MASK_BITS, k % SPRING_MASK_BITS),
+        "spring bone chain %d cannot start switched off: the game can switch off chains 0 to "
+        "%d only, and would switch off chain %d for it"
+        % (k, SPRING_MASK_BITS - 1, k % SPRING_MASK_BITS),
         [("on", "Write the chain switched on",
           "Chain %d starts running in game, as a chain the scene never switched off does, "
           "and the rest is written as the scene has it" % k)])
 
 
 def _mesh_local_choice(obj):
-    return ("local", "Write it at its mesh-local positions",
-            "%s is written where its mesh data puts it, as if its Object-mode move were "
-            "cleared, and the rest as the scene has it" % obj.name)
+    return ("local", "Write it without its Object-mode transform",
+            "%s is written where its mesh data puts it, as if it were never moved, turned or "
+            "scaled in Object mode, and the rest as the scene has it" % obj.name)
 
 
 def _pick_hull_on_bone(hulls):
@@ -15144,12 +15150,12 @@ def _pick_hull_on_bone(hulls):
     names = [h.name for h in hulls]
     bone = hull_bone(hulls[0])
     if len(names) == 2:
-        text = ("%s and %s are both collision hulls on bone %r, and the engine finds a "
-                "bone's solid by name, first match winning: delete one of the two"
+        text = ("%s and %s are both collision hulls on bone %r, and the game uses only the "
+                "first solid the .phy has for a bone: delete one of the two"
                 % (names[0], names[1], bone))
     else:
-        text = ("%s are all collision hulls on bone %r, and the engine finds a bone's solid "
-                "by name, first match winning: delete all but one"
+        text = ("%s are all collision hulls on bone %r, and the game uses only the first "
+                "solid the .phy has for a bone: delete all but one"
                 % (listed(names), bone))
     got = ask("hulls_on_one_bone", bone, text,
               [(n, "Use %s" % n,
@@ -15163,9 +15169,8 @@ def _pick_hull_on_bone(hulls):
 
 def _no_phy_choice():
     return ("no_phy", "Write the model with no .phy",
-            "No .phy is written, as deleting every collision hull object would do, so the "
-            "game has no collision or ragdoll for the model. A .phy already beside the output "
-            "is left as it is")
+            "No .phy is written, so the game has no collision or ragdoll for the model. A "
+            ".phy already beside the output is left as it is")
 
 
 def _convex_hull_choice():
@@ -15611,8 +15616,8 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
         if fb.lower() in taken:
             _ask_about_hull(
                 "second_solid_on_bone", o,
-                "%s would be a second solid on bone %r, and the engine finds a bone's solid "
-                "by name, first match winning: delete one of the two hulls"
+                "%s would be a second solid on bone %r, and the game uses only the first solid "
+                "the .phy has for a bone: delete one of the two hulls"
                 % (o.name, fb))
             continue
         taken.add(fb.lower())
