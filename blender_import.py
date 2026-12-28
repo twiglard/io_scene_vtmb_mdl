@@ -1443,8 +1443,8 @@ def stamp_cloth_faces(me, by_cloth):
 def cloth_side_stamps(me, particles, faces, flips):
     """Per vertex of the mesh `me`, 0 where `particles` has None for it, else 1 where a triangle
     drawing it is wound as one of the cloth's `faces` and -1 where it is on the back of a
-    two-sided sheet, whose file lists the faces of one side. One on both is on the front where
-    `flips`, the flip bit per vertex, is set."""
+    two-sided sheet, whose file lists the faces of one side. One on both or on no listed face
+    is on the front where `flips`, the flip bit per vertex, is set."""
     me.calc_loop_triangles()
     listed = {vtxr_mod._canon(f) for f in faces}
     front, back = set(), set()
@@ -1455,7 +1455,8 @@ def cloth_side_stamps(me, particles, faces, flips):
                 front.update(t.vertices)
             elif f in listed:
                 back.update(t.vertices)
-    return [0 if p is None else 1 if v in front and (flips[v] or v not in back) else -1
+    on_one_side = front ^ back
+    return [0 if p is None else 1 if (v in front if v in on_one_side else flips[v]) else -1
             for v, p in enumerate(particles)]
 
 

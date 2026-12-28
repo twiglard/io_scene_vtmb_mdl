@@ -10856,7 +10856,9 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     flips = scratch_mod.flip_flags(obj, vertex, nth)
     whole = isinstance(flips, bool)
     if side:
-        front = [side[vi] > 0 for vi in vertex]
+        # A vertex the import found on no cloth has no side, so its flip bit decides.
+        front = [side[vi] > 0 or not side[vi] and not whole and flips[j]
+                 for j, vi in enumerate(vertex)]
     elif whole:
         back = _vertices_on_back(corners, vertex, of)
         front = [vi not in back for vi in vertex] if back else None
@@ -10868,10 +10870,9 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
         if len(set(f)) < 3:
             continue
         # The shipped face list holds the copy of a two-sided face whose corners had the flip
-        # bit at import. A freed pin is on no listed face, so its bit alone says which side it
-        # is on, and an unbound one is on neither.
-        vote = sum(1 if front[j] or not whole and flips[j] else
-                   0 if side and not side[vertex[j]] else -1 for j in t) if front else 0
+        # bit at import.
+        vote = sum(1 if front[j] else 0 if side and not side[vertex[j]] else -1
+                   for j in t) if front else 0
         both = [f, (f[0], f[2], f[1])]
         seen = windings.setdefault(frozenset(f), [])
         if vote and abs(vote) > votes.get(frozenset(f), 0):
