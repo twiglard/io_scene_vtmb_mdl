@@ -5952,8 +5952,10 @@ def ask_about_faceless_meshes(m, source, deletion_blanks):
 
 
 def is_every_flex_rewritten(obj, write_flexes):
-    """Whether an export writes each flex of `obj`'s model from its shape keys."""
-    return write_flexes and has_scene_numbering(obj) and has_shape_keys(obj)
+    """Whether an export that finds none of the file's vertices in `obj` writes each flex of its
+    model from its shape keys."""
+    return write_flexes and has_shape_keys(obj) and (
+        has_scene_numbering(obj) or not prestamp_flexes(obj))
 
 
 def kept_models_missing_an_eye(d, m, arm_obj, source, fields, write_cloth, placed, settled,
@@ -6093,8 +6095,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
 
     `edits["num_past_limit"]` is `split_within_vertex_limit`'s vertex count.
 
-    `are_flexes_rewritten` says that the caller writes every flex of the model from the
-    shape keys, so a lost numbering loses none.
+    `are_flexes_rewritten` is `is_every_flex_rewritten`'s. A lost numbering then loses only the
+    flexes that no shape key is for, `edits["flex_gone"]` holding them as `_unclaimed` does.
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -6270,6 +6272,13 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
             mr.extra["cloth"] = None
     # After every question, since the file's mesh is kept with its flexes.
     if are_flexes_rewritten and not kept:
+        stamps = [obj.get(key) for key in FLEX_KEY_STAMPS]
+        names, descs, targets = stamps[0] or (), stamps[1], stamps[2] or ()
+        flexes = {key_flex(kb.name, list(names), descs, targets)[0]
+                  for kb in obj.data.shape_keys.key_blocks[1:]}
+        held = build_mod.flex_groups(d, bi, mi)
+        edits["flex_gone"] = _unclaimed(held, {x for x in held if x[0] in flexes},
+                                        names, descs, targets)
         build_mod.clear_flexes(d, bi, mi)
     lost = []
     if drop_cloth:
@@ -17669,7 +17678,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         reskinned.add((bi, mi))
         mesh["unskinned"] += unskinned if skin_counted(mo) else 0
         # A model with the scene's numbering loses only what a question names.
-        if not kept and ("left_out" in edits or not has_scene_numbering(obj)):
+        if not kept and ("left_out" in edits or not (rewritten or has_scene_numbering(obj))):
             mesh["renumbered"] += 1
         # Same meaning as the in-place path's, so they share the report line.
         mesh["normals"] += edits["normals"]
@@ -17691,6 +17700,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         flex_sources[(bi, mi)] = (edits["carry"], edits["copied"], edits["emptied_flexes"])
         if rewritten and all(x is None for x in edits["carry"]):
             flexes_by_origin.append((obj, bi, mi, edits["origins"]))
+            mesh["flex_gone"].extend((obj.name,) + g for g in edits["flex_gone"])
         # With no key to write, `shape_key_flexes` leaves the records as they are here.
         elif not write_flexes or not has_shape_keys(obj) or prestamp_flexes(obj):
             copied, unmatched = build_mod.copy_flexes(
