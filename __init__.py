@@ -4897,8 +4897,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_curves_of_renamed_bones(
             self, r["lost_curves"] + _lost_curves_of_actions_left_out(obj), r["unsure_curves"])
         _report_restored_normals(self, meshes)
-        for obj in () if self.no_mesh else meshes:
-            for text in blender_export.take_unsure_flex_texts(obj):
+        for mesh_obj in () if self.no_mesh else meshes:
+            for text in blender_export.take_unsure_flex_texts(mesh_obj):
                 self.report({"WARNING"}, text)
         _report_placed(self, moved)
         _report_renamed_materials(self)
