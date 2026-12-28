@@ -2844,9 +2844,8 @@ def _show_joined_stamps_of_copy(me, name, before):
             joined.setdefault(model, []).append(vi)
     if not joined:
         return
-    joined_elements = {"POINT": joined.values(), "FACE": [
-        [p.index for p in me.polygons if vis.issuperset(p.vertices)]
-        for vis in map(set, joined.values())]}
+    # A copy's export numbers every face, so one with 0 is newer.
+    joined_elements = {"POINT": joined.values(), "FACE": [[i] for i in range(len(me.polygons))]}
     in_copy = {att.name.partition("@")[0]: _read_attribute(att) for att in me.attributes
                if att.name.endswith("@" + name) and att.domain in joined_elements}
     for k in in_copy.keys() | before.keys():
