@@ -11177,12 +11177,19 @@ def _models_of_cloth(obj, nth, vertices):
     return {numbers[vi] if numbers else 0 for vi in vertices if stamps[vi] and vi not in averaged}
 
 
+# On the scene, the path of each file imported into it. An object of one that was joined to
+# another file's object can outlast its armature.
+IMPORTED_FILES_KEY = "vtmb_imported_files"
+
+
 def _models_by_number(numbers, m=None):
     """{`model_number`: (file, model)} for those of `numbers` that a model of the donor `m` or of
-    a file the scene's armatures came from has."""
+    a file imported into a scene has."""
     out, left = {}, set(numbers) - {0}
     sources = dict.fromkeys(o["vtmb_source"] for o in bpy.data.objects
                             if o.type == "ARMATURE" and o.get("vtmb_source"))
+    for scene in bpy.data.scenes:
+        sources.update(dict.fromkeys(scene.get(IMPORTED_FILES_KEY) or ()))
     for source in (m, *sources):
         if source is None or not left:
             continue

@@ -307,6 +307,9 @@ def build_armature(context, m, name, scale, root_motion=True):
     arm_obj["vtmb_scale"] = scale
     arm_obj["vtmb_checksum"] = m.checksum
     arm_obj["vtmb_source"] = m.path
+    files = list(context.scene.get(export_mod.IMPORTED_FILES_KEY) or ())
+    if m.path not in files:
+        context.scene[export_mod.IMPORTED_FILES_KEY] = files + [m.path]
     arm_obj[IMPORT] = uuid.uuid4().hex
     arm_obj[export_mod.IMPORTED_BONES_KEY] = [b.name for b in m.bones]
     arm_obj["vtmb_surfaceprop"] = m.surfaceprop
