@@ -1946,8 +1946,10 @@ class IMPORT_OT_vtmb_mdl(bpy.types.Operator, ImportHelper):
                     "records, each drawn over its own weight range, is two keys, the "
                     "second named with Blender's .001. Position deltas only: a shape key "
                     "holds coordinates, so the normal delta each flex record also "
-                    "carries stays in the file and out of the scene. Off leaves the "
-                    "mesh with no shape keys at all")
+                    "carries stays in the file and out of the scene. An export onto the "
+                    "file writes it back with an unedited key, and an export without a "
+                    "donor computes it for every key from the morphed geometry. Off "
+                    "leaves the mesh with no shape keys at all")
     with_phy: bpy.props.BoolProperty(
         name="Collision", default=True,
         description="Read the .phy beside the model, or in the packs: one wire mesh per "
@@ -4191,7 +4193,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         return {"FINISHED"}
 
 
-# `build` emits each of these with a count of zero, which nobody reads out of a header.
+# `build` emits a missing section with a count of zero, which nobody reads out of a header.
 # The chain is the worst on a character: its animations live in the included files.
 SCRATCH_DROPS = (
     ("procedural bones, IK chains and bone controllers -- a spring bone chain "
@@ -4200,6 +4202,8 @@ SCRATCH_DROPS = (
      "and nothing adds one"),
     ("which hitbox set the engine selects at runtime -- the boxes and the sets "
      "themselves ARE written, whatever Fit hitboxes says"),
+    ("the imported file's normal deltas of a morph -- each shape key's are computed from "
+     "the geometry it morphs"),
 )
 
 
