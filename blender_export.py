@@ -6358,6 +6358,11 @@ FLEX_POS_STEP = build_mod.M.FLEX_POSITION_DELTA_SCALE / 255.0
 FLEX_NRM_STEP = build_mod.M.FLEX_NORMAL_DELTA_SCALE / 255.0
 
 
+# What an import puts on an object with shape keys: their names, and the flexdesc and the four
+# targets of each. The armature has those of all models of its file.
+FLEX_KEY_STAMPS = ("vtmb_flex_names", "vtmb_flex_descs", "vtmb_flex_targets")
+
+
 def key_flex(name, names, descs, targets):
     """(flexdesc, target or None) for the shape key called `name`, off the import's stamps.
 
@@ -12744,6 +12749,24 @@ def attach_joined_volumes(arm_obj, objs, digest=None):
         found = [obj for obj in objs if joined[obj] & numbers]
         if len(found) == 1:
             _attach_volumes(arm_obj, found[0], of_model)
+
+
+def attach_joined_flex_keys(arm_obj, objs):
+    """Puts on each of `objs` that came without shape keys, and that an object with some was
+    joined to, the flexdesc and the targets of those that the imported file named."""
+    from . import blender_scratch as scratch_mod
+    names, descs, targets = (list(arm_obj.get(key) or ()) for key in FLEX_KEY_STAMPS)
+    if not len(names) == len(descs) == len(targets):
+        return
+    for obj in objs:
+        if (not has_shape_keys(obj) or any(key in obj for key in FLEX_KEY_STAMPS)
+                or obj.library is not None or not scratch_mod.vertices_of_other_models(obj.data)):
+            continue
+        keys = obj.data.shape_keys.key_blocks
+        rows = [row for row in zip(names, descs, targets) if row[0] in keys]
+        if rows:
+            for key, column in zip(FLEX_KEY_STAMPS, zip(*rows)):
+                obj[key] = [x if isinstance(x, str) else list(x) for x in column]
 
 
 def _models_written_anew(m, arm_obj):

@@ -713,15 +713,36 @@ def _stamp_flex_keys(obj, keys, names):
     obj["vtmb_flex_descs"] = [name for name, _target in keys.values()]
 
 
-def stamp_joined_flex_keys(obj, model):
-    """Puts on `obj`, that an object with the shape keys of `model` was joined into, what
-    `build_shape_keys` puts there. A join keeps the names of the keys."""
-    keys, seen, names = _flex_keys(model), collections.Counter(), []
+def _names_of_flex_keys(keys):
+    """The name of the shape key that `build_shape_keys` makes of each of `_flex_keys`' `keys`."""
+    seen, names = collections.Counter(), []
     for name, _target in keys.values():
         names.append("%s.%03d" % (name, seen[name]) if seen[name] else name)
         seen[name] += 1
+    return names
+
+
+def stamp_joined_flex_keys(obj, model):
+    """Puts on `obj`, that an object with the shape keys of `model` was joined into, what
+    `build_shape_keys` puts there. A join keeps the names of the keys."""
+    keys = _flex_keys(model)
     if keys:
-        _stamp_flex_keys(obj, keys, names)
+        _stamp_flex_keys(obj, keys, _names_of_flex_keys(keys))
+
+
+def stamp_flex_keys_of_file(arm_obj, m):
+    """Puts on the armature what `build_shape_keys` puts on each object of `m`, over all its
+    models, for `attach_joined_flex_keys`. A name that stands for other targets in another model
+    is left out."""
+    found, ambiguous = {}, set()
+    for model in (mo for bp in m.bodyparts for mo in bp.models):
+        keys = _flex_keys(model)
+        for name, key in zip(_names_of_flex_keys(keys), keys.values()):
+            if found.setdefault(name, key) != key:
+                ambiguous.add(name)
+    names = [name for name in found if name not in ambiguous]
+    if names:
+        _stamp_flex_keys(arm_obj, {name: found[name] for name in names}, names)
 
 
 def build_shape_keys(obj, model, scale):
@@ -1797,6 +1818,8 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
     }
     objs, warning = ([], None) if not with_mesh else \
         build_meshes(context, m, arm_obj, name, scale, content, with_flexes)
+    if with_mesh and with_flexes:
+        stamp_flex_keys_of_file(arm_obj, m)
     empties = build_accessories(context, m, arm_obj, name, scale)
     eye_mats = {(o["vtmb_model"], i): o.data.materials[slot]
                 for o in objs for slot, i in o.get("vtmb_eye_slots") or ()}
