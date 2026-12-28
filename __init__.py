@@ -4833,6 +4833,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
 
         _set_answers(self, context)
         _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
+        blender_export.stamp_missing_model_numbers(meshes)
         blender_export.leave_one_number_per_cloth_vertex(meshes)
         _report_settings_of_joined_cloth(
             self, blender_export.add_settings_of_joined_cloth(meshes))

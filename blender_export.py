@@ -4459,6 +4459,20 @@ def _stamp_as_model(m, obj, gi, own):
     return is_as_in_file
 
 
+def stamp_missing_model_numbers(objs):
+    """Gives the mesh of each of `objs` that an import before `MODEL_ATTR` made the number of its
+    model, where a join left it no vertex of its own. Without it, `vertices_of_other_models` finds
+    none there. An object without `DIGEST_KEY` gets -1, which no model has."""
+    from . import blender_scratch as scratch_mod
+    for obj in objs:
+        me = obj.data
+        numbers = scratch_mod._point_ints(me, MODEL_ATTR)
+        if (numbers and 0 not in numbers and me.get(MODEL_ATTR) is None and me.library is None
+                and obj.get("vtmb_index") is not None):
+            digest = obj.get(DIGEST_KEY)
+            me[MODEL_ATTR] = -1 if digest is None else model_number(digest, obj["vtmb_index"])
+
+
 def take_over_joined_models(m, source):
     """An object that no file holds, or whose model an export appended, becomes the object of the
     model whose object was joined into it, as if the join had been made the other way round. A
@@ -4468,6 +4482,7 @@ def take_over_joined_models(m, source):
     from . import blender_scratch as scratch_mod
     arm_obj = getattr(m, "exported_armature", None)
     if arm_obj is not None:
+        stamp_missing_model_numbers(owned_meshes(arm_obj))
         # Before the numbers change that tell which model a vertex was joined from.
         attach_joined_flex_keys(arm_obj, owned_meshes(arm_obj), m)
     pieces = [] if arm_obj is None else [
