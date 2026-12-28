@@ -1040,7 +1040,12 @@ def stamped_particles(obj, nth=0):
 
     # An added vertex has the mean of its neighbours' numbers, which names another particle.
     rigid = vertices_on_rigid_faces(obj.data)
-    out = [s if not s or is_original(v, o) else 0 if v.index in rigid else None
+    # An exported piece has no tags, and joining an object with tags to it leaves 0 on its own.
+    others, raw = vertices_of_other_models(obj.data), _point_ints(obj.data, "vtmb_orig")
+    own = set(range(len(tags))) - others if others else set()
+    if any(raw[vi] for vi in own):
+        own = set()
+    out = [s if not s or v.index in own or is_original(v, o) else 0 if v.index in rigid else None
            for v, o, s in zip(obj.data.vertices, tags, stamps)]
     in_file = obj.get(cloth_mod.nth_cloth_name(export_mod.HOME_PARTICLE_KEY, nth)) or ()
     if len(in_file) * 3 == len(home):
