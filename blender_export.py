@@ -13351,10 +13351,11 @@ def _numbers_of_own_file(arm_obj, objs):
 def attach_joined_flex_keys(arm_obj, objs, m=None):
     """Puts on each of `objs` the flexdesc and the targets of the shape keys that a join gave it:
     those in the joined model's file, which can be the donor `m`, or else those the armature has
-    of its own. A join makes one key of two with one name, which keeps what it has where it moves
-    a vertex of the object's own model. Without such a vertex, the stamps that `prestamp_flexes`
-    finds go too. `UNSURE_FLEXES_KEY` gets the keys to warn the user about. An export in place
-    without flexes numbers the joined vertices as the object's own, so a later one finds none."""
+    of its own. A join makes one key of two with one name. All keys of a flex get what the model
+    has whose vertices they move most, except one that the user set. Without a vertex of the
+    object's own model, the stamps that `prestamp_flexes` finds go too. `UNSURE_FLEXES_KEY` gets
+    the keys to warn the user about. An export in place without flexes numbers the joined vertices
+    as the object's own, so a later one finds none."""
     from . import blender_import
     from . import blender_panel
     joined = {}
@@ -13368,6 +13369,8 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
     of_armature = _flex_rows(stamped_flex_keys(arm_obj))
     for x in _numbers_of_own_file(arm_obj, objs) - in_file.keys():
         in_file[x] = of_armature
+    # The game's files also move the hair beside a head by one step, about 0.03 units.
+    min_distance = 1.5 * FLEX_POS_STEP * float(arm_obj.get("vtmb_scale", 1.0) or 1.0)
     for obj, (own, others) in joined.items():
         rows, unsure = _flex_rows(stamped_flex_keys(obj)), _unsure_flexes(obj)
         clashes, unread, unnamed = (unsure.setdefault(x, {})
@@ -13376,24 +13379,36 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
         numbers = sorted(others, key=lambda x: -len(others[x]))
         blocks = obj.data.shape_keys.key_blocks
         base = [tuple(v.co) for v in blocks[0].data]
+        # None is the object's own model.
+        rows_of, vertices = {**in_file, None: was}, {None: own, **{x: others[x] for x in numbers}}
+        flex_of_key = {name: row[0] for x in reversed(vertices)
+                       for name, row in rows_of.get(x, {}).items()}
+        distances, flex_distances = {}, collections.defaultdict(collections.Counter)
         for kb in blocks[1:]:
-            name, moved = kb.name, set(moved_vertices(key_coordinates(obj, kb, base), base))
-            moving = [x for x in numbers if others[x] & moved]
-            for keys in unsure.values() if moving else ():
+            moved = [math.dist(*x) for x in zip(key_coordinates(obj, kb, base), base)]
+            distances[kb.name] = {x: sum(moved[vi] for vi in vis if moved[vi] > min_distance)
+                                  for x, vis in vertices.items()}
+            flex_distances[flex_of_key.get(kb.name, kb.name)].update(distances[kb.name])
+        for name, of_key in distances.items():
+            of_flex = flex_distances[flex_of_key.get(name, name)]
+            moving, last_clash = [x for x in numbers if of_key[x]], clashes.get(name)
+            for keys in unsure.values() if any(of_flex[x] for x in numbers) else ():
                 keys.pop(name, None)
-            found = [in_file[x][name] for x in moving or numbers if name in in_file.get(x, ())]
-            is_own = name in rows and bool(own & moved if moving else own)
-            if not is_own and name in authored:
+            known = [x for x in vertices if vertices[x] and name in rows_of.get(x, ())]
+            known = [x for x in known if of_flex[x]] or ([] if moving else known)
+            chosen = (None if None in known and name in authored
+                      else max(known, key=of_flex.__getitem__, default=0))
+            if chosen is not None and name in authored:
                 continue
-            if not is_own and found:
-                rows[name] = found[0]
+            if chosen != 0:
+                rows[name] = rows_of[chosen][name]
             # Subdivided vertices of a mesh without a model number can count as joined, under 0.
-            elif any(x not in models and name not in in_file.get(x, ()) for x in moving
-                     if x or obj.data.get(MODEL_ATTR) or not own & moved):
-                if not is_own and name in of_armature:
+            if not chosen and any(x not in models and name not in in_file.get(x, ()) for x in moving
+                                  if x or obj.data.get(MODEL_ATTR) or not of_key[None]):
+                if chosen == 0 and name in of_armature:
                     rows[name] = of_armature[name]
                 unread[name] = _flex_row_text(rows, name)
-            elif moving and not own & moved:
+            elif moving and chosen == 0 and not of_key[None]:
                 copied = re.fullmatch(r"(.+)\.\d{3,}", name)
                 taken = {row for key, row in rows.items() if key in blocks and key != name}
                 left = [row for x in moving for key, row in in_file[x].items() if copied
@@ -13401,11 +13416,15 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
                 if left:
                     rows[name] = left[0]
                 unnamed[name] = _flex_row_text(rows, name)
-            differing = [row for row in dict.fromkeys(found) if moving and row != rows[name]]
+            differing = [row for row in dict.fromkeys(rows_of[x][name] for x in known if of_flex[x])
+                         if row != rows[name]]
             if differing:
                 clashes[name] = "%s, and another model has %s" % (
                     _flex_row_text(rows, name),
                     listed([_flex_row_text({name: row}, name) for row in differing]))
+            # An export in place that was cancelled left the other model's row on the object.
+            elif chosen and of_flex[None] and last_clash:
+                clashes[name] = last_clash
         for key in FLEX_KEY_STAMPS if prestamp_flexes(obj) else ():
             obj.pop(key, None)
         if rows != was:
