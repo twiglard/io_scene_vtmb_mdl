@@ -2220,14 +2220,26 @@ def _report_cloth_box_off(op, r):
 
 
 def _report_joined_garments(op, r):
-    for name, written, others in r["joined_garments"]:
-        op.report({"WARNING"}, "%s: garments of several models are joined in it, and each of them "
-                               "gets its Cloth settings: %s. %s. If each should keep its own, "
-                               "separate the joined garment again and set them on it"
-                  % (name, written, ". ".join(
-                      "The settings of one of them can't be read" if model is None else
+    for name, num_garments, written, others in r["joined_garments"]:
+        several, one = (
+            ("garments of several models are joined in it, and each of them gets",
+             "The settings of one of them can't be read",
+             "If each should keep its own, separate the joined garment again and set them on it"),
+            ("the garment joined into it gets", "The garment's own can't be read",
+             "If it should keep its own, set them on %s" % name))
+        about, unread, remedy = several if num_garments > 1 else one
+        op.report({"WARNING"}, "%s: %s its Cloth settings: %s. %s. %s"
+                  % (name, about, written, ". ".join(
+                      unread if model is None else
                       "The file has other ones for model %r: %s" % (model, own)
-                      for model, own in others)))
+                      for model, own in others), remedy))
+
+
+def _report_settings_of_joined_cloth(op, rows):
+    for name, model in rows:
+        op.report({"WARNING"}, "%s: the object of model %r was joined into it, and a join drops "
+                               "that object's Cloth settings. If you changed any after the last "
+                               "export, set them on %s too" % (name, model, name))
 
 
 def _report_flexed_cloth(op, r):
@@ -2966,11 +2978,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 *blender_export.mesh_objects(m, src).values(),
                 *blender_export.new_model_objects(m, src, obj)])
             # Before `tick_boxes_of_joined_cloth`, which marks every vertex where the box is unset.
-            for name, model in blender_export.take_over_joined_models(m, src):
-                self.report({"WARNING"}, "%s: the object of model %r was joined into it, and a "
-                                         "join drops that object's Cloth settings. If you changed "
-                                         "any after the last export, set them on %s too"
-                            % (name, model, name))
+            _report_settings_of_joined_cloth(
+                self, blender_export.take_over_joined_models(m, src))
             blender_export.tick_boxes_of_joined_cloth([
                 *blender_export.mesh_objects(m, src).values(),
                 *blender_export.new_model_objects(m, src, obj)])
@@ -4764,6 +4773,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _set_answers(self, context)
         _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
         blender_export.leave_one_number_per_cloth_vertex(meshes)
+        _report_settings_of_joined_cloth(
+            self, blender_export.add_settings_of_joined_cloth(meshes))
         blender_export.tick_boxes_of_joined_cloth(meshes)
         scene_actions = _scratch_actions(obj)
         try:

@@ -118,9 +118,9 @@ DIGEST_KEY = "vtmb_mdl_sha256"
 # On an object whose Cloth box an export unticked, having written its model without cloth. The
 # box's own toggle takes it off.
 CLOTH_UNTICKED_KEY = "vtmb_cloth_unticked_by_export"
-# On an object that took over a joined object's model and has other Cloth settings than the
-# file has for that model, until an export writes them.
-OTHER_CLOTH_SETTINGS_KEY = "vtmb_cloth_settings_not_of_file"
+# The `model_number` of the model whose Cloth settings an object has, where that isn't its
+# mesh's own: another one after a join, 0 or -1 for none. Goes once an export stamps the object.
+SETTINGS_MODEL_KEY = "vtmb_model_of_cloth_settings"
 # True on each vertex of a cloth whose Cloth box the user had unticked when it was exported. A
 # join keeps it, while the joined object's own box is lost.
 BOX_OFF_ATTR = "vtmb_cloth_box_off"
@@ -3961,7 +3961,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
                        numbers.get(obj))
         if why is None:
             stamped.append(obj)
-            obj.pop(OTHER_CLOTH_SETTINGS_KEY, None)
+            obj.pop(SETTINGS_MODEL_KEY, None)
             obj[DIGEST_KEY] = digest
             if own_id is not None:
                 obj[blender_import.IMPORT] = own_id
@@ -4204,13 +4204,19 @@ def _is_cloth_marked_box_off(obj, vertices):
             and off.issuperset(scratch_mod.vertices_on_pinned_cloth(obj) & set(vertices)))
 
 
-def _add_missing_cloth_settings(obj, c, verts, nth, own):
-    """The settings the import shows of `c`, the `nth` cloth object of `obj`, on `obj` where
-    it has none of its own. A pin group of the user's gets the pins of the cloth, whose vertices
-    are in `own`, unless it has some of them. Answers whether `obj` now shows the numbers of `c`."""
-    from . import blender_import
-    of_file = {}
-    blender_import.stamp_cloth_settings(of_file, c, verts, nth)
+def _tick_box_of_joined_cloth(obj, own):
+    """Ticks the Cloth box of `obj` where the user never set it, unless an export marked `own`,
+    the vertices of the cloth joined to it, as those of one with the box unticked."""
+    obj.pop("vtmb_cloth_generated", None)
+    if "vtmb_cloth" not in obj or CLOTH_UNTICKED_KEY in obj and not obj["vtmb_cloth"]:
+        obj["vtmb_cloth"] = int(not _is_cloth_marked_box_off(obj, own))
+        obj.pop(CLOTH_UNTICKED_KEY, None)
+
+
+def _add_missing_cloth_settings(obj, of_file, nth, own):
+    """`of_file`, the keys an import has for the `nth` cloth object of `obj`, on `obj` where it
+    has none of its own. A pin group of the user's gets the pins of the cloth, whose vertices
+    are in `own`, unless it has some of them. Answers whether `obj` now has the file's numbers."""
     preset, scale, slack, sigma, group = (
         cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth)
         for key in ("preset", "scale", "slack", "sigma", "pin_group"))
@@ -4267,18 +4273,19 @@ def _stamp_as_model(m, obj, gi, own):
         blender_import.stamp_joined_flex_keys(obj, mo)
     cloths = [c for c in mo.cloths if c.row == 0]
     if cloths:
-        obj.pop("vtmb_cloth_generated", None)
-        if "vtmb_cloth" not in obj or CLOTH_UNTICKED_KEY in obj and not obj["vtmb_cloth"]:
-            obj["vtmb_cloth"] = int(not _is_cloth_marked_box_off(obj, own))
-            obj.pop(CLOTH_UNTICKED_KEY, None)
+        _tick_box_of_joined_cloth(obj, own)
     is_as_in_file = bool(cloths and obj["vtmb_cloth"])
     numbers = scratch_mod.numbers_of_file_cloths(obj, len(cloths), own)
     for nth, (number, c) in enumerate(zip(numbers, cloths)):
-        is_as_in_file &= _add_missing_cloth_settings(obj, c, verts, number, own)
+        of_file = {}
+        blender_import.stamp_cloth_settings(of_file, c, verts, number)
+        is_as_in_file &= _add_missing_cloth_settings(obj, of_file, number, own)
         obj[cloth_mod.nth_cloth_name(HOME_PARTICLE_KEY, number)] = (
             blender_import.cloth_particle_stamps(mo, len(verts), nth))
-    if cloths and not is_as_in_file:
-        obj[OTHER_CLOTH_SETTINGS_KEY] = 1
+    number = model_number(digest, gi)
+    settings_model = obj.pop(SETTINGS_MODEL_KEY, me.get(MODEL_ATTR) or 0)
+    if not is_as_in_file and settings_model != number:
+        obj[SETTINGS_MODEL_KEY] = settings_model
     layer = uv_layer_of(obj)[0]
     if layer is not None and "vtmb_uv_layer" not in obj:
         obj["vtmb_uv_layer"] = layer.name
@@ -4286,7 +4293,7 @@ def _stamp_as_model(m, obj, gi, own):
         # Every addon that numbers vertices per model writes the pin group as this one does.
         obj["vtmb_addon_version"] = blender_import._addon_version()
     me["vtmb_model_name"], me["vtmb_model_label"] = mo.name, me.name
-    me[MODEL_ATTR], me[SMOOTH_KEY] = model_number(digest, gi), True
+    me[MODEL_ATTR], me[SMOOTH_KEY] = number, True
     return is_as_in_file
 
 
@@ -4327,6 +4334,52 @@ def take_over_joined_models(m, source):
                 and o.get("vtmb_cloth_volume_model") is not None
                 and (o[VOLUME_MESH_KEY] == obj if VOLUME_MESH_KEY in o
                      else o["vtmb_cloth_volume_model"] == was and was not in meshes)])
+    return with_cloth
+
+
+def add_settings_of_joined_cloth(objs):
+    """Gives each of `objs` with no cloth of its own the Cloth settings that the file has for the
+    garment joined into it, as `take_over_joined_models` does for an export with a donor, and
+    answers as that does. A garment whose file can't be read gets its box and pins alone."""
+    from . import blender_import
+    from . import blender_scratch as scratch_mod
+    with_cloth = []
+    for obj in objs:
+        me = obj.data
+        if (obj.library is not None or me.library is not None or SETTINGS_MODEL_KEY in obj
+                or obj.get("vtmb_cloth_pin_group") == scratch_mod.PIN_GROUP
+                or any(k.startswith(HOME_PARTICLE_KEY) for k in obj.keys())):
+            continue
+        rigid, on_cloth = scratch_mod.vertices_on_rigid_faces(me), {}
+        for nth in itertools.count():
+            stamps = scratch_mod._point_ints(
+                me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+            if stamps is None:
+                break
+            vertices = {vi for vi, s in enumerate(stamps) if s} - rigid
+            if vertices:
+                on_cloth[nth] = vertices
+        if not on_cloth:
+            continue
+        numbers = scratch_mod._point_ints(me, MODEL_ATTR) or [0] * len(me.vertices)
+        number = collections.Counter(
+            numbers[vi] for vertices in on_cloth.values() for vi in vertices).most_common(1)[0][0]
+        own = (set().union(*on_cloth.values()) if not number else
+               {vi for vi, x in enumerate(numbers) if x == number})
+        model, cloths, verts = _models_with_cloth({number}).get(number, (None, (), ()))
+        settings = []
+        for nth, c in zip(scratch_mod.numbers_of_file_cloths(obj, len(cloths), own), cloths):
+            settings.append((nth, {}))
+            blender_import.stamp_cloth_settings(settings[-1][1], c, verts, nth)
+        _tick_box_of_joined_cloth(obj, own)
+        is_as_in_file = all([_add_missing_cloth_settings(obj, of_file, nth, own)
+                             for nth, of_file in settings or [(nth, {
+                                 cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth):
+                                 cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth)})
+                                 for nth in on_cloth]])
+        obj[SETTINGS_MODEL_KEY] = number if settings and is_as_in_file else -1
+        if settings and is_as_in_file and obj["vtmb_cloth"]:
+            with_cloth.append((obj.name, model))
     return with_cloth
 
 
@@ -10878,10 +10931,32 @@ def _models_of_cloth(obj, nth, vertices):
     me = obj.data
     numbers, stamps = (scratch_mod._point_ints(me, name) for name in (
         MODEL_ATTR, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth)))
-    if numbers is None or stamps is None:
+    if stamps is None:
         return set()
     averaged = scratch_mod.vertices_with_averaged_tags(me)
-    return {numbers[vi] for vi in vertices if stamps[vi] and vi not in averaged}
+    return {numbers[vi] if numbers else 0 for vi in vertices if stamps[vi] and vi not in averaged}
+
+
+def _models_with_cloth(numbers, m=None):
+    """{`model_number`: (name, cloth objects of row 0, vertices)} of each of the models `numbers`
+    that has a cloth in the donor `m` or in a file the scene's armatures came from."""
+    out, left = {}, set(numbers)
+    sources = dict.fromkeys(o["vtmb_source"] for o in bpy.data.objects
+                            if o.type == "ARMATURE" and o.get("vtmb_source"))
+    for source in (m, *sources):
+        if source is None or not left:
+            continue
+        try:
+            x = mdl_mod.Mdl(source) if isinstance(source, str) else source
+        except (OSError, ValueError):
+            continue
+        digest = mdl_digest(x.d)
+        for gi, (_bi, _mi, _bp, mo) in enumerate(mesh_mod.models_of(x)):
+            row0, number = [c for c in mo.cloths if c.row == 0], model_number(digest, gi)
+            if row0 and number in left:
+                left.remove(number)
+                out[number] = mo.name, row0, x.vertices(mo)
+    return out
 
 
 def _cloth_settings_text(preset, scale, slack, sigmas, bend_sigma):
@@ -10899,46 +10974,30 @@ def _cloth_settings_text(preset, scale, slack, sigmas, bend_sigma):
 
 
 def garments_with_other_settings(obj, cloths, m=None):
-    """[(settings written, [(model name, its own settings)])] for each of `cloths`,
-    `author_cloth`'s "models", that holds garments of several models of which some have other
-    settings in their files. A model that no file at hand has with cloth is (None, None).
-    Those files are the donor `m` and the ones the scene's armatures came from."""
+    """[(number of garments, settings written, [(model name, its own settings)])] for each of
+    `cloths`, `author_cloth`'s "models", with a garment joined to `obj` that has other settings
+    in its file. A model that `_models_with_cloth` finds in none is (None, None)."""
     from . import blender_import
-    own, out = obj.data.get(MODEL_ATTR) or 0, []
-    sources = dict.fromkeys(o["vtmb_source"] for o in bpy.data.objects
-                            if o.type == "ARMATURE" and o.get("vtmb_source"))
+    out = []
     for nth, models, preset, scale, slack, sigma, bend_sigma in cloths:
-        # The settings of `obj` are the user's for the model it was imported as.
-        left = set(models) if OTHER_CLOTH_SETTINGS_KEY in obj else models - {own}
-        if len(models) < 2:
-            continue
-        others = []
-        for source in (m, *sources):
-            if source is None or not left:
-                continue
-            try:
-                x = mdl_mod.Mdl(source) if isinstance(source, str) else source
-            except (OSError, ValueError):
-                continue
-            digest = mdl_digest(x.d)
-            for gi, (_bi, _mi, _bp, mo) in enumerate(mesh_mod.models_of(x)):
-                row0, number = [c for c in mo.cloths if c.row == 0], model_number(digest, gi)
-                if not row0 or number not in left:
-                    continue
-                left.remove(number)
-                c = row0[min(nth, len(row0) - 1)]
-                r = blender_import.stamp_cloth_settings({}, c, x.vertices(mo))
-                pairs = [(r.scale, scale), (r.slack, slack)] + (
-                    [(_bend_sigma(c), bend_sigma)] if sigma is None else
-                    [(r.sigma_min, sigma), (r.sigma, sigma)])
-                if any(a is not None and abs(a - b) > CLOTH_TOL for a, b in pairs):
-                    others.append((mo.name, _cloth_settings_text(
-                        r.preset, r.scale, r.slack,
-                        None if sigma is None else (r.sigma_min, r.sigma), _bend_sigma(c))))
-        others += [(None, None)] * len(left)
+        # The settings of `obj` are the user's for the model it has them from.
+        joined = models - {obj.get(SETTINGS_MODEL_KEY, obj.data.get(MODEL_ATTR) or 0)}
+        found = _models_with_cloth(joined, m)
+        others = [(None, None)] * len(joined - found.keys())
+        for name, row0, verts in found.values():
+            c = row0[min(nth, len(row0) - 1)]
+            r = blender_import.stamp_cloth_settings({}, c, verts)
+            pairs = [(r.scale, scale), (r.slack, slack)] + (
+                [(_bend_sigma(c), bend_sigma)] if sigma is None else
+                [(r.sigma_min, sigma), (r.sigma, sigma)])
+            if any(a is not None and abs(a - b) > CLOTH_TOL for a, b in pairs):
+                others.append((name, _cloth_settings_text(
+                    r.preset, r.scale, r.slack,
+                    None if sigma is None else (r.sigma_min, r.sigma), _bend_sigma(c))))
         if others:
-            out.append((_cloth_settings_text(preset, scale, slack, None if sigma is None else
-                                             (sigma, sigma), bend_sigma), others))
+            out.append((len(models), _cloth_settings_text(
+                preset, scale, slack, None if sigma is None else (sigma, sigma), bend_sigma),
+                others))
     return out
 
 
