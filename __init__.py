@@ -1779,8 +1779,8 @@ def _question(op, context, exc):
     without a window the result of reporting the refusal."""
     if context.window is None or bpy.app.background:
         op.report({"ERROR"}, "refused: %s. Nothing was written. A script answers with "
-                             "answers='%s', where %s"
-                  % (exc, json.dumps({exc.key: exc.choices[0][0]}),
+                             "answers=%r, where %s"
+                  % (exc, json.dumps({exc.key: exc.choices[0][0]}, ensure_ascii=False),
                      ", ".join('"%s" is %s' % c[:2] for c in exc.choices)))
         return {"CANCELLED"}
     print("The export asks: %s" % exc)
