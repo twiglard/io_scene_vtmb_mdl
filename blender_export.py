@@ -13260,14 +13260,15 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
     """Puts on each of `objs` the flexdesc and the targets of the shape keys that a join gave it:
     those in the joined model's file, which can be the donor `m`, or else those the armature has
     of its own. A join makes one key of two with one name, which keeps what it has where it moves
-    a vertex of the object's own model. Answers the texts to warn the user with."""
+    a vertex of the object's own model. Without such a vertex, the stamps that `prestamp_flexes`
+    finds go too. Answers the texts to warn the user with."""
     from . import blender_import
     from . import blender_panel
     joined, texts = {}, []
     for obj in objs:
-        if has_shape_keys(obj) and obj.library is None and not prestamp_flexes(obj):
+        if has_shape_keys(obj) and obj.library is None:
             own, others = vertices_by_model(obj)
-            if others:
+            if others and not (own and prestamp_flexes(obj)):
                 joined[obj] = own, others
     models = _models_by_number({x for _own, others in joined.values() for x in others}, m)
     in_file = {x: _flex_rows(blender_import.named_flex_keys(mo)) for x, (_m, mo) in models.items()}
@@ -13308,6 +13309,8 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
                 if row != rows[name]:
                     clashes.append("%s is written as %s, and the other model has %s"
                                    % (name, _flex_row_text(rows[name]), _flex_row_text(row)))
+        for key in FLEX_KEY_STAMPS if prestamp_flexes(obj) else ():
+            obj.pop(key, None)
         if rows != was:
             blender_import.stamp_flex_keys(obj, rows)
         if clashes:
