@@ -17055,7 +17055,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         flex_sources[(bi, mi)] = (edits["carry"], edits["copied"], edits["emptied_flexes"])
         if rewritten and all(x is None for x in edits["carry"]):
             flexes_by_origin.append((obj, bi, mi, edits["origins"]))
-        if not write_flexes:
+        # With no key to write, `shape_key_flexes` leaves the records as they are here.
+        elif not write_flexes or not has_shape_keys(obj) or prestamp_flexes(obj):
             copied, unmatched = build_mod.copy_flexes(
                 d, bi, mi, edits["origins"],
                 edits["carry"] if kept or not of_joined
@@ -17063,7 +17064,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 edits["copied"], edits["emptied_flexes"])
             unmatched = len(moved_by_shape_keys(obj, unmatched))
             if copied or unmatched:
-                mesh["flex_copies"].append((obj.name, copied, unmatched))
+                mesh["flex_copies"].append((obj.name, copied, unmatched,
+                                            not write_flexes and has_shape_keys(obj)))
         if edits["remake_cloth"]:
             remade_cloth.add((bi, mi))
         if "left_out" in edits:
@@ -17109,7 +17111,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         d, new_objs, bone_index, family, scene["added_materials"], scale, shown)
     revised.update(add_faces)
     mesh["appended_without_flexes"] = [
-        (x["name"], n) for x in appended if not write_flexes
+        (x["name"], n) for x in appended if not write_flexes or not has_shape_keys(x["object"])
         for n in [_give_file_flexes(d, x, flexed, scale)] if n]
     if not anim_only:
         # After the append, so a volume can name an appended model.

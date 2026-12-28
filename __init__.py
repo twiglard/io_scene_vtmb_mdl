@@ -3345,7 +3345,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         % (mesh["flexes"], "" if mesh["flexes"] == 1 else "s",
                            mesh["flex_records"],
                            "" if mesh["flex_records"] == 1 else "s"))
-        for name, n, unmatched in mesh.get("flex_copies") or ():
+        for name, n, unmatched, are_keys_unwritten in mesh.get("flex_copies") or ():
             if n:
                 self.report({"INFO"},
                             "%s: %d vert%s copied for faces on another material slot, at a new "
@@ -3356,10 +3356,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             if unmatched:
                 self.report({"WARNING"},
                             "%s: %d added vert%s no copy of a vertex of the file with a morph "
-                            "target, so no morph target moves %s in the file. Tick Shape keys "
-                            "as flexes to write what the shape keys do there"
+                            "target, so no morph target moves %s in the file%s"
                             % (name, unmatched, "ex is" if unmatched == 1 else "ices are",
-                               "it" if unmatched == 1 else "them"))
+                               "it" if unmatched == 1 else "them",
+                               ". Tick Shape keys as flexes to write what the shape keys do "
+                               "there" if are_keys_unwritten else ""))
         if mesh["flex_skipped"]:
             self.report({"WARNING"},
                         "%d shape-key delta%s sat on a vertex the file has not got, so "
