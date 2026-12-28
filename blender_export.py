@@ -4425,7 +4425,7 @@ def number_joined_vertices(m, source):
         tags, home = scratch_mod.stamped_tags(me), list(obj.get("vtmb_orig_co") or ())
         spec, moves = obj.get("vtmb_meshes") or (), slot_moves(obj)[0]
         if (-1 not in (tags or ()) or obj.get(DIGEST_KEY) != digest
-                or me.library is not None or len(home) != 3 * mo.numvertices
+                or me.library is not None or not home or len(home) != 3 * mo.numvertices
                 or [int(n) for _s, n in spec] != [x.numvertices for x in mo.meshes]
                 or _has_sharer_numbered_otherwise(obj)):
             continue
