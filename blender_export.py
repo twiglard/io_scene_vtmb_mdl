@@ -2832,15 +2832,15 @@ def _show_joined_stamps_of_copy(me, name, before):
     joined, numbers = {}, me.attributes.get("%s@%s" % (MODEL_ATTR, name))
     numbers_before = before.get(MODEL_ATTR)
     tags, checks = (me.attributes.get("%s@%s" % (k, name)) for k in ("vtmb_orig", TAG_CHECK_ATTR))
-    if numbers is None and tags is not None and checks is not None:
-        # A mesh of 0.2.52 has no model numbers. Each tag that the copy wrote has its check.
-        for vi, (tag, check) in enumerate(zip(tags.data, checks.data)):
-            if not tag.value and round(check.vector[0]) != tag_check(0):
-                joined.setdefault(bool(check.vector[0]), []).append(vi)
-    for vi, x in enumerate(numbers.data if numbers is not None else ()):
-        model = ((x.value, 0) if x.value or numbers_before is None
-                 else (0, numbers_before[2][vi]))
-        if model not in ((0, 0), (me.get(MODEL_ATTR), 0)):
+    for vi in range(len(me.vertices)):
+        number = 0 if numbers is None else numbers.data[vi].value
+        model = number, 0 if number or numbers_before is None else numbers_before[2][vi]
+        if model == (0, 0) and tags is not None and checks is not None:
+            # A mesh of 0.2.52 has no model numbers. Each tag that the copy wrote has its check.
+            check = checks.data[vi].vector[0]
+            if not tags.data[vi].value and round(check) != tag_check(0):
+                joined.setdefault(bool(check), []).append(vi)
+        elif model not in ((0, 0), (me.get(MODEL_ATTR), 0)):
             joined.setdefault(model, []).append(vi)
     if not joined:
         return
