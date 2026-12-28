@@ -5074,6 +5074,9 @@ def claimed_groups(obj):
     from . import blender_scratch as scratch_mod
     out = {str(obj.get("vtmb_cloth_pin_group") or scratch_mod.PIN_GROUP)}
     out.update(str(v) for k, v in obj.items() if k.startswith("vtmb_cloth_pin_group_"))
+    # A mesh with a pin group of the user's gets the import's too when a garment is joined into it.
+    out.update(a.name.replace("vtmb_cloth_particle", scratch_mod.PIN_GROUP)
+               for a in obj.data.attributes if a.name.startswith("vtmb_cloth_particle"))
     for mod in obj.modifiers:
         out.add(getattr(mod, "vertex_group", "") or "")
     keys = getattr(obj.data, "shape_keys", None)
