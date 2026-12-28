@@ -6297,14 +6297,8 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     if are_flexes_rewritten and not kept:
         rows = _flex_rows(stamped_flex_keys(obj))
         keys = [kb.name for kb in obj.data.shape_keys.key_blocks[1:]]
-        flexes = {rows.get(name, (name,))[0] for name in keys}
         held = build_mod.flex_groups(d, bi, mi)
-        # A flex at a window that `obj` has no stamp of is a replaced mesh's, which any key of
-        # that flex stands in for.
-        claimed = {rows.get(name) for name in keys} | {
-            x for x in held if x[0] in flexes and x not in rows.values()}
-        edits["flex_gone"] = _unclaimed(held, claimed,
-                                        *(obj.get(key) or () for key in FLEX_KEY_STAMPS))
+        edits["flex_gone"] = _unclaimed(held, {rows.get(name) for name in keys}, obj)
         # The mesh never had the file's normals where the import put no number on its vertices.
         if not has_scene_numbering(obj):
             edits["numbering_lost"] = why, {name for name in keys if rows.get(name) in held}
@@ -6918,7 +6912,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
             rank[id(meshes[k].kids[-1])] = (0, slot[k]) if k in slot else (1, nnew)
             nrec += len(recs)
     _file_order(meshes, rank)
-    two["gone"] = _unclaimed(held, claimed, names, descs, targets)
+    two["gone"] = _unclaimed(held, claimed, obj)
     return nkeys, nrec, skipped, None, two
 
 
@@ -6957,7 +6951,7 @@ def _shape_keys_off_file(d, bi, mi, obj, local, scale, others=()):
         if off:
             verts |= off
             edited.append(kb.name)
-    for key, fd, step, _n in _unclaimed(held, claimed, names, descs, targets):
+    for key, fd, step, _n in _unclaimed(held, claimed, obj):
         total = [held[at][1] for at in held if at[0] == fd][step - 1]
         verts |= {vi for vi, at in local.items() if at in total}
         edited.append("%s, deleted or renamed" % key)
@@ -7146,28 +7140,23 @@ def _summed_keys(name):
             "each in one step. Re-import the model, which makes one key per step" % name)
 
 
-def _unclaimed(held, claimed, names, descs, targets):
-    """Each file record group no key claimed, as the key name the import gave it, its
+def _unclaimed(held, claimed, obj):
+    """Each file record group no key of `obj` claimed, as the key name the import gave it, its
     flexdesc, and which of that flexdesc's steps it is: [(key, flexdesc, k, n)].
 
-    A deleted key and a renamed one both land here: the stamps pair a key by its name.
+    A deleted key and a renamed one both land here: the stamps pair a key by its name. A window
+    that no stamp of `obj` has was a replaced mesh's, or a joined model's took its place in the
+    stamps, and any key of that flex stands in for it.
     """
+    rows = _flex_rows(stamped_flex_keys(obj))
+    names = {row: name for name, row in reversed(rows.items())}
+    flexes = {rows.get(kb.name, (kb.name,))[0] for kb in obj.data.shape_keys.key_blocks[1:]}
     steps = {}
     for fd, t in held:
         steps.setdefault(fd, []).append(t)
-    out = []
-    for fd, t in held:
-        if (fd, t) in claimed:
-            continue
-        key = fd
-        for at, name in enumerate(names if descs is not None else ()):
-            if (at < len(descs) and str(descs[at]) == fd and at < len(targets)
-                    and build_mod.flex_target_key(
-                        tuple(float(c) for c in targets[at])) == t):
-                key = name
-                break
-        out.append((key, fd, steps[fd].index(t) + 1, len(steps[fd])))
-    return out
+    return [(names.get((fd, t), fd), fd, steps[fd].index(t) + 1, len(steps[fd]))
+            for fd, t in held
+            if (fd, t) not in claimed and ((fd, t) in names or fd not in flexes)]
 
 
 def _file_order(meshes, rank):
