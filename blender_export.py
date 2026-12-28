@@ -5923,8 +5923,13 @@ def ask_about_faceless_meshes(m, source, deletion_blanks):
     return out, kept
 
 
+def is_every_flex_rewritten(obj, write_flexes):
+    """Whether an export writes each flex of `obj`'s model from its shape keys."""
+    return write_flexes and has_scene_numbering(obj) and has_shape_keys(obj)
+
+
 def kept_models_missing_an_eye(d, m, arm_obj, source, fields, write_cloth, placed, settled,
-                               renamed=None):
+                               renamed=None, write_flexes=False):
     """{(bodypart, model)} of the models outside `settled` whose scene mesh lost an eye's
     faces and whose rebuild is answered with the file's mesh. `rebuild_cell` asks on a copy of
     `d` here, because `apply_face` takes the eyeball out before the geometry pass."""
@@ -5947,7 +5952,8 @@ def kept_models_missing_an_eye(d, m, arm_obj, source, fields, write_cloth, place
         obj = objs[bi, mi]
         if rebuild_cell(trial, obj, bi, mi, bone_index, fields,
                         place=(placed or {}).get(obj.name), empty=empty,
-                        remake_cloth=write_cloth) is None:
+                        remake_cloth=write_cloth,
+                        are_flexes_rewritten=is_every_flex_rewritten(obj, write_flexes)) is None:
             out.add((bi, mi))
     return out
 
@@ -17220,7 +17226,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if arm_obj.get("vtmb_eyeballs"):
             kept_models |= kept_models_missing_an_eye(
                 d, m, arm_obj, source, mesh_fields, write_cloth, placed,
-                kept_models | faceless_emptied, eye_models)
+                kept_models | faceless_emptied, eye_models, write_flexes)
         face = apply_face(d, m, arm_obj, scale, source, eye_models, kept_models,
                           has_file_triangles=not (rewrite or missing))
         scene["face"] = face["changed"]
@@ -17503,7 +17509,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                         off_bone0(obj, mo, bone_index)
                                         if "weights" in mesh_fields else 0))
         tri = donor_faces.get((bi, mi))
-        rewritten = write_flexes and has_scene_numbering(obj) and has_shape_keys(obj)
+        rewritten = is_every_flex_rewritten(obj, write_flexes)
         rebuilt = rebuild_cell(
             d, obj, bi, mi, bone_index, mesh_fields,
             list(tri.elements()) if tri else None, place=place_of.get((bi, mi)),
