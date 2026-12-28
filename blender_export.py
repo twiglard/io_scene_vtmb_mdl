@@ -9602,16 +9602,31 @@ def _draws_eyeball(obj, i):
 EYE_MESH_MATERIAL_KEY = "vtmb_eyeball_mesh_material"
 
 
+def _has_faces_of_model(obj, slot, numbers):
+    """Whether a face on `slot` has a vertex with one of the model numbers `numbers`, or with any
+    where that is empty."""
+    from . import blender_scratch as scratch_mod
+    of_vertex = scratch_mod._point_ints(obj.data, MODEL_ATTR)
+    return of_vertex is not None and any(
+        of_vertex[vi] in numbers if numbers else of_vertex[vi]
+        for p in obj.data.polygons if p.material_index == slot for vi in p.vertices)
+
+
 def attach_joined_eyes(arm_obj, models, num_eyeballs=None):
     """Attaches each eyeball whose model draws it no more, as after its faces were joined to
     another object, to the one object with faces on its eye mesh's material: the empty gets an
-    index of that object's model, and the object a `vtmb_eye_slots` entry. `models` is {mesh
-    object to write: its model's name}, `num_eyeballs` {model name: how many the donor has}."""
+    index of that object's model, and the object a `vtmb_eye_slots` entry. Asks where no vertex
+    of these faces is one of the eyeball's model. `models` is {mesh object to write: its model's
+    name}, `num_eyeballs` {model name: how many the donor has}."""
     eyes = [o for objs in eyeball_objects(arm_obj).values() for o in objs if o.library is None]
     if not eyes:
         return
     slots = {o: _eyeball_slots(o) for o in models}
     with_faces = {o: {p.material_index for p in o.data.polygons} for o in models}
+    # An export without a donor leaves the vertices the numbers of the file before it.
+    digests = (set() if WRITTEN_ANEW_KEY in arm_obj
+               else {o.get(DIGEST_KEY) for o in models} - {None})
+    in_file = [name for bp in arm_obj.get("vtmb_bodyparts") or () for name in bp["models"]]
     for eye in eyes:
         model, i = str(eye.get("vtmb_eyeball_model") or ""), int(eye["vtmb_eyeball"])
         own = [(o, slot) for o, name in models.items() if model in (name, o.get("vtmb_model"))
@@ -9635,9 +9650,25 @@ def attach_joined_eyes(arm_obj, models, num_eyeballs=None):
                 continue
         found = [(o, slot) for o in models for slot, x in enumerate(o.data.materials)
                  if x == mat and slot in with_faces[o] and slot not in {s for _k, s in slots[o]}]
-        if len(found) != 1:
+        numbers = {model_number(x, gi) for x in digests
+                   for gi, name in enumerate(in_file) if name == model}
+        joined = [x for x in found if _has_faces_of_model(*x, numbers)]
+        if len(joined or found) != 1:
             continue
-        (obj, slot), = found
+        (obj, slot), = joined or found
+        if not joined and ask(
+                "eye_material_on_other_object", eye.name,
+                "no mesh of model %r draws eyeball %r any more. %s has faces of the material %r "
+                "of its eye mesh, and nothing in the scene says that they came from that model. "
+                "Choose whether they are the eye's mesh now"
+                % (model, eye.name, obj.name, mat.name),
+                [("draw", "Draw the eyeball with them",
+                  "The eyeball is written on %s's model, with these faces as its eye mesh"
+                  % obj.name),
+                 ("ordinary", "Write them as an ordinary mesh",
+                  "%s's mesh of material %r is written as a mesh that is no eye, and the eyeball "
+                  "still has none" % (obj.name, mat.name))]) == "ordinary":
+            continue
         names = {models[obj], obj.get("vtmb_model")}
         taken = [int(o["vtmb_eyeball"]) for o in eyes if o.get("vtmb_eyeball_model") in names]
         taken += [int(k) for o, name in models.items() if name in names
