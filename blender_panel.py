@@ -1496,7 +1496,7 @@ class VTMB_OT_check_hull(bpy.types.Operator):
     bl_idname = "vtmb.check_hull"
     bl_label = "Check for dents"
     bl_description = ("Whether the export would write this hull as it is drawn: each loose "
-                      "part must be convex, and a concave one stops the export")
+                      "part must be convex, and the export asks about a concave one")
     bl_options = {"REGISTER"}
 
     @classmethod
@@ -1613,7 +1613,7 @@ class VTMB_OT_add_break(bpy.types.Operator):
     bl_label = "Add break piece"
     bl_description = ("A break block in the armature's collision text, the Text written into "
                       "the .phy after editparams: one model the prop breaks into, its path "
-                      "under models/ to be filled in. An empty one stops the export")
+                      "under models/ to be filled in. The export asks about an empty one")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -2061,7 +2061,7 @@ def draw_face(lay, context, arm_obj):
                 box.label(text="%s: not stashed" % label, icon="INFO")
             else:
                 box.prop(arm_obj, "vtmb_mouth_%s" % k, text=label)
-        box.label(text="the export refuses a jaw flex no flex rule writes", icon="INFO")
+        box.label(text="the export asks about a jaw flex no flex rule writes", icon="INFO")
         box.operator("vtmb.remove_mouth", icon="X")
     lay.operator("vtmb.add_eyeball", icon="HIDE_OFF")
     eyes = blender_export.eyeball_objects(arm_obj)
@@ -5615,10 +5615,11 @@ def register_props():
         get=lambda self: _preset_get(self),
         set=lambda self, v: _preset_set(self, v))
     bpy.types.Object.vtmb_cloth_pin_text = bpy.props.StringProperty(
-        name="Pin group", description="The vertex group naming the pinned particles. The "
-                                      "format takes the pin set as a COUNT and the array "
-                                      "is ordered pinned-first, so the export reorders "
-                                      "the mesh's vertices and nothing else marks a pin",
+        name="Pin group", description="The vertex group that holds the cloth to its bones. A "
+                                      "pin can have several vertices, up to 0.1 units "
+                                      "apart, and holds while any of them is in the group, "
+                                      "at any weight. To free it, take them all out: select "
+                                      "them with Box Select and X-Ray on",
         get=_cloth_pin_group,
         set=_cloth_pin_group_set)
     for _k, _label, _lo, _hi, _desc in CLOTH_NUMBERS:

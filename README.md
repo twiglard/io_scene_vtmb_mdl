@@ -46,6 +46,10 @@ this one to edit a shipped model.
 - *Positions*, *Normals*, *UVs* and *Weights* are off by default, and so is *Shape keys as
   flexes*. Tick what you edited; the report after the export warns about edits whose option was
   off. A changed set of triangles is always written, so vertex and face counts may change.
+- The file's morphs stay with the file's vertices, also when you separate a piece of a mesh or join
+  it back. For a vertex you added that is no copy of one of the file's, tick *Shape keys as
+  flexes*, or no morph moves it; the export warns about such vertices. With it ticked, a shape key
+  you didn't edit is still written as the file has it.
 - A new mesh object on the armature is added to the model as a bodypart of its own.
 - *Write .vmt for new materials* and *Write .tth/.ttz for new materials* write the files a new
   material needs. A material or texture file that no export of the scene wrote is never
@@ -72,8 +76,9 @@ animation. It also has options to fit a collision hull to the mesh and hitboxes 
 to write a `.vmt` and `.tth` for every material.
 
 An imported model can be exported this way too, but it loses what the scene doesn't hold:
-procedural bones, IK chains and bone controllers. The vertices are numbered anew. If you
-write over the file you imported, import it again before exporting onto it.
+procedural bones, IK chains and bone controllers. A shape key holds no normals, so the export
+computes those of every morph from the moved mesh. The vertices are numbered anew. If you write
+over the file you imported, import it again before exporting onto it.
 
 ### Questions during an export
 
@@ -100,6 +105,26 @@ as a VTMB model* is pressed on your own armature:
 - **Material properties**: material settings.
 - **Dope Sheet sidebar, VTMB tab**: root motion, frame rate, looping and activity; adding,
   renaming, moving and removing sequences; blend grids; events, which are markers of the action.
+
+### Cloth
+
+*VTMB cloth*, in the *Object properties* of a mesh, has the *Cloth* box, a preset with its numbers,
+and the *Pin group*, the vertex group that holds the cloth to its bones. A part of the mesh needs
+both a pinned and a free vertex to move as cloth.
+
+- An import puts every vertex of a pin into the group. A pin can have several vertices, up to 0.1
+  units apart, and holds while any of them is in the group. To free it, take them all out: select
+  them with Box Select and X-Ray on. The export warns when one is left, unless you chose another pin
+  group since the import or the last export over the file.
+- You can separate a garment from its body, and join it back or into another model's mesh. A join
+  keeps only the cloth settings of the object you join into. A garment joined into an object that
+  has none gets those of its own file; joined into one that has some, it is written with those, and
+  the export warns about it.
+- A cloth made in Blender can be joined with an imported garment. A joined part with no pin stays
+  rigid, unless a face or a merged vertex connects it to the imported cloth, which the export warns
+  about.
+- Faces that the file draws rigidly stay rigid when you pin a vertex on them. To have them move,
+  separate them from the cloth into an object of their own.
 
 ### Bone sets
 
@@ -148,7 +173,8 @@ in *Edit > Preferences > Add-ons*, and check the fields in its preferences:
 - One UV map per mesh.
 - Textures with sides that are powers of two.
 - A collision solid is made of convex pieces, one for each loose part of the hull. A piece with a
-  dent in it can't be written. A prop uses only its first solid.
+  dent in it can't be written, and the export offers to fill the dent. A prop uses only its first
+  solid.
 - Hitboxes have no rotation. Eyeballs and cloth spheres and capsules have a single radius.
 - 15 cloth capsules and 16 cloth spheres drawn at once.
 - 20 knockbacks per sequence, and blend grids of up to 16 by 16.
@@ -170,8 +196,8 @@ the vertex count of such a mesh changes, it is written in the full layout, which
 - Pose parameters can't be added. A sequence can use any the model has.
 - Auto-layers, transition nodes, melee ranges, knockbacks and hit volumes of a sequence are shown
   and written, but have no buttons to edit them.
-- The *VTMB cloth* panel edits one cloth per model. A second one in an imported file is carried
-  over.
+- The *VTMB cloth* panel shows the first cloth of an object. A second one from an imported file is
+  written too; separate it into an object of its own to change its settings in the panel.
 - A bump map has no visible effect on cloth made with the addon.
 - When exporting onto an existing file, a bone can't become the child of a bone that comes later
   in that file's bone order. The export asks, and the bone keeps its old parent.

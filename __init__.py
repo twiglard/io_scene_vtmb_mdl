@@ -1954,8 +1954,8 @@ class IMPORT_OT_vtmb_mdl(bpy.types.Operator, ImportHelper):
         name="Collision", default=True,
         description="Read the .phy beside the model, or in the packs: one wire mesh per "
                     "solid, parented to its bone, each loose part one convex piece. An "
-                    "export writes an edited one back, refusing a part with a dent in it, "
-                    "drops the solid of a deleted one and adds one for a new one")
+                    "export writes an edited one back, asking about a part with a dent in "
+                    "it, drops the solid of a deleted one and adds one for a new one")
     with_anims: bpy.props.BoolProperty(
         name="Animations", default=True,
         description="Import animations as actions")
@@ -2336,7 +2336,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     "carries only a name and a directory list, so without the .vmt "
                     "nothing says which image the material means. An eye mesh's is the "
                     ".vmt it was imported with, $basetexture pointed at its image, and "
-                    "the export stops when there is none to copy. An existing .vmt is "
+                    "the export asks when there is none to copy. An existing .vmt is "
                     "never overwritten")
     write_tth: bpy.props.BoolProperty(
         name="Write .tth/.ttz for new materials", default=False,
@@ -2422,7 +2422,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         name="Shape keys as flexes", default=False,
         description="Rewrite each model's flexes from its shape keys -- the way to get a "
                     "facial morph authored in Blender into the file. Off keeps the "
-                    "file's own flex records. On, an unedited key "
+                    "file's own flex records, also on a piece separated from its mesh or "
+                    "joined back, and a vertex you added moves with none unless it is a "
+                    "copy of one of the file's. On, an unedited key "
                     "is written as the file had it, and an edited one is the scene's "
                     "morph entire and not a patch: a shape key holds coordinates, "
                     "so the normal delta each flex record also carries is recomputed from "
@@ -3227,8 +3229,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                                ", which " + drawn if drawn else ""))
         for name, why in mesh.get("unstamped") or ():
             self.report({"WARNING"}, "%s still numbers its vertices as the file did before "
-                                     "this export, since %s, so the next export will refuse "
-                                     "it: re-import it first" % (name, why))
+                                     "this export, since %s, so the next export can't match "
+                                     "it to the file: re-import it first" % (name, why))
         for name, ft in mesh.get("rebased") or ():
             self.report({"INFO"}, "%s keeps filetype %d: it is only shifted or scaled "
                                   "evenly, so its quantisation box moves with it and no "
@@ -4512,7 +4514,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                     "above, so nothing else says which image a material means. An "
                     "imported material's is a copy of the .vmt it was imported with, "
                     "$basetexture pointed at its image where that is written or was "
-                    "changed, and the export stops when an eye mesh has none to copy. An "
+                    "changed, and the export asks when an eye mesh has none to copy. An "
                     "existing .vmt is never overwritten")
     write_tth: bpy.props.BoolProperty(
         name="Write .tth/.ttz for every material", default=False,
@@ -4602,7 +4604,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                     "animations and sequences with one model of no mesh, as null.mdl and "
                     "9 of Troika's cinematic files are: an animation-only file, such as "
                     "the one a logic_choreographed_scene names as its Base Animation. The "
-                    "engine draws nothing of it. Unticked, the export stops. If a mesh "
+                    "engine draws nothing of it. Unticked, the export asks. If a mesh "
                     "should have been written, parent it to the armature or give it an "
                     "Armature modifier naming the armature")
     checksum: bpy.props.IntProperty(
@@ -4699,8 +4701,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             if keys:
                 _pair(box, "shape keys", "%d, written as flexes" % keys)
             if old:
-                _pair(box, "imported before 2026-10-15", "refused, a key may sum two "
-                      "steps: %s" % blender_export.listed(old), icon="ERROR")
+                _pair(box, "imported before 2026-10-15", "asked about, as a key may "
+                      "sum two steps: %s" % blender_export.listed(old), icon="ERROR")
             if eyes or mouth:
                 _pair(box, "face", "%d eyeball empt%s%s"
                       % (eyes, "y" if eyes == 1 else "ies", ", a mouth" if mouth else ""))
