@@ -118,6 +118,9 @@ DIGEST_KEY = "vtmb_mdl_sha256"
 # On an object whose Cloth box an export unticked, having written its model without cloth. The
 # box's own toggle takes it off.
 CLOTH_UNTICKED_KEY = "vtmb_cloth_unticked_by_export"
+# On an object that took over a joined object's model and has other Cloth settings than the
+# file has for that model, until an export writes them.
+OTHER_CLOTH_SETTINGS_KEY = "vtmb_cloth_settings_not_of_file"
 # True on each vertex of a cloth whose Cloth box the user had unticked when it was exported. A
 # join keeps it, while the joined object's own box is lost.
 BOX_OFF_ATTR = "vtmb_cloth_box_off"
@@ -3958,6 +3961,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
                        numbers.get(obj))
         if why is None:
             stamped.append(obj)
+            obj.pop(OTHER_CLOTH_SETTINGS_KEY, None)
             obj[DIGEST_KEY] = digest
             if own_id is not None:
                 obj[blender_import.IMPORT] = own_id
@@ -4273,6 +4277,8 @@ def _stamp_as_model(m, obj, gi, own):
         is_as_in_file &= _add_missing_cloth_settings(obj, c, verts, number, own)
         obj[cloth_mod.nth_cloth_name(HOME_PARTICLE_KEY, number)] = (
             blender_import.cloth_particle_stamps(mo, len(verts), nth))
+    if cloths and not is_as_in_file:
+        obj[OTHER_CLOTH_SETTINGS_KEY] = 1
     layer = uv_layer_of(obj)[0]
     if layer is not None and "vtmb_uv_layer" not in obj:
         obj["vtmb_uv_layer"] = layer.name
@@ -10637,11 +10643,12 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     cloth the particles are the file's, as `stamped_particles` has them, and so is each cloth
     object after the first, `nth` being `cloth.nth_cloth_name`'s.
 
-    {particles, pinned, rigid, meshes, numbers, flips}, `rigid` counting that part's vertices,
-    `meshes` the bound ones, `numbers` the `nth` of each cloth object made and `flips` the bit
-    per Blender vertex of a two-sided sheet, whose sides take opposite ones whatever Flip normals
-    says. None for an object with no vertex of the cloth left, or where the user answered to
-    write an ordinary mesh.
+    {particles, pinned, rigid, meshes, numbers, models, flips}, `rigid` counting that part's
+    vertices, `meshes` the bound ones, `numbers` the `nth` of each cloth object made, `models`
+    what `garments_with_other_settings` reads and `flips` the bit per Blender vertex of a
+    two-sided sheet, whose sides take opposite ones whatever Flip normals says. None for an
+    object with no vertex of the cloth left, or where the user answered to write an ordinary
+    mesh.
     """
     from . import blender_scratch as scratch_mod
     params = scratch_mod.cloth_params(obj, nth)
@@ -10840,18 +10847,98 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
             bind[k] = [None if q is None else (q, flips[base + j], q)
                        for j, q in enumerate(here)]
         base += len(run)
+    models = _models_of_cloth(obj, nth, [
+        vi for vi, p in zip(vertex, of) if index.get(p, -1) >= npin])
+    _sigma, slack, cscale = cloth_mod.resolve(preset, sigma, slack, cscale)
     extra, cl = d.bodyparts[bi].kids[mi].extra, cloth_mod.region(
         cloth_mod.pack(c), c.numparticles, bind)
     extra["cloth"] = cloth_mod.with_column(extra["cloth"], cl) if nth and extra.get("cloth") else cl
     out = {"particles": c.numparticles, "pinned": npin, "meshes": sorted(bind), "numbers": [nth],
            "rigid": sum(1 for j in set(j for t in corners for j in t) if of[j] not in index),
+           "models": [(nth, models, preset, cscale, slack, sigma, _bend_sigma(c))],
            "flips": dict(zip(vertex, flips)) if two_sided else None}
     more = (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
             if has_next else None)
     if more is not None:
         out["meshes"] = sorted({*bind, *more["meshes"]})
         out.update((key, out[key] + more[key]) for key in (
-            "particles", "pinned", "rigid", "numbers"))
+            "particles", "pinned", "rigid", "numbers", "models"))
+    return out
+
+
+def _bend_sigma(c):
+    """The highest sigma of the bend springs of the cloth `c`, which no mesh edge has."""
+    return max([(w0 - w1) / 2.0 for _a, _b, w0, w1, _r in c.springs[c.ns0:]] or [1.0])
+
+
+def _models_of_cloth(obj, nth, vertices):
+    """The `model_number` of each model that some of `vertices`, those on the free particles of
+    the `nth` cloth of `obj`, are from: several where garments of several models were joined."""
+    from . import blender_scratch as scratch_mod
+    me = obj.data
+    numbers, stamps = (scratch_mod._point_ints(me, name) for name in (
+        MODEL_ATTR, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth)))
+    if numbers is None or stamps is None:
+        return set()
+    averaged = scratch_mod.vertices_with_averaged_tags(me)
+    return {numbers[vi] for vi in vertices if stamps[vi] and vi not in averaged}
+
+
+def _cloth_settings_text(preset, scale, slack, sigmas, bend_sigma):
+    """`sigmas` is the lowest and highest where the object's own number replaces that of each
+    edge, else None."""
+    out = ["preset %s" % (preset or "None"), "scale %g" % scale]
+    if slack is not None:
+        out.append("slack %g" % slack)
+    if sigmas is None:
+        out.append("bending stiffness %g" % bend_sigma)
+    else:
+        low, high = ("%g" % x for x in sigmas)
+        out.append("stiffness %s" % (low if low == high else "%s to %s" % (low, high)))
+    return ", ".join(out)
+
+
+def garments_with_other_settings(obj, cloths, m=None):
+    """[(settings written, [(model name, its own settings)])] for each of `cloths`,
+    `author_cloth`'s "models", that holds garments of several models of which some have other
+    settings in their files. A model that no file at hand has with cloth is (None, None).
+    Those files are the donor `m` and the ones the scene's armatures came from."""
+    from . import blender_import
+    own, out = obj.data.get(MODEL_ATTR) or 0, []
+    sources = dict.fromkeys(o["vtmb_source"] for o in bpy.data.objects
+                            if o.type == "ARMATURE" and o.get("vtmb_source"))
+    for nth, models, preset, scale, slack, sigma, bend_sigma in cloths:
+        # The settings of `obj` are the user's for the model it was imported as.
+        left = set(models) if OTHER_CLOTH_SETTINGS_KEY in obj else models - {own}
+        if len(models) < 2:
+            continue
+        others = []
+        for source in (m, *sources):
+            if source is None or not left:
+                continue
+            try:
+                x = mdl_mod.Mdl(source) if isinstance(source, str) else source
+            except (OSError, ValueError):
+                continue
+            digest = mdl_digest(x.d)
+            for gi, (_bi, _mi, _bp, mo) in enumerate(mesh_mod.models_of(x)):
+                row0, number = [c for c in mo.cloths if c.row == 0], model_number(digest, gi)
+                if not row0 or number not in left:
+                    continue
+                left.remove(number)
+                c = row0[min(nth, len(row0) - 1)]
+                r = blender_import.stamp_cloth_settings({}, c, x.vertices(mo))
+                pairs = [(r.scale, scale), (r.slack, slack)] + (
+                    [(_bend_sigma(c), bend_sigma)] if sigma is None else
+                    [(r.sigma_min, sigma), (r.sigma, sigma)])
+                if any(a is not None and abs(a - b) > CLOTH_TOL for a, b in pairs):
+                    others.append((mo.name, _cloth_settings_text(
+                        r.preset, r.scale, r.slack,
+                        None if sigma is None else (r.sigma_min, r.sigma), _bend_sigma(c))))
+        others += [(None, None)] * len(left)
+        if others:
+            out.append((_cloth_settings_text(preset, scale, slack, None if sigma is None else
+                                             (sigma, sigma), bend_sigma), others))
     return out
 
 
@@ -10947,6 +11034,7 @@ def add_scene_cloth(d, m, source, numbering, revised, donor_faces, drops, append
         got = author_cloth(d, bi, mi, obj, origins, tris, unit)
         if got is not None:
             out.append(dict(got, object=obj, name=obj.name, model=model,
+                            other_settings=garments_with_other_settings(obj, got["models"], m),
                             redeal=set((bi, mi, kept[k]) for k in got["meshes"])))
     return out, left
 
@@ -17539,6 +17627,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "cloth_flexed": flexed_cloth_vertices(d, dest, data),
             "cloth_added": [(x["name"], x["model"], x["particles"], x["pinned"], x["rigid"])
                             for x in cloth_added], "cloth_not_added": cloth_not_added,
+            "joined_garments": [(x["name"], *row) for x in cloth_added
+                                for row in x["other_settings"]],
             "cloth_box_off": cloth_box_off,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],

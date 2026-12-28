@@ -1524,6 +1524,10 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
                                               [faces for _m, _v, faces in meshes], scale)
                 if got is not None:
                     cloths.append((obj.name, got["pinned"], got["particles"], got["rigid"]))
+                    if face is not None:
+                        face.setdefault("joined_garments", []).extend(
+                            (obj.name, *row) for row in export_mod.garments_with_other_settings(
+                                obj, got["models"]))
             elif cloth is not None:
                 places = set(tuple(round(c, 5) for c in v[0]) for v in cverts)
                 # A pin beside no free particle is unbound on all 1496 shipped ones.
@@ -3138,6 +3142,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "unskinned": unskinned, "dropped": dict(d.dropped),
             "cloths": cloths, "cloth_box_off": [
                 o.name for o in mesh_objs if has_cloth_with_box_off(o)],
+            "joined_garments": face.get("joined_garments") or [],
             "cloth_flexed": build_mod.flexed_cloth_vertices(
                 d, export_mod.vtx_mod.Vtx(path, vtx)),
             "stray_groups": stray, "stray_text": face["stray_text"],

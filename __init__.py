@@ -2219,6 +2219,17 @@ def _report_cloth_box_off(op, r):
                                "have it simulated" % name)
 
 
+def _report_joined_garments(op, r):
+    for name, written, others in r["joined_garments"]:
+        op.report({"WARNING"}, "%s: garments of several models are joined in it, and each of them "
+                               "gets its Cloth settings: %s. %s. If each should keep its own, "
+                               "separate the joined garment again and set them on it"
+                  % (name, written, ". ".join(
+                      "The settings of one of them can't be read" if model is None else
+                      "The file has other ones for model %r: %s" % (model, own)
+                      for model, own in others)))
+
+
 def _report_flexed_cloth(op, r):
     for model, stuck, moved in r.get("cloth_flexed") or ():
         op.report({"WARNING"}, "model %s: %d of the %d vertices its shape keys move are drawn "
@@ -3648,6 +3659,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             self.report({"WARNING"}, "%s: the Cloth box is on and no cloth is written, since "
                                      "%s" % (name, why))
         _report_cloth_box_off(self, r)
+        _report_joined_garments(self, r)
         _report_flexed_cloth(self, r)
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
@@ -4838,6 +4850,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                         % (name, npart, npin, "" if not nrigid else
                            "; %d vertices connected to no pinned one stay rigid" % nrigid))
         _report_cloth_box_off(self, r)
+        _report_joined_garments(self, r)
         _report_flexed_cloth(self, r)
         for name, copies in r.get("seams") or ():
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "
