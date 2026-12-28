@@ -17546,6 +17546,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "cloth_promoted": [], "cloth_rigid": [], "left_out_on_rebuild": [],
             "flexes": 0, "flex_records": 0, "flex_skipped": 0, "flex_refused": [],
             "flex_carried": [], "flex_gone": [], "flex_unkeyed": [], "flex_written": [],
+            "unsure_flexes": [],
             "flex_recomputed": [],
             "stray_groups": [], "stray_text": [], "bound_to_neighbours": 0,
             "dequantised": [], "rebased": [], "unstamped": [],
@@ -18205,6 +18206,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     if volume_centres is not None:
         scene["cloth_volumes_of_older_version"] = volume_centres.report(
             (is_in_place or bool(_written_copy)) and not is_written_elsewhere)
+    # Taken before `scene_stamps` puts the old properties back.
+    mesh["unsure_flexes"] = [text for name in mesh["flex_written"]
+                             for text in take_unsure_flex_texts(bpy.data.objects[name])]
     mesh["appended"] = [dict((k, v) for k, v in x.items()
                              if k not in ("object", "origins", "carry"))
                         for x in appended]

@@ -2220,12 +2220,6 @@ def _report_lost_key_windows(op, objs):
                       % (obj.name, blender_export.listed(lost), blender_export.listed(new)))
 
 
-def _report_unsure_flexes(op, objs):
-    for obj in objs:
-        for text in blender_export.take_unsure_flex_texts(obj):
-            op.report({"WARNING"}, text)
-
-
 def _report_normals_past_limit(op, rows):
     for name, num in rows:
         op.report({"WARNING"}, "%s was written with the imported normals. With the ones Blender "
@@ -3464,7 +3458,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "%s: the file's own vertex numbering could not be recovered -- %s -- so "
                         "the normals of these morphs were computed again: %s"
                         % (name, why, blender_export.listed(keys)))
-        _report_unsure_flexes(self, map(bpy.data.objects.get, mesh["flex_written"]))
+        for text in mesh["unsure_flexes"]:
+            self.report({"WARNING"}, text)
         if mesh.get("flex_carried"):
             n = len(mesh["flex_carried"])
             self.report({"INFO"},
@@ -4902,7 +4897,9 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_curves_of_renamed_bones(
             self, r["lost_curves"] + _lost_curves_of_actions_left_out(obj), r["unsure_curves"])
         _report_restored_normals(self, meshes)
-        _report_unsure_flexes(self, () if self.no_mesh else meshes)
+        for obj in () if self.no_mesh else meshes:
+            for text in blender_export.take_unsure_flex_texts(obj):
+                self.report({"WARNING"}, text)
         _report_placed(self, moved)
         _report_renamed_materials(self)
         _report_object_slots(self, meshes)
