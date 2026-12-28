@@ -1072,6 +1072,20 @@ def _report_placed(op, moved, mesh=None):
                                 "normals" % name)
 
 
+def _report_unsure_units(op, scale):
+    """Name the meshes that may stand at the armature's `scale` or at the file's size."""
+    for name, (unit, is_certain) in blender_export._units_by_object.items():
+        if is_certain:
+            continue
+        factor = 1.0 / scale if unit == 1.0 else scale
+        op.report({"WARNING"}, "The size of %s leaves open whether it is at the armature's scale "
+                               "of %g or at the file's size, and it was taken to be at %s. If "
+                               "the file has it at %g times the right size, scale it by %g in "
+                               "Object mode and export again"
+                  % (name, scale, "the file's size" if unit == 1.0 else "the armature's scale",
+                     1.0 / factor, factor))
+
+
 def _report_unfitted(op, names):
     """Name the actions `blender_export.lost_travel` answers for."""
     if not names:
@@ -3150,6 +3164,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         mesh = r["mesh"]
         _report_restored_normals(self, objs)
         _report_placed(self, moved, mesh)
+        _report_unsure_units(self, arm_scale)
         if not r.get("only_animations"):
             _report_renamed_materials(self)
             _report_object_slots(self, objs)

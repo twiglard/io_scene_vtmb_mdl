@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import random
+import statistics
 import struct
 import tempfile
 import types
@@ -164,6 +165,8 @@ COPY_BONE_NAMES_KEY = "vtmb_bone_names_in_copies"
 IMPORTED_BONES_KEY = "vtmb_imported_bones"
 # The 4x4, row by row, an in-place export wrote the object's model into the file through.
 PLACEMENT_KEY = "vtmb_placement"
+# The armature's scale, by which an in-place export divided the mesh of a file's model.
+DIVISOR_KEY = "vtmb_divisor"
 # `_restore_applied_normals`' counts, on a mesh whose restore no export has reported yet. An
 # export that stops at a question has already restored the normals.
 RESTORED_KEY = "vtmb_restored_normals"
@@ -216,6 +219,8 @@ _unwritten_files = {}
 _scene_mesh_by_object = {}
 # {object pointer: `_normals_not_set` of its mesh as the scene has it} during `placed`.
 _normals_by_object = {}
+# {name of a file's mesh object: `_unit_of_mesh`'s answer} from the last `placed`.
+_units_by_object = {}
 # {object pointer: `slot_faces` of its mesh} from before `placed` moved the mesh.
 _slot_faces_by_object = {}
 # {mesh pointer: (the import's normals, `_live_normals`, `_vertices_off_by_rounding`)} from
@@ -3429,24 +3434,66 @@ def _show_normals(me, normals):
     me.update()
 
 
+def _edge_ratio(me, rel, was):
+    """The median, over the edges of `me` between two tagged vertices, of the edge's length
+    through the 4x4 `rel`, None for no move, over the distance their positions have in the flat
+    list `was`. None without such an edge."""
+    from . import blender_scratch as scratch_mod
+    tags = scratch_mod.stamped_tags(me)
+    if tags is None:
+        return None
+    co = [v.co if rel is None else rel @ v.co for v in me.vertices]
+    was = [mathutils.Vector(was[i:i + 3]) for i in range(0, len(was), 3)]
+    lengths = [((co[a] - co[b]).length, (was[tags[a]] - was[tags[b]]).length)
+               for a, b in (e.vertices for e in me.edges)
+               if 0 <= min(tags[a], tags[b]) and max(tags[a], tags[b]) < len(was)]
+    ratios = [x / y for x, y in lengths if x and y]
+    return statistics.median(ratios) if ratios else None
+
+
+def _nearer_unit(ratio, scale):
+    """(1.0 or `scale`, whichever `ratio` is nearer to, whether it is nearer by far)."""
+    off, off_scale = abs(math.log(ratio)), abs(math.log(ratio / scale))
+    return (scale if off_scale < off else 1.0,
+            3.0 * min(off, off_scale) <= max(off, off_scale))
+
+
+def _unit_of_mesh(obj, rel, in_file, scale):
+    """(the length one unit of the file has in `obj`'s mesh as `rel` places it, 1.0 or the
+    armature's `scale`, whether that is certain). `in_file` has the model's positions. An
+    imported mesh keeps the file's size until the user scales it."""
+    if scale == 1.0 or not obj.data.vertices:
+        return 1.0, True
+    if obj.get("vtmb_appended") or obj.get(DIVISOR_KEY) == scale:
+        return scale, True
+    held = obj.get(PLACEMENT_KEY)
+    if held is not None:
+        held = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
+    now, was = (1.0 if x is None else abs(x.to_3x3().determinant()) ** (1.0 / 3.0)
+                for x in (rel, held))
+    if any(abs(x / scale - 1.0) <= 1e-5 for x in (now, now / (was or 1.0))):
+        return scale, True
+    ratio = _edge_ratio(obj.data, rel, in_file)
+    if ratio is not None:
+        return _nearer_unit(ratio, scale)
+    now, was = (max((max(c) - min(c) for c in zip(*points)), default=0.0) for points in (
+        [v.co if rel is None else rel @ v.co for v in obj.data.vertices],
+        [in_file[i:i + 3] for i in range(0, len(in_file), 3)]))
+    return (_nearer_unit(now / was, scale)[0] if now and was else scale), False
+
+
+def _divided_placement(rel, unit):
+    """The 4x4 of `rel`, a 4x4 or None for no move, followed by a division by `unit`."""
+    if unit == 1.0:
+        return rel
+    by, rel = mathutils.Matrix.Scale(1.0 / unit, 4), rel or mathutils.Matrix()
+    return by @ rel if is_moved_from(by, rel) else None
+
+
 def _placement_in_file_units(obj, rel, in_file, scale):
     """`rel`, `placement_on`'s for the object of a file's model, also divided by the armature's
-    `scale` where the mesh stands at that scale. An imported mesh keeps the file's size until the
-    user scales it, so its size beside `in_file`, the model's positions, tells which."""
-    if scale == 1.0:
-        return rel
-
-    def radius(points):
-        mean = sum(points, mathutils.Vector()) / max(1, len(points))
-        return max(((p - mean).length for p in points), default=0.0)
-
-    was = radius([mathutils.Vector(in_file[i:i + 3]) for i in range(0, len(in_file), 3)])
-    now = radius([v.co if rel is None else rel @ v.co for v in obj.data.vertices])
-    if not was or not now or (
-            abs(math.log(now / was / scale)) >= abs(math.log(now / was))):
-        return rel
-    unit, rel = mathutils.Matrix.Scale(1.0 / scale, 4), rel or mathutils.Matrix()
-    return unit @ rel if is_moved_from(unit, rel) else None
+    `scale` where the mesh stands at that scale. `in_file` has the model's positions."""
+    return _divided_placement(rel, _unit_of_mesh(obj, rel, in_file, scale)[0])
 
 
 @contextlib.contextmanager
@@ -3465,21 +3512,30 @@ def placed(objs, arm_obj, fields=("positions", "normals"), m=None, scale=1.0):
     what the export writes of a mesh, a mirror needing both positions and normals. Without
     positions every move is made on a copy, `_mesh_at_file_placement` reading the original.
     A mesh with `_normals_not_set` is replaced by a copy that shows them, but not a new model's.
-    The meshes of the donor `m`'s models are also divided by `scale`, the armature's.
+    The meshes of the donor `m`'s models that stand at `scale`, the armature's, are also
+    divided by it.
     """
     written = {o.as_pointer() for o in objs}
     in_file = {} if m is None or scale == 1.0 else {
         o.as_pointer(): _flat_positions(m, *key) for key, o in mesh_objects(m, m.path).items()}
     todo, moved_as_copy, of_new_models = [], set(), _objects_of_new_models(objs)
     _normals_by_object.clear()
+    _units_by_object.clear()
+
+    def in_file_units(obj, rel):
+        at = in_file.get(obj.as_pointer())
+        if at is None:
+            return rel
+        _units_by_object[obj.name] = _unit_of_mesh(obj, rel, at, scale)
+        return _divided_placement(rel, _units_by_object[obj.name][0])
+
     for obj in objs:
         _take_applied_transform(obj)
         # A part cut out of a copy shows other normals along the cut than the file's model has.
         _normals_by_object[obj.as_pointer()] = (
             {} if obj.as_pointer() in of_new_models else _normals_not_set(obj, fields))
-        rel = in_scene = placement_on(arm_obj, obj)
-        if obj.as_pointer() in in_file:
-            rel = _placement_in_file_units(obj, rel, in_file[obj.as_pointer()], scale)
+        in_scene = placement_on(arm_obj, obj)
+        rel = in_file_units(obj, in_scene)
         if rel is None:
             continue
         if rel.determinant() < 0:
@@ -4012,6 +4068,10 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
                 obj[blender_import.IMPORT] = own_id
             if "positions" in wrote:
                 obj.pop(PLACEMENT_KEY, None)
+                obj.pop(DIVISOR_KEY, None)
+                divisor = _units_by_object.get(obj.name, (1.0, True))[0]
+                if divisor != 1.0:
+                    obj[DIVISOR_KEY] = divisor
                 held = matrix
                 if unit != 1.0:
                     held = mathutils.Matrix.Scale(1.0 / unit, 4) @ mathutils.Matrix(
@@ -4021,12 +4081,13 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
             for twin in _unwritten_twins(obj, objs):
                 particles = {key for o in (obj, twin) for key in o.keys()
                              if key.startswith(HOME_PARTICLE_KEY)}
-                for key in (DIGEST_KEY, PLACEMENT_KEY, "vtmb_meshes", "vtmb_eye_slots",
-                            "vtmb_filetype", "vtmb_orig_co", HOME_UV_KEY, *particles):
+                for key in (DIGEST_KEY, PLACEMENT_KEY, DIVISOR_KEY, "vtmb_meshes",
+                            "vtmb_eye_slots", "vtmb_filetype", "vtmb_orig_co", HOME_UV_KEY,
+                            *particles):
                     twin.pop(key, None)
                     if key in obj:
                         got = obj[key]
-                        twin[key] = got if isinstance(got, (str, int)) else [
+                        twin[key] = got if isinstance(got, (str, int, float)) else [
                             list(x) if hasattr(x, "__len__") else x for x in got]
                 if matrix is not None and "vtmb_orig_co" in twin:
                     twin["vtmb_orig_co"] = _moved_points(
@@ -4335,7 +4396,7 @@ def _stamp_as_model(m, obj, gi, own):
             for k, x in enumerate(obj.get("vtmb_skinrefs") or ())}
     refs.update(zip(slots, (x.material for x in mo.meshes)))
     eyes = [[slot, x.materialparam] for slot, x in zip(slots, mo.meshes) if x.materialtype == 1]
-    for key in ["vtmb_appended", "vtmb_eye_slots", "vtmb_skinrefs", PLACEMENT_KEY,
+    for key in ["vtmb_appended", "vtmb_eye_slots", "vtmb_skinrefs", PLACEMENT_KEY, DIVISOR_KEY,
                 *(k for k in obj.keys() if k.startswith(HOME_PARTICLE_KEY))]:
         obj.pop(key, None)
     obj["vtmb_index"], obj["vtmb_filetype"], obj[DIGEST_KEY] = gi, mo.filetype, digest
@@ -4348,6 +4409,7 @@ def _stamp_as_model(m, obj, gi, own):
     stamp_slots(obj)
     home, rel = [c for v in verts for c in v.pos], placement_on(arm_obj, obj)
     if unit != 1.0:
+        obj[DIVISOR_KEY] = unit
         rel = mathutils.Matrix.Scale(1.0 / unit, 4) @ (rel or mathutils.Matrix())
     if rel is not None and rel.determinant():
         home = _moved_points(rel.inverted(), home)
