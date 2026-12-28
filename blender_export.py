@@ -6913,6 +6913,12 @@ def prestamp_flexes(obj):
     return obj.get("vtmb_flex_names") is not None and obj.get("vtmb_flex_descs") is None
 
 
+def has_scene_numbering(obj):
+    """Whether the file has the vertices of `obj`'s model in the scene's order: an export added
+    the model, or found no vertex in the scene with a number of the file's."""
+    return bool(obj.get("vtmb_appended")) or obj.get("vtmb_orig_co") is None
+
+
 def _summed_keys(name):
     return ("%s was imported before 2026-10-15, when a morph the file draws in steps, each "
             "over its own flex weight range, was summed into one shape key, and nothing in "
@@ -17317,7 +17323,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                         off_bone0(obj, mo, bone_index)
                                         if "weights" in mesh_fields else 0))
         tri = donor_faces.get((bi, mi))
-        rewritten = write_flexes and bool(obj.get("vtmb_appended")) and has_shape_keys(obj)
+        rewritten = write_flexes and has_scene_numbering(obj) and has_shape_keys(obj)
         rebuilt = rebuild_cell(
             d, obj, bi, mi, bone_index, mesh_fields,
             list(tri.elements()) if tri else None, place=place_of.get((bi, mi)),
@@ -17356,8 +17362,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["rebuilt"].append((obj.name, was, now))
         reskinned.add((bi, mi))
         mesh["unskinned"] += unskinned if skin_counted(mo) else 0
-        # An appended model has the scene's numbering, so it loses only what a question names.
-        if not kept and ("left_out" in edits or not obj.get("vtmb_appended")):
+        # A model with the scene's numbering loses only what a question names.
+        if not kept and ("left_out" in edits or not has_scene_numbering(obj)):
             mesh["renumbered"] += 1
         # Same meaning as the in-place path's, so they share the report line.
         mesh["normals"] += edits["normals"]
@@ -17515,6 +17521,13 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if obj is None or (bi, mi) in flexes_left_out | emptied | kept_models:
                 continue
             if any(row[1:3] == (bi, mi) for row in flexes_by_origin):
+                continue
+            if (has_scene_numbering(obj) and has_shape_keys(obj)
+                    and (bi, mi) not in numbering and (bi, mi) not in held_of):
+                build_mod.clear_flexes(d, bi, mi)
+                ends = list(itertools.accumulate(struct.unpack_from("<i", x.raw, 0x08)[0]
+                                                 for x in d.bodyparts[bi].kids[mi].kids))
+                flexes_by_origin.append((obj, bi, mi, list(map(range, [0] + ends, ends))))
                 continue
             with (_mesh_at_file_placement(obj, held_of[bi, mi])
                   if (bi, mi) in held_of and (bi, mi) in cells else contextlib.nullcontext()):
