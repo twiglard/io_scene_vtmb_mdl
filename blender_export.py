@@ -3857,8 +3857,9 @@ def _unwritten_twins(obj, objs):
 
 def _drop_vertex_tags(obj):
     """Leave `identity_map` nothing to number `obj` by. On a mesh another object shares the
-    tags stay, since they number that one's model, and `obj` loses the positions they need."""
-    if _mesh_sharers(obj):
+    tags stay, since they number that one's model, and `obj` loses the positions they need. So
+    they do on a linked mesh, which no script can change."""
+    if _mesh_sharers(obj) or _scene_mesh(obj).library is not None:
         obj.pop("vtmb_orig_co", None)
         return
     attributes = _scene_mesh(obj).attributes
@@ -4038,6 +4039,20 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
     return left
 
 
+def _has_numbers_of(me, mo, own, numbers):
+    """Whether the stamps on `me` already number its vertices and its cloths' particles as the
+    model `mo` does. `own` is {vertex: its number in `mo`}, and `numbers` the `nth` in the scene
+    of each cloth object of `mo`."""
+    from . import blender_import
+    from . import blender_scratch as scratch_mod
+    stamps = [("vtmb_orig", range(mo.numvertices))] + [
+        (cloth_mod.nth_cloth_name("vtmb_cloth_particle", number),
+         blender_import.cloth_particle_stamps(mo, mo.numvertices, nth))
+        for nth, number in enumerate(numbers)]
+    return all(have is None or all(have[vi] == want[j] for vi, j in own.items())
+               for name, want in stamps for have in [scratch_mod._point_ints(me, name)])
+
+
 def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest,
              numbers=None, is_cloth_written=True):
     """None once `obj` carries an import's stamps of `w`'s model `mo`, else why not. A
@@ -4052,6 +4067,10 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     me, moved = _scene_mesh(obj), _vertices_off_home(obj)[1]
     if mo is None:
         return "the file as written has no model for it"
+    is_linked = me.library is not None
+    cannot_write = is_linked and "its mesh %r is linked from %s, which an export can't change" % (
+        me.name, os.path.basename(me.library.filepath))
+    first = first and not is_linked
     verts = w.vertices(mo)
     counts = [x.numvertices for x in mo.meshes]
     spec = obj.get("vtmb_meshes")
@@ -4073,6 +4092,8 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         if spec is not None and [int(n) for _s, n in spec] != counts:
             return "the vertices it had per material slot at import differ from the file's"
         own = {b: j for j, b in ident.items() if j < len(verts)}
+        if is_linked and not _has_numbers_of(me, mo, own, numbers):
+            return cannot_write
     else:
         origins, carry, new_slots = runs
         kept = [k for k in range(len(origins)) if k not in dropped]
@@ -4084,6 +4105,9 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         for j, (b, _home) in enumerate(flat):
             if b is not None:
                 own.setdefault(b, j)
+        if (is_linked and any(carry[k] is not None for k in kept)
+                and not _has_numbers_of(me, mo, own, numbers)):
+            return cannot_write
         if spec is not None and len(spec) + len(new_slots) == len(origins):
             stamped = [int(slot) for slot, _n in spec] + _stamp_added_slots(obj, new_slots)
             rows = [[stamped[k], n] for k, n in zip(kept, counts)]

@@ -3232,7 +3232,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, why in mesh.get("unstamped") or ():
             self.report({"WARNING"}, "%s still numbers its vertices as the file did before "
                                      "this export, since %s, so the next export can't match "
-                                     "it to the file: re-import it first" % (name, why))
+                                     "it to the file: re-import it first%s" % (
+                                         name, why, ". An edited mesh keeps its numbering only "
+                                         "where it is made local before the export, or edited "
+                                         "and exported in its library file"
+                                         if bpy.data.objects[name].data.library else ""))
         for name, ft in mesh.get("rebased") or ():
             self.report({"INFO"}, "%s keeps filetype %d: it is only shifted or scaled "
                                   "evenly, so its quantisation box moves with it and no "
