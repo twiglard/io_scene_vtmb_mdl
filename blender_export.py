@@ -3429,8 +3429,28 @@ def _show_normals(me, normals):
     me.update()
 
 
+def _placement_in_file_units(obj, rel, in_file, scale):
+    """`rel`, `placement_on`'s for the object of a file's model, also divided by the armature's
+    `scale` where the mesh stands at that scale. An imported mesh keeps the file's size until the
+    user scales it, so its size beside `in_file`, the model's positions, tells which."""
+    if scale == 1.0:
+        return rel
+
+    def radius(points):
+        mean = sum(points, mathutils.Vector()) / max(1, len(points))
+        return max(((p - mean).length for p in points), default=0.0)
+
+    was = radius([mathutils.Vector(in_file[i:i + 3]) for i in range(0, len(in_file), 3)])
+    now = radius([v.co if rel is None else rel @ v.co for v in obj.data.vertices])
+    if not was or not now or (
+            abs(math.log(now / was / scale)) >= abs(math.log(now / was))):
+        return rel
+    unit, rel = mathutils.Matrix.Scale(1.0 / scale, 4), rel or mathutils.Matrix()
+    return unit @ rel if is_moved_from(unit, rel) else None
+
+
 @contextlib.contextmanager
-def placed(objs, arm_obj, fields=("positions", "normals")):
+def placed(objs, arm_obj, fields=("positions", "normals"), m=None, scale=1.0):
     """Each mesh object's transform relative to the armature, baked into its vertices, shape
     keys and normals for one export, then the saved arrays written back.
 
@@ -3445,8 +3465,11 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
     what the export writes of a mesh, a mirror needing both positions and normals. Without
     positions every move is made on a copy, `_mesh_at_file_placement` reading the original.
     A mesh with `_normals_not_set` is replaced by a copy that shows them, but not a new model's.
+    The meshes of the donor `m`'s models are also divided by `scale`, the armature's.
     """
     written = {o.as_pointer() for o in objs}
+    in_file = {} if m is None or scale == 1.0 else {
+        o.as_pointer(): _flat_positions(m, *key) for key, o in mesh_objects(m, m.path).items()}
     todo, moved_as_copy, of_new_models = [], set(), _objects_of_new_models(objs)
     _normals_by_object.clear()
     for obj in objs:
@@ -3454,7 +3477,9 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
         # A part cut out of a copy shows other normals along the cut than the file's model has.
         _normals_by_object[obj.as_pointer()] = (
             {} if obj.as_pointer() in of_new_models else _normals_not_set(obj, fields))
-        rel = placement_on(arm_obj, obj)
+        rel = in_scene = placement_on(arm_obj, obj)
+        if obj.as_pointer() in in_file:
+            rel = _placement_in_file_units(obj, rel, in_file[obj.as_pointer()], scale)
         if rel is None:
             continue
         if rel.determinant() < 0:
@@ -3497,9 +3522,10 @@ def placed(objs, arm_obj, fields=("positions", "normals")):
         stretched = _has_nonuniform_scale(rel)
         if obj.data.has_custom_normals or "positions" not in fields:
             moved_as_copy.add(obj.as_pointer())
-        lin = rel.to_3x3()
+        lin = (in_scene or mathutils.Matrix()).to_3x3()
         todo.append((obj, rel, {
             "object": obj.name,
+            "is_moved": in_scene is not None,
             "matrix": tuple(tuple(rel[r][c] for c in range(4)) for r in range(4)),
             "offset": tuple(rel.translation),
             "turned": any(abs(lin[r][c] - (r == c)) > PLACED_TOL
@@ -3629,6 +3655,11 @@ def _move_since_file(obj, matrix, m, model):
     if num_vertices_in_place(move) < num_vertices_in_place(now if matrix else None):
         return matrix
     return None if move is None else tuple(tuple(row) for row in move)
+
+
+def _flat_positions(m, bi, mi):
+    """The x, y, z of each vertex of a model of `m`, in turn."""
+    return [c for v in m.vertices(m.bodyparts[bi].models[mi]) for c in v.pos]
 
 
 def _moved_points(m, flat):
@@ -3980,8 +4011,12 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
                 obj[blender_import.IMPORT] = own_id
             if "positions" in wrote:
                 obj.pop(PLACEMENT_KEY, None)
-                if obj.name in placed:
-                    obj[PLACEMENT_KEY] = [c for row in placed[obj.name] for c in row]
+                held = matrix
+                if unit != 1.0:
+                    held = mathutils.Matrix.Scale(1.0 / unit, 4) @ mathutils.Matrix(
+                        held or mathutils.Matrix())
+                if held is not None:
+                    obj[PLACEMENT_KEY] = [c for row in held for c in row]
             for twin in _unwritten_twins(obj, objs):
                 particles = {key for o in (obj, twin) for key in o.keys()
                              if key.startswith(HOME_PARTICLE_KEY)}
@@ -4287,7 +4322,9 @@ def _stamp_as_model(m, obj, gi, own):
     if all(slot in refs for slot in range(len(me.materials))):
         obj["vtmb_skinrefs"] = [refs[slot] for slot in range(len(me.materials))]
     stamp_slots(obj)
-    home, rel = [c * unit for v in verts for c in v.pos], placement_on(arm_obj, obj)
+    home, rel = [c for v in verts for c in v.pos], placement_on(arm_obj, obj)
+    if unit != 1.0:
+        rel = mathutils.Matrix.Scale(1.0 / unit, 4) @ (rel or mathutils.Matrix())
     if rel is not None and rel.determinant():
         home = _moved_points(rel.inverted(), home)
         obj[PLACEMENT_KEY] = [c for row in rel for c in row]
@@ -7255,7 +7292,8 @@ def edited_meshes(arm_obj, scale, content):
     for (bi, mi), obj in mesh_objects(m, own).items():
         mo, held = m.bodyparts[bi].models[mi], obj.get(PLACEMENT_KEY)
         held = None if held is None else list(held)
-        now = placement_on(arm_obj, obj) or mathutils.Matrix()
+        now = _placement_in_file_units(obj, placement_on(arm_obj, obj), _flat_positions(
+            m, bi, mi), scale) or mathutils.Matrix()
         was = (mathutils.Matrix() if held is None
                else mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)]))
         if obj.name in stale or any(abs(a - b) > PLACED_TOL for x, y in zip(now, was)
@@ -7263,7 +7301,7 @@ def edited_meshes(arm_obj, scale, content):
             continue
         if not (_must_rebuild(obj, mo, mesh_mod.supported(mo.filetype, mesh_mod.FIELDS)[0],
                               donor_faces.get((bi, mi)), None, donor_meshes.get((bi, mi)))
-                or edits_left_out(d, m, bi, mi, obj, (), False, held, arm_obj, scale, False)):
+                or edits_left_out(d, m, bi, mi, obj, (), False, held, arm_obj, 1.0, False)):
             out.discard(obj.name)
     return sorted(out)
 
@@ -15024,6 +15062,7 @@ def has_moved_geometry(arm_obj, obj):
     if held is not None:
         home = _moved_points(mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)]),
                              list(home))
+    rel = _placement_in_file_units(obj, rel, home, float(arm_obj.get("vtmb_scale", 1.0) or 1.0))
     co = _mesh_co(obj.data)
     if rel is not None:
         co = _moved_points(rel, co)
@@ -17248,8 +17287,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         elif place and (obj.name in placed or "positions" in mesh_fields or (bi, mi) in rebuild):
             # The file gets the move with the vertices, so it is taken off the mesh.
             held = [x for row in mathutils.Matrix(place).inverted_safe() for x in row]
+        # `placed` leaves the mesh of a file's model in the file's units, as below.
         left = edits_left_out(d, m, bi, mi, obj, mesh_fields, write_flexes, held, arm_obj,
-                              scale, (bi, mi) in rebuild,
+                              1.0, (bi, mi) in rebuild,
                               {*eye_drops.get((bi, mi), ()), *eyes_from_file.get((bi, mi), ())},
                               flexed)
         if left:
@@ -17381,7 +17421,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if "cloth_map" in edits:
             cloth_maps[(bi, mi)] = edits["cloth_map"]
         numbering[(bi, mi)] = (edits["origins"], edits["carry"], [x[1:3] for x in new])
-        of_joined = flexes_of_other_models(obj.data, flexed, scale, obj.data.get(MODEL_ATTR))
+        of_joined = flexes_of_other_models(obj.data, flexed, 1.0, obj.data.get(MODEL_ATTR))
         edits["emptied_flexes"] += of_joined
         flex_sources[(bi, mi)] = (edits["carry"], edits["copied"], edits["emptied_flexes"])
         if rewritten and all(x is None for x in edits["carry"]):
@@ -17533,7 +17573,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             with (_mesh_at_file_placement(obj, held_of[bi, mi])
                   if (bi, mi) in held_of and (bi, mi) in cells else contextlib.nullcontext()):
                 k, r, skipped, why, two = shape_key_flexes(
-                    d, obj, bi, mi, scale, numbering.get((bi, mi), ((),))[0],
+                    d, obj, bi, mi, 1.0, numbering.get((bi, mi), ((),))[0],
                     set(drops.get((bi, mi), ())) | eyes_from_file.get((bi, mi), set()),
                     *flex_sources.get((bi, mi), ()))
             mesh["flex_carried"].extend(two["carried"])
@@ -17545,12 +17585,12 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["flex_skipped"] += skipped
             if why:
                 mesh["flex_refused"].append((obj.name, why))
-        for obj, bi, mi, origins in flexes_by_origin + [
-                (x["object"], x["bodypart"], 0, x["origins"]) for x in appended]:
+        for obj, bi, mi, origins, unit in [(*x, 1.0) for x in flexes_by_origin] + [
+                (x["object"], x["bodypart"], 0, x["origins"], scale) for x in appended]:
             if (bi, mi) not in emptied:
                 k, r, carried = scratch_mod.add_mesh_flexes(
-                    d, obj, bi, origins, scale, mi,
-                    flexes_of_other_models(obj.data, flexed, scale))
+                    d, obj, bi, origins, unit, mi,
+                    flexes_of_other_models(obj.data, flexed, unit))
                 mesh["flex_carried"].extend(carried)
                 mesh["flexes"] += k
                 mesh["flex_records"] += r

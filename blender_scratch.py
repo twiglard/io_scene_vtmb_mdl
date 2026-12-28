@@ -3161,7 +3161,7 @@ def scene_hull(arm_obj, scale=1.0, can_ask=True):
             typed.get(mdl_mod.HDR_HULL_MAX, HULL_DEFAULT[1]))
 
 
-def fit_hull(mesh_objs, scale=1.0, arm_obj=None):
+def fit_hull(mesh_objs, scale=1.0, arm_obj=None, in_file=()):
     """(min, max) over every vertex handed in, in file units, or None when there are none.
 
     A starting point and not a truth: @180/@192 is the movement hull the .qc's `$bbox`
@@ -3170,13 +3170,14 @@ def fit_hull(mesh_objs, scale=1.0, arm_obj=None):
     Mesh-local like `split_mesh`: both operators call it inside `placed`, which bakes the
     object transform in first. A dialog's `draw` may not write a mesh, so it passes the
     armature instead and each `co` goes through the matrix `placed` would apply.
+    `in_file` holds the objects that `placed` left in file units.
     """
     lo = hi = None
     for obj in mesh_objs:
         rel = None if arm_obj is None else export_mod.placement_on(arm_obj, obj)
         for v in obj.data.vertices:
             co = v.co if rel is None else rel @ v.co
-            p = [co[c] / scale for c in range(3)]
+            p = [co[c] / (1.0 if obj in in_file else scale) for c in range(3)]
             if lo is None:
                 lo, hi = list(p), list(p)
                 continue

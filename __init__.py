@@ -1038,7 +1038,7 @@ def _report_placed(op, moved, mesh=None):
         rebuilt | {row["name"] for row in mesh.get("appended") or ()}
     for row in moved:
         name = row["object"]
-        if mesh and name in mesh["placed_as_in_file"]:
+        if not row["is_moved"] or mesh and name in mesh["placed_as_in_file"]:
             continue
         has_normals = name in whole or "normals" in mesh["fields"]
         if name not in whole and "positions" not in mesh["fields"]:
@@ -3057,7 +3057,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     root_motion=self.root_motion,
                     root_motion_in_keys=self.root_motion_in_keys, actions=into_includes)
             one = target not in (ALL, NONE)
-            with blender_export.placed(objs, obj, _mesh_fields(self)) as moved:
+            in_file = {*blender_export.mesh_objects(m, src).values()}
+            with blender_export.placed(objs, obj, _mesh_fields(self), m, arm_scale) as moved:
                 r = blender_export.export_actions(
                     context, obj, src, self.filepath, actions, scale=arm_scale,
                     before_write=vet,
@@ -3079,8 +3080,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     cdtexture=self.cdtexture or None,
                     includes=(blender_export.chain_to_write(obj, m) if self.options.is_invoke
                               else None),
-                    hull=(blender_scratch.fit_hull(objs, arm_scale) if self.fit_hull
-                          else None),
+                    hull=(blender_scratch.fit_hull(objs, arm_scale, in_file=in_file)
+                          if self.fit_hull else None),
                     frame_start=context.scene.frame_start if self.use_range and one else None,
                     frame_end=context.scene.frame_end if self.use_range and one else None,
                     content=content, mismatched_vtx=self.mismatched_vtx.lower(),
