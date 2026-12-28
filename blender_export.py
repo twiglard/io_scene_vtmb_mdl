@@ -3458,13 +3458,14 @@ def _nearer_unit(ratio, scale):
             3.0 * min(off, off_scale) <= max(off, off_scale))
 
 
-def _unit_of_mesh(obj, rel, in_file, scale):
+def _unit_of_mesh(obj, rel, in_file, scale, is_recorded=True):
     """(the length one unit of the file has in `obj`'s mesh as `rel` places it, 1.0 or the
     armature's `scale`, whether that is certain). `in_file` has the model's positions. An
-    imported mesh keeps the file's size until the user scales it."""
+    imported mesh keeps the file's size until the user scales it. Without `is_recorded`,
+    DIVISOR_KEY, which is for the mesh where its object stands, doesn't count."""
     if scale == 1.0 or not obj.data.vertices:
         return 1.0, True
-    if obj.get("vtmb_appended") or obj.get(DIVISOR_KEY) == scale:
+    if obj.get("vtmb_appended") or is_recorded and obj.get(DIVISOR_KEY) == scale:
         return scale, True
     held = obj.get(PLACEMENT_KEY)
     if held is not None:
@@ -3522,11 +3523,11 @@ def placed(objs, arm_obj, fields=("positions", "normals"), m=None, scale=1.0):
     _normals_by_object.clear()
     _units_by_object.clear()
 
-    def in_file_units(obj, rel):
+    def in_file_units(obj, rel, is_recorded=True):
         at = in_file.get(obj.as_pointer())
         if at is None:
             return rel
-        _units_by_object[obj.name] = _unit_of_mesh(obj, rel, at, scale)
+        _units_by_object[obj.name] = _unit_of_mesh(obj, rel, at, scale, is_recorded)
         return _divided_placement(rel, _units_by_object[obj.name][0])
 
     for obj in objs:
@@ -3556,14 +3557,17 @@ def placed(objs, arm_obj, fields=("positions", "normals"), m=None, scale=1.0):
                    "%s has a negative scale in Object mode, which would turn its faces inside "
                    "out in the file%s" % (obj.name, way_out),
                    choices) == "local":
-                continue
-            moved_as_copy.add(obj.as_pointer())
+                rel, in_scene = in_file_units(obj, None, False), None
+            else:
+                moved_as_copy.add(obj.as_pointer())
         # The claimants a pick left out are not written, so moving their mesh moves nothing
         # in the file.
         picked = obj.as_pointer() in picked_model_objects
         users = [o.name for o in bpy.data.objects if o.data is obj.data and o is not obj
                  and (o.as_pointer() in written or not picked)]
         if users:
+            moved_as_copy.add(obj.as_pointer())
+        if users and in_scene is not None:
             if ask("moved_mesh_shared", obj.name,
                    "%s is moved in Object mode and shares its mesh with %s, so writing it "
                    "where it stands would move the other as well"
@@ -3573,8 +3577,9 @@ def placed(objs, arm_obj, fields=("positions", "normals"), m=None, scale=1.0):
                      "%s is written where the viewport draws it, the move leaves %s as it is, "
                      "and the rest is written as the scene has it. The objects still share the "
                      "mesh in the scene" % (obj.name, listed(users)))]) == "local":
-                continue
-            moved_as_copy.add(obj.as_pointer())
+                rel, in_scene = in_file_units(obj, None, False), None
+        if rel is None:
+            continue
         stretched = _has_nonuniform_scale(rel)
         if obj.data.has_custom_normals or "positions" not in fields:
             moved_as_copy.add(obj.as_pointer())
