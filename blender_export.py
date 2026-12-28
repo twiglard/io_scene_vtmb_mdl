@@ -16008,7 +16008,7 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
             v = o.get("vtmb_phy_" + key)
             return float(v) if v is not None else default
 
-        name = str(o.get("vtmb_phy_name") or "%s_phy" % (plain_text(stem) or "model"))
+        name = str(o.get("vtmb_phy_name") or "%s_phy" % (plain_text(stem, True) or "model"))
         solid = {"name": name, "origin": (0.0, 0.0, 0.0), "angles": (0.0, 0.0, 0.0),
                  "mass": num1("mass", phy_mod.masses([vol], [1.0], totalmass)[0]),
                  "surfaceprop": _text_prop(o, "surfaceprop", d.surfaceprop or ""),
