@@ -4483,8 +4483,6 @@ def take_over_joined_models(m, source):
     arm_obj = getattr(m, "exported_armature", None)
     if arm_obj is not None:
         stamp_missing_model_numbers(owned_meshes(arm_obj))
-        # Before the numbers change that tell which model a vertex was joined from.
-        attach_joined_flex_keys(arm_obj, owned_meshes(arm_obj), m)
     pieces = [] if arm_obj is None else [
         o for o in owned_meshes(arm_obj)
         if (o.get("vtmb_appended") or o.get("vtmb_index") is None) and o.data.library is None
@@ -13211,40 +13209,79 @@ def attach_joined_volumes(arm_obj, objs, digest=None):
             _attach_volumes(arm_obj, found[0], of_model)
 
 
+def vertices_by_model(obj):
+    """({vertices of the model `obj` was imported as}, {`MODEL_ATTR` of each joined one: its
+    vertices}). A vertex that the user added, or that an edit averaged from two models, is in
+    neither."""
+    from . import blender_scratch as scratch_mod
+    me = obj.data
+    if scratch_mod._point_ints(me, "vtmb_orig") is None:
+        return set(), {}
+    own_number, by_number = me.get(MODEL_ATTR) or 0, collections.defaultdict(set)
+    left_out = (scratch_mod.vertices_with_averaged_tags(me).keys()
+                | scratch_mod.unstamped_vertices(me))
+    for vi, x in enumerate(scratch_mod._point_ints(me, MODEL_ATTR) or [0] * len(me.vertices)):
+        if x == own_number != 0 or vi not in left_out:
+            by_number[x].add(vi)
+    return by_number.pop(own_number, set()), dict(by_number)
+
+
+def _flex_rows(named):
+    """`named`, `named_flex_keys`'s or `stamped_flex_keys`'s, with the targets in float32, so that
+    two rows compare exactly."""
+    return {name: (str(fd), build_mod.flex_target_key(t)) for name, (fd, t) in named.items()}
+
+
+def _flex_row_text(row):
+    return "flex %s at window (%s)" % (row[0], ", ".join("%g" % c for c in row[1]))
+
+
 def attach_joined_flex_keys(arm_obj, objs, m=None):
     """Puts on each of `objs` the flexdesc and the targets of the shape keys that a join gave it:
     those in the joined model's file, which can be the donor `m`, or else those the armature has
-    of its own. A join makes one key of two with one name, which keeps what it has unless none
-    of the object's own vertices are left."""
+    of its own. A join makes one key of two with one name, which keeps what it has where it moves
+    a vertex of the object's own model. Answers the texts to warn the user with."""
     from . import blender_import
     from . import blender_panel
-    from . import blender_scratch as scratch_mod
-    joined = {}
+    joined, texts = {}, []
     for obj in objs:
-        if not has_shape_keys(obj) or obj.library is not None or prestamp_flexes(obj):
-            continue
-        # A mesh without a number of its own has 0 on the vertices no import numbered.
-        own = obj.data.get(MODEL_ATTR) or 0
-        numbers = collections.Counter(
-            x for x in scratch_mod._point_ints(obj.data, MODEL_ATTR) or () if x != own)
-        has_own_vertices = numbers.total() < len(obj.data.vertices)
-        stamped = list(obj.get("vtmb_flex_names" if has_own_vertices
-                               else blender_panel.FLEX_AUTHORED) or ())
-        names = [kb.name for kb in obj.data.shape_keys.key_blocks[1:] if kb.name not in stamped]
-        if names and numbers:
-            joined[obj] = names, [number for number, _n in numbers.most_common()]
-    models = _models_by_number({x for _names, numbers in joined.values() for x in numbers}, m)
-    for obj, (names, numbers) in joined.items():
-        files = [blender_import.named_flex_keys(models[x][1]) for x in numbers if x in models]
-        if len(files) < len(numbers):
-            files.append(stamped_flex_keys(arm_obj))
-        found = {}
-        for named in files:
-            for name in names:
-                if name in named:
-                    found.setdefault(name, named[name])
-        if found:
-            blender_import.stamp_flex_keys(obj, {**stamped_flex_keys(obj), **found})
+        if has_shape_keys(obj) and obj.library is None and not prestamp_flexes(obj):
+            own, others = vertices_by_model(obj)
+            if others:
+                joined[obj] = own, others
+    models = _models_by_number({x for _own, others in joined.values() for x in others}, m)
+    in_file = {x: _flex_rows(blender_import.named_flex_keys(mo)) for x, (_m, mo) in models.items()}
+    of_armature = _flex_rows(stamped_flex_keys(arm_obj))
+    for obj, (own, others) in joined.items():
+        rows, clashes = _flex_rows(stamped_flex_keys(obj)), []
+        was, authored = dict(rows), set(obj.get(blender_panel.FLEX_AUTHORED) or ())
+        numbers = sorted(others, key=lambda x: -len(others[x]))
+        blocks = obj.data.shape_keys.key_blocks
+        base = [tuple(v.co) for v in blocks[0].data]
+        for kb in blocks[1:]:
+            name, moved = kb.name, set(moved_vertices(key_coordinates(obj, kb, base), base))
+            moving = [x for x in numbers if others[x] & moved]
+            found = [in_file[x][name] for x in moving or numbers if name in in_file.get(x, ())]
+            is_own = name in rows and bool(own & moved if moving else own)
+            if not is_own and name in authored:
+                continue
+            if not is_own and found:
+                rows[name] = found[0]
+            elif (not is_own and name in of_armature
+                  and any(x not in in_file for x in moving or numbers)):
+                rows[name] = of_armature[name]
+            for row in dict.fromkeys(found) if moving else ():
+                if row != rows[name]:
+                    clashes.append("%s is written as %s, and the other model has %s"
+                                   % (name, _flex_row_text(rows[name]), _flex_row_text(row)))
+        if rows != was:
+            blender_import.stamp_flex_keys(obj, rows)
+        if clashes:
+            texts.append("%s: models joined in it have shape keys of one name that their files "
+                         "draw at different windows, and a key has only one: %s. To keep both, "
+                         "copy the key, undo in each of the two what it does to one model, and "
+                         "use Set flex and window on the copy" % (obj.name, listed(clashes, "; ")))
+    return texts
 
 
 def _models_written_anew(m, arm_obj):

@@ -3026,6 +3026,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             blender_export.leave_one_number_per_cloth_vertex([
                 *blender_export.mesh_objects(m, src).values(),
                 *blender_export.new_model_objects(m, src, obj)])
+            # Before the numbers change that tell which model a vertex was joined from.
+            for text in blender_export.attach_joined_flex_keys(
+                    obj, blender_export.owned_meshes(obj), m):
+                self.report({"WARNING"}, text)
             # Before `tick_boxes_of_joined_cloth`, which marks every vertex where the box is unset.
             with_cloth = blender_export.take_over_joined_models(m, src)
             objs = [*blender_export.mesh_objects(m, src).values(),
@@ -4833,6 +4837,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
 
         _set_answers(self, context)
         _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
+        for text in blender_export.attach_joined_flex_keys(obj, meshes):
+            self.report({"WARNING"}, text)
         blender_export.stamp_missing_model_numbers(meshes)
         blender_export.leave_one_number_per_cloth_vertex(meshes)
         _report_settings_of_joined_cloth(
