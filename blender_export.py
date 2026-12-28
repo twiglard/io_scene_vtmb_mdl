@@ -4176,8 +4176,11 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
         for j, (b, _home) in enumerate(flat):
             if b is not None:
                 own.setdefault(b, j)
-        if (is_linked and any(carry[k] is not None for k in kept)
-                and not _has_numbers_of(me, mo, own, numbers)):
+        # A vertex the file no longer has keeps its number on a linked mesh.
+        if is_linked and any(carry[k] is not None for k in kept) and (
+                not _has_numbers_of(me, mo, own, numbers) or any(
+                    j >= 0 and vi not in own
+                    for vi, j in enumerate(scratch_mod._point_ints(me, "vtmb_orig") or ()))):
             return cannot_write
         if spec is not None and len(spec) + len(new_slots) == len(origins):
             stamped = [int(slot) for slot, _n in spec] + _stamp_added_slots(obj, new_slots)
