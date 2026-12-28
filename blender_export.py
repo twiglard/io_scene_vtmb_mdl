@@ -4499,8 +4499,8 @@ def take_over_joined_models(m, source):
 
 def add_settings_of_joined_cloth(objs):
     """Gives each of `objs` with no cloth of its own the Cloth settings that the file has for the
-    garment joined into it, as `take_over_joined_models` does for an export with a donor, and
-    answers as that does. A garment whose file can't be read gets its box and pins alone."""
+    garment joined into it, as `take_over_joined_models` does where the garment's own object is
+    gone, and answers as that does. If its file can't be read, it gives the box and pins alone."""
     from . import blender_import
     from . import blender_scratch as scratch_mod
     with_cloth = []

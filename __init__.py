@@ -3027,11 +3027,12 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 *blender_export.mesh_objects(m, src).values(),
                 *blender_export.new_model_objects(m, src, obj)])
             # Before `tick_boxes_of_joined_cloth`, which marks every vertex where the box is unset.
+            with_cloth = blender_export.take_over_joined_models(m, src)
+            objs = [*blender_export.mesh_objects(m, src).values(),
+                    *blender_export.new_model_objects(m, src, obj)]
             _report_settings_of_joined_cloth(
-                self, blender_export.take_over_joined_models(m, src))
-            blender_export.tick_boxes_of_joined_cloth([
-                *blender_export.mesh_objects(m, src).values(),
-                *blender_export.new_model_objects(m, src, obj)])
+                self, with_cloth + blender_export.add_settings_of_joined_cloth(objs))
+            blender_export.tick_boxes_of_joined_cloth(objs)
             blender_export.number_joined_vertices(m, src)
             objs = (list(blender_export.mesh_objects(m, src).values())
                     + blender_export.new_model_objects(m, src, obj))
