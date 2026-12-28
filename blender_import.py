@@ -1409,6 +1409,17 @@ def cloth_particle_stamps(model, nvert, nth=0):
     return out
 
 
+def cloth_pin_stamps(model, nvert, nth=0):
+    """Per vertex of the model, `CLOTH_PIN_ATTR`'s number for its `nth` cloth of row 0."""
+    stamps, out = cloth_particle_stamps(model, nvert, nth), [0] * nvert
+    for c in [c for c in model.cloths if c.row == 0][nth:nth + 1]:
+        out = [int(0 < s <= c.numfixed) for s in stamps]
+        for v in c.pv[:c.numfixed]:
+            if v < nvert:
+                out[v] = 64
+    return out
+
+
 def vertices_by_cloth(model):
     """The vertices that each cloth object of row 0 moves, one set per object."""
     out = {}
@@ -1532,9 +1543,11 @@ def _stamp_cloth(obj, model, verts, nth=0):
     nvert = len(obj.data.vertices)
     pinned = set(v for v in c.pv[:c.numfixed] if v < nvert)
     over = sum(1 for v in c.pv[:c.numfixed] if v >= nvert)
+    # Every vertex of a pin goes into the group, so each object of a Separate has its own pins.
+    marks = cloth_pin_stamps(model, nvert, nth)
     vg = obj.vertex_groups.new(name=named(PIN_GROUP))
     if pinned:
-        vg.add(sorted(pinned), 1.0, "REPLACE")
+        vg.add([v for v, mark in enumerate(marks) if mark], 1.0, "REPLACE")
     if over or len(c.pv) < c.numfixed:
         short = max(0, c.numfixed - len(c.pv))
         out.append("%s: %d of %d pinned particles name a vertex the model has not got and "
@@ -1552,6 +1565,8 @@ def _stamp_cloth(obj, model, verts, nth=0):
         stamps = cloth_particle_stamps(model, nvert, nth)
         att.data.foreach_set("value", stamps)
         obj[named(export_mod.HOME_PARTICLE_KEY)] = stamps
+        att = obj.data.attributes.new(named(export_mod.CLOTH_PIN_ATTR), "INT", "POINT")
+        att.data.foreach_set("value", marks)
         if not nth:
             stamp_cloth_faces(obj.data, vertices_by_cloth(model))
         att = obj.data.attributes.new(named("vtmb_cloth_side"), "INT", "POINT")

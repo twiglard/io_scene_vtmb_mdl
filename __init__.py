@@ -2257,6 +2257,15 @@ def _report_vertices_joined_by_face(op, r):
                       % (name, num, "vertex is" if num == 1 else "vertices are"))
 
 
+def _report_pins_with_vertex_taken_out(op, r):
+    for name, num in r["pins_with_vertex_taken_out"]:
+        op.report({"WARNING"}, "%s: %d pin%s of its cloth %s still pinned, because one of the "
+                               "pin's vertices is in the pin group while others are out. To free "
+                               "a pin, take every vertex of it out. They can lie up to 0.1 units "
+                               "apart, so select them with Box Select and X-Ray on"
+                  % (name, num, *(("", "is") if num == 1 else ("s", "are"))))
+
+
 def _report_settings_of_joined_cloth(op, rows):
     for name, model in rows:
         op.report({"WARNING"}, "%s: the object of model %r was joined into it, and a join drops "
@@ -3693,6 +3702,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_joined_garments(self, r)
         _report_ignored_pins(self, r)
         _report_vertices_joined_by_face(self, r)
+        _report_pins_with_vertex_taken_out(self, r)
         _report_flexed_cloth(self, r)
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
@@ -4890,6 +4900,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_joined_garments(self, r)
         _report_ignored_pins(self, r)
         _report_vertices_joined_by_face(self, r)
+        _report_pins_with_vertex_taken_out(self, r)
         _report_flexed_cloth(self, r)
         for name, copies in r.get("seams") or ():
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "

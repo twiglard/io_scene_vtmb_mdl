@@ -21,6 +21,7 @@ import collections
 import functools
 import itertools
 import math
+import operator
 import os
 import re
 import struct
@@ -56,6 +57,8 @@ NO_EDITS = (("uvs", 0), ("normals", 0), ("blind", 0), ("added", 0), ("added_in_s
 # An original that has not been moved sits exactly on its imported position -- float32 both
 # sides -- so this is slack, not licence to have moved.
 HOME_TOL = 1e-3
+# In the shipped files the vertices of a pin lie up to this far apart, and no two particles nearer.
+PIN_VERTEX_DISTANCE = 0.1
 
 
 class Refused(Exception):
@@ -1018,13 +1021,16 @@ def vertices_on_rigid_faces(me):
     return rigid - others
 
 
-def _pinned_vertices(obj, nth):
-    """The vertices in the pin group of the `nth` cloth of `obj`."""
+def _pinned_vertices(obj, nth=0):
+    """The vertices in the pin group of the `nth` cloth of `obj`. A particle is pinned when any
+    of its vertices is one of them."""
     vg = obj.vertex_groups.get(str(
         obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
         or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
-    return set() if vg is None else {v.index for v in obj.data.vertices
-                                     if any(g.group == vg.index for g in v.groups)}
+    if vg is None:
+        return set()
+    index, groups = vg.index, map(operator.attrgetter("groups"), obj.data.vertices)
+    return {vi for vi, gs in enumerate(groups) for g in gs if g.group == index}
 
 
 def stamped_particles(obj, nth=0):
@@ -1227,6 +1233,75 @@ def cloth_parts(obj, stamps, unstamped=()):
     return list(out.values())
 
 
+def particles_of_joined_pins(obj, nth, stamps, pinned, place):
+    """{vertex: its particle's stamp, or its position without one} for the vertices in `place`,
+    {vertex: position}, of each pin that a join brought with the numbers of another model. An
+    export in place renumbers a piece, which then lacks the stamps of the pins it shares."""
+    me, first_at, out = obj.data, {}, {}
+    joined = vertices_of_other_models(me) - vertices_with_averaged_tags(me).keys()
+    if not stamps or not joined:
+        return out
+    models = _point_ints(me, export_mod.MODEL_ATTR)
+    own = _point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+    marks = _point_ints(me, cloth_mod.nth_cloth_name(export_mod.CLOTH_PIN_ATTR, nth))
+    pins = pinned | {vi for vi, mark in enumerate(marks or ()) if mark}
+    for vi in sorted(joined.intersection(place), key=lambda vi: (vi not in pins, vi)):
+        if not stamps[vi] and own[vi]:
+            at = first_at.get((models[vi], own[vi]))
+            if at is None and vi in pins:
+                at = first_at[models[vi], own[vi]] = place[vi]
+            if at and math.dist(at, place[vi]) <= PIN_VERTEX_DISTANCE:
+                out[vi] = at
+    in_file = [vi for vi in sorted(pins.intersection(place)) if stamps[vi]]
+    if not out or not in_file:
+        return out
+    tree, stamp_of = kdtree_of([place[vi] for vi in in_file]), {}
+    nearest = [(at, *tree.find(place[vi])[1:]) for vi, at in out.items()]
+    for d, at, stamp in sorted((d, at, stamps[in_file[i]]) for at, i, d in nearest):
+        if d <= PIN_VERTEX_DISTANCE and at not in stamp_of and stamp not in stamp_of.values():
+            stamp_of[at] = stamp
+    return {vi: stamp_of.get(at, at) for vi, at in out.items()}
+
+
+def num_pinned_particles(obj, nth, pinned):
+    """(how many particles of the `nth` cloth its pin group's vertices `pinned` are on, how many
+    of those have another vertex that was in the group at the import or the last export in place
+    and no longer is). Vertices at one place are on one particle, and so are those the file has
+    on one. Those a join brought from another model go by `particles_of_joined_pins`."""
+    own, stamps = cloth_mod.nth_cloth_name(PIN_GROUP, nth), _stamps_of_file_vertices(obj, nth)
+    # The marks say nothing of a group chosen after they were made.
+    marked, group = (str(obj.get(cloth_mod.nth_cloth_name(key, nth)) or own)
+                     for key in (export_mod.MARKED_GROUP_KEY, "vtmb_cloth_pin_group"))
+    marks = _point_ints(obj.data, cloth_mod.nth_cloth_name(export_mod.CLOTH_PIN_ATTR, nth))
+    marks = marks if marked == group else None
+    taken_out = {vi for vi, mark in enumerate(marks or ()) if mark} - pinned
+    vs = sorted(pinned | taken_out, key=lambda vi: not (stamps and stamps[vi]))
+    places = dict(zip(vs, cloth_mod.joined_places([tuple(obj.data.vertices[vi].co)
+                                                   for vi in vs])))
+    joined = particles_of_joined_pins(obj, nth, stamps, pinned, places)
+    particle_at, of = {}, {}
+    for vi, place in places.items():
+        of[vi] = particle_at.setdefault(
+            place, joined.get(vi) or stamps and stamps[vi] or place)
+    particles = {of[vi] for vi in pinned}
+    return len(particles), len(particles & {of[vi] for vi in taken_out})
+
+
+def pins_with_vertex_taken_out(objs):
+    """[(object name, `num_pinned_particles`' second number over its cloths)] of those of `objs`
+    that have such pins, the Cloth box on and a free particle."""
+    out = []
+    for obj in objs:
+        num, nth = 0, 0
+        while (obj.get("vtmb_cloth") and cloth_mod.nth_cloth_name(
+                export_mod.CLOTH_PIN_ATTR, nth) in obj.data.attributes):
+            num += num_pinned_particles(obj, nth, _pinned_vertices(obj, nth))[1]
+            nth += 1
+        if num and vertices_on_pinned_cloth(obj):
+            out.append((obj.name, num))
+    return out
+
+
 def vertices_on_pinned_cloth(obj, left_out=()):
     """The vertices of each part of the imported cloths, and of those joined with them, that has
     both a pin and a free particle. `left_out` holds the numbers of cloths not to look at."""
@@ -1265,14 +1340,11 @@ def has_pinned_part_file_lacks(obj, counts):
         stamps = stamped_particles(obj, nth)
         if not stamps or max((s for s in stamps if s), default=0) <= num:
             continue
-        vg = obj.vertex_groups.get(str(
-            obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
-            or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
+        pinned = _pinned_vertices(obj, nth)
         for part in cloth_parts(obj, stamps):
             vs = [v for particle in part for v in particle]
             if any((stamps[v] or 0) > num for v in vs) and any(
-                    0 < (stamps[v] or 0) <= num or vg is not None and any(
-                        g.group == vg.index for g in obj.data.vertices[v].groups) for v in vs):
+                    0 < (stamps[v] or 0) <= num or v in pinned for v in vs):
                 return True
     return False
 
@@ -2994,6 +3066,7 @@ def build(context, arm_obj, mesh_objs, actions, name, scale=1.0, surfaceprop=Non
         o: str(o.get("vtmb_model") or o.name + ".smd") for o in mesh_objs})
     faces, unskinned, kept, crowded, cloths, stray, face["seams"] = add_meshes(
         d, arm_obj, mesh_objs, skin_index, scale, owners, face)
+    face["pins_with_vertex_taken_out"] = pins_with_vertex_taken_out(mesh_objs)
     odd_groups = [(dict(stray)[o.name], o) for o in mesh_objs if o.name in dict(stray)]
     face["stray_text"] = [export_mod.stray_groups_text(o.name, odd, o, skin_index)
                           for odd, o in odd_groups]
@@ -3270,6 +3343,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "joined_garments": face.get("joined_garments") or [],
             "ignored_pins": face.get("ignored_pins") or [],
             "joined_by_face": face.get("joined_by_face") or [],
+            "pins_with_vertex_taken_out": face["pins_with_vertex_taken_out"],
             "cloth_flexed": build_mod.flexed_cloth_vertices(
                 d, export_mod.vtx_mod.Vtx(path, vtx)),
             "stray_groups": stray, "stray_text": face["stray_text"],

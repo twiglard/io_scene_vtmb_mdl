@@ -111,6 +111,11 @@ HOME_UV_KEY = "vtmb_orig_uv"
 TAG_CHECK_ATTR = "vtmb_orig_check"
 # The particle stamp of each file vertex, under `cloth.nth_cloth_name`'s names.
 HOME_PARTICLE_KEY = "vtmb_orig_particle"
+# For each vertex in the pin group at the import or the last export in place: 64 (over 1 after a
+# merge) if the file names it for the pin, else 1. -1 where that export wrote such a pin free.
+CLOTH_PIN_ATTR = "vtmb_cloth_pin"
+# The group they were in, where an export in place marked them.
+MARKED_GROUP_KEY = "vtmb_cloth_marked_group"
 # 1 on each face that is one of the file's cloth faces, -1 on every other face of the file and 0
 # on a face made since. A face cut from another copies its number.
 FACE_ATTR = "vtmb_cloth_face"
@@ -3905,7 +3910,7 @@ def tag_check_stamps(verts):
 
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0,
                   placed=(), emptied=(), kept_models=(), ownerless=(), with_file_normals=(),
-                  cloths_made=()):
+                  cloths_made=(), is_cloth_written=True):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
     `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, an origin None for a
     vertex the scene has not got, with (slot, skinref) for each new mesh. `emptied` holds the
@@ -3913,6 +3918,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
     as the file had them. `ownerless` names `ownerless_models`' objects, which a later export
     writes once they are parented back. `with_file_normals` holds the models of `cells` written
     with the file's normals though `fields` has them. `cloths_made` is `add_scene_cloth`'s.
+    `is_cloth_written` is false for an export with "Cloth from the scene" off.
     [(object, why not)]."""
     w = mdl_mod.Mdl(source, data)
     written = {(bi, mi): mo for bi, mi, _bp, mo in mesh_mod.models_of(w)}
@@ -3958,7 +3964,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
         first = not any(o in stamped for o in _mesh_sharers(obj))
         matrix = dict(placed).get(obj.name)
         why = _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest,
-                       numbers.get(obj))
+                       numbers.get(obj), is_cloth_written)
         if why is None:
             stamped.append(obj)
             obj.pop(SETTINGS_MODEL_KEY, None)
@@ -3991,7 +3997,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
 
 
 def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest,
-             numbers=None):
+             numbers=None, is_cloth_written=True):
     """None once `obj` carries an import's stamps of `w`'s model `mo`, else why not. A
     vertex written twice claims its original's copy, else the first.
 
@@ -4136,6 +4142,8 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
                     for j in copies[b]:
                         in_file[j] = s
                 obj[key] = in_file
+            if is_cloth_written:
+                _mark_written_pins(obj, me, mo, len(verts), nth, number, copies)
     _set_points(me, "vtmb_uv", "vector", 2, own, [(v.uv[0], 1.0 - v.uv[1]) for v in verts])
     if me.attributes.get(MODEL_ATTR) is not None:
         number = model_number(digest, obj["vtmb_index"])
@@ -4238,6 +4246,8 @@ def _add_missing_cloth_settings(obj, of_file, nth, own):
             obj.pop(group, None)
         elif imported_pins and not pins:
             named.add(imported_pins, 1.0, "REPLACE")
+            # Left there, they would come back once the user takes them all out of the other group.
+            of_import.remove(imported_pins)
         has_preset = preset in obj
         for key, value in of_file.items():
             if key not in obj and not (has_preset and key in (scale, slack)):
@@ -4544,6 +4554,23 @@ def _restamp_cloth(me, mo, nvert, nth, number, copies, only=None):
     sides = blender_import.cloth_side_stamps(me, particles, c.faces, flips)
     _set_points(me, cloth_mod.nth_cloth_name("vtmb_cloth_side", number), "value", 1,
                 {b: b for b in only}, [[0 if b in both else x] for b, x in enumerate(sides)])
+
+
+def _mark_written_pins(obj, me, mo, nvert, nth, number, copies):
+    """`CLOTH_PIN_ATTR` on the vertices of `obj` for the pins of the model's `nth` cloth."""
+    from . import blender_import
+    from . import blender_scratch as scratch_mod
+    marks = blender_import.cloth_pin_stamps(mo, nvert, nth)
+    pinned, every = scratch_mod._pinned_vertices(obj, number), range(len(me.vertices))
+    name = cloth_mod.nth_cloth_name(CLOTH_PIN_ATTR, number)
+    was, written = scratch_mod._point_ints(me, name), []
+    for b in every:
+        mark = max((marks[j] for j in copies.get(b, ())), default=0)
+        written.append([mark if b in pinned else -1 if not mark and was and was[b] else 0])
+    _set_points(me, name, "value", 1, {b: b for b in every}, written)
+    group = str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", number))
+                or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, number))
+    obj[cloth_mod.nth_cloth_name(MARKED_GROUP_KEY, number)] = group
 
 
 def _stamp_added_slots(obj, added):
@@ -5196,12 +5223,15 @@ def stray_groups_text(name, odd, obj, bone_index):
     if num_on_bone0:
         goes.append("%d, next to no vertex on a bone, go to bone 0, %r"
                     % (num_on_bone0, called.get(0)))
+    has_cloth = any(a.name.startswith("vtmb_cloth_particle") for a in obj.data.attributes)
     return ("%s: %s name%s no bone, so %d vert%s the weight held there%s. A bone name spelt "
-            "wrong lands here"
+            "wrong lands here%s"
             % (name, listed(map(repr, odd)), "s" if len(odd) == 1 else "",
                num_weighted, "ex loses" if num_weighted == 1 else "ices lose",
                ". Of the %d with no other weight, %s" % (len(bound), "; ".join(goes))
-               if bound else ""))
+               if bound else "",
+               ", and so does the pin group of a cloth joined to this mesh: choose that one as "
+               "Pin group in the VTMB cloth panel" if has_cloth else ""))
 
 
 def read_mesh(obj, model, bone_index, fields):
@@ -6269,17 +6299,14 @@ def _moved_cloth_copies(obj, cloths):
             parent[root(vi)] = root(p.vertices[0])
     beside = {root(vi) for vi in originals}
     stands_on = _find_by_position({place[vi]: vi for vi in originals})
-    groups = {vg.index for vg in map(obj.vertex_groups.get, (
-        str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
-            or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth))
-        for nth in scratch_mod.numbers_of_file_cloths(obj, cloths))) if vg is not None}
     parts, on_cloth = {}, {}
     for p, x in zip(me.polygons, att.data):
         if x.value == 1 and root(p.vertices[0]) not in beside:
             parts.setdefault(root(p.vertices[0]), set()).update(p.vertices)
         elif x.value == 1:
             on_cloth.update((place[vi], vi) for vi in originals.intersection(p.vertices))
-    pinned = {v.index for v in me.vertices if any(g.group in groups for g in v.groups)}
+    pinned = set().union(*(scratch_mod._pinned_vertices(obj, nth)
+                           for nth in scratch_mod.numbers_of_file_cloths(obj, cloths)))
     joins_cloth = _find_by_position(on_cloth)
     return [(vs, any(vi in pinned or joins_cloth(place[vi]) is not None for vi in vs))
             for vs in parts.values()
@@ -10518,14 +10545,12 @@ def cloth_pin_set(obj, pv, npart, nth=0):
     from . import blender_scratch as scratch_mod
     name = str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
                or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth))
-    vg = obj.vertex_groups.get(name)
-    if vg is None:
+    if obj.vertex_groups.get(name) is None:
         return None
     anchors = {}
     for q in range(min(npart, len(pv))):
         anchors.setdefault(pv[q], q)
-    members = set(v.index for v in obj.data.vertices
-                  if any(g.group == vg.index for g in v.groups))
+    members = scratch_mod._pinned_vertices(obj, nth)
     # A seam's other copies of a pinned anchor stand where it does and pin nothing more.
     place = {v: tuple(round(c, 5) for c in obj.data.vertices[v].co) for v in members}
     at = set(place[v] for v in members if v in anchors)
@@ -10540,7 +10565,11 @@ def cloth_pin_set(obj, pv, npart, nth=0):
         if near:
             out.add(q)
             unread -= near
-    return out, sorted(unread)
+    # A pin's other vertices are up to 0.1 from its anchor in the shipped files.
+    stamps = unread and scratch_mod.stamped_particles(obj, nth) or ()
+    of_stamp = {stamps[v]: q for v, q in anchors.items() if v < len(stamps) and stamps[v]}
+    on_particle = {v: of_stamp[stamps[v]] for v in unread if of_stamp and stamps[v] in of_stamp}
+    return out | set(on_particle.values()), sorted(unread - on_particle.keys())
 
 
 def _faces_wound_alike(windings):
@@ -10671,7 +10700,7 @@ def _find_by_position(at):
     return find
 
 
-def _particles_of_joined_vertices(obj, stamps, vertex, place, stamped_at, nth):
+def _particles_of_joined_vertices(obj, stamps, vertex, place, stamped_at, nth, pinned):
     """{vertex: the position or stamp that `author_cloth` tells its particle by} for the vertices
     in `vertex` on the `nth` cloth that a join brought with the numbers of another model. Copies
     of one vertex can be up to 2e-4 apart, so a position alone would make several particles.
@@ -10684,7 +10713,12 @@ def _particles_of_joined_vertices(obj, stamps, vertex, place, stamped_at, nth):
         return out
     models = scratch_mod._point_ints(me, MODEL_ATTR)
     own = scratch_mod._point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
-    for vi in sorted(joined.intersection(vertex)):
+    pins = scratch_mod.particles_of_joined_pins(obj, nth, stamps, pinned,
+                                                {vi: place[vi] for vi in vertex})
+    for vi, at in pins.items():
+        out[vi] = by_place[place[vi]] = at if isinstance(at, int) else (
+            stamped_at(at) or by_place.get(at, at))
+    for vi in sorted(joined.intersection(vertex) - pins.keys()):
         at, stamp = place[vi], (models[vi], own[vi])
         if not own[vi] or stamps[vi]:
             continue
@@ -10727,9 +10761,7 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     # Five decimals, as `pin_first` reads the pin group's positions.
     place = [tuple(round(c, 5) for c in p) for p in cloth_mod.joined_places(co)]
     stamps = scratch_mod.stamped_particles(obj, nth)
-    vg = obj.vertex_groups.get(group)
-    members = set(v.index for v in obj.data.vertices
-                  if vg is not None and any(g.group == vg.index for g in v.groups))
+    members = scratch_mod._pinned_vertices(obj, nth)
     has_next, all_pinned = scratch_mod.stamped_particles(obj, nth + 1) is not None, False
     on_it = {vi for vi, stamp in enumerate(stamps or ()) if stamp != 0}
     rigid_faces = (scratch_mod.vertices_on_rigid_faces(obj.data)
@@ -10750,7 +10782,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     stamped_at = _find_by_position({place[vi]: stamps[vi] for vi in vertex
                                     if stamps and stamps[vi]})
 
-    joined = _particles_of_joined_vertices(obj, stamps, vertex, place, stamped_at, nth)
+    joined = _particles_of_joined_vertices(obj, stamps, vertex, place, stamped_at, nth,
+                                           members)
 
     def key_of(vi):
         stamp = stamps and stamps[vi]
@@ -10857,10 +10890,13 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     parts = sorted(reached or used, key=lambda p: (reached.get(p, 0), p not in stamp_of,
                                                    stamp_of.get(p, p)))
     index = {p: i for i, p in enumerate(parts)}
-    # A pin anchors on a member of the group, which is where `cloth_pin_set` looks for it.
+    # A pin anchors on a member of the group, which is where `cloth_pin_set` looks for it, and
+    # first on the one the file names.
+    marks = scratch_mod._point_ints(obj.data, cloth_mod.nth_cloth_name(CLOTH_PIN_ATTR, nth))
+    rank = [(1 + bool(marks and marks[vi] > 1)) * (vi in members) for vi in vertex]
     anchor = {}
     for j, p in enumerate(of):
-        if p not in anchor or vertex[j] in members and vertex[anchor[p]] not in members:
+        if p not in anchor or rank[j] > rank[anchor[p]]:
             anchor[p] = j
     got = scratch_mod.pin_first(obj, [(co[vertex[anchor[p]]],) for p in parts],
                                 [tuple(index[p] for p in f) for f in faces if f[0] in index],
@@ -11184,15 +11220,15 @@ def needs_new_particles(obj, pv, nth):
     where no particle does, `pv` being each particle's Blender vertex and `nth` the number of
     their cloth in the scene."""
     from . import blender_scratch as scratch_mod
-    vg = obj.vertex_groups.get(str(
-        obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
-        or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth)))
-    if vg is None:
-        return False
     place = cloth_mod.joined_places([tuple(v.co) for v in obj.data.vertices])
-    pinned = set(place[v.index] for v in obj.data.vertices
-                 if any(g.group == vg.index for g in v.groups))
-    held = set(place[v] for v in pv)
+    stamps = scratch_mod.stamped_particles(obj, nth) or ()
+
+    def places_of_particles(vs):
+        own = {stamps[v] for v in vs if v < len(stamps) and stamps[v]}
+        return {place[v] for v in vs} | {place[v] for v, x in enumerate(stamps) if x in own}
+
+    pinned = places_of_particles(scratch_mod._pinned_vertices(obj, nth))
+    held = places_of_particles(pv)
     return any((place[a] in pinned) != (place[b] in pinned)
                and not (place[a] in held and place[b] in held)
                for p in obj.data.polygons for a, b in p.edge_keys)
@@ -11261,7 +11297,7 @@ def cloth_pin_why(obj, cl, pinned, npart):
         return ("this model's cloth table is %d columns wide and a regeneration emits one"
                 % cl["cols"])
     if not pinned:
-        return "the pin group holds no particle's anchor vertex, so every particle would be free"
+        return "the pin group pins no particle, so every particle would be free"
     if len(pinned) >= npart:
         return "the pin group pins every one of the %d particles, so nothing would move" % npart
     return None
@@ -17420,6 +17456,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     face_flexes_refused(d)
     lids_dropped += [e for e in lidded if not any(struct.unpack_from("<2i", e.raw, 0x74))]
 
+    pins_taken_out = scratch_mod.pins_with_vertex_taken_out([
+        *model_objects_with_stale(m, source).values(), *(x["object"] for x in appended)]
+        if write_cloth and not anim_only else ())
     # After the geometry: a rest length is refitted against where the vertex now sits, and
     # a rebuilt model has just moved them.
     # A model with no object in the scene is in `drops` when its meshes and cloth leave the file.
@@ -17623,7 +17662,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale, placed,
                                           faceless_emptied, kept_models - faceless_emptied,
-                                          ownerless, past_limit, cloth_added)
+                                          ownerless, past_limit, cloth_added, write_cloth)
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(
                 m, arm_obj, source, face, appended if is_own else (), eyes["at"])
@@ -17726,6 +17765,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                                 for row in x["other_settings"]],
             "ignored_pins": [(x["name"], x["ignored_pins"]) for x in cloth_added],
             "joined_by_face": [(x["name"], x["joined_by_face"]) for x in cloth_added],
+            "pins_with_vertex_taken_out": pins_taken_out,
             "cloth_box_off": cloth_box_off,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],

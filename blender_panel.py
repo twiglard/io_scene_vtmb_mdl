@@ -882,17 +882,41 @@ def cloth_sigmas(obj):
     return min(buf), max(buf), len(buf)
 
 
-def cloth_pins(obj):
-    """(pinned, total) for the object's pin group, (None, total) on a mesh over CLOTH_CAP,
-    or None where the object has no such group."""
+def _pin_count_inputs(obj, nth, pinned):
+    """What `blender_scratch.num_pinned_particles` reads, for comparison at the next redraw."""
     me = obj.data
-    vg = obj.vertex_groups.get(_cloth_pin_group(obj))
-    if vg is None:
+    in_file = map(obj.get, (
+        "vtmb_orig_co", blender_export.HOME_UV_KEY,
+        blender_scratch.cloth_mod.nth_cloth_name(blender_export.HOME_PARTICLE_KEY, nth)))
+    marked_group = blender_scratch.cloth_mod.nth_cloth_name(blender_export.MARKED_GROUP_KEY, nth)
+    return (nth, pinned, _cloth_pin_group(obj), obj.get(marked_group), len(me.polygons),
+            me.get(blender_export.MODEL_ATTR),
+            [bytes(memoryview(x)) if x else None for x in in_file],
+            [(att.name, blender_export._read_attribute(att)[2].tobytes()) for att in me.attributes
+             if att.name.startswith(("vtmb_", "position", ".corner_vert"))
+             and att.data_type in blender_export._ATTRIBUTE_FIELDS])
+
+
+# The last inputs and their count, so that a redraw with nothing changed doesn't count again.
+_last_pin_count = [None, None]
+
+
+def cloth_pins(obj):
+    """(the particles pinned, those and the vertices that pin nothing, the pins with a vertex
+    taken out of the group), (None, vertices, 0) on a mesh over CLOTH_CAP or in Edit Mode, or
+    None where the object has no such group."""
+    me = obj.data
+    if obj.vertex_groups.get(_cloth_pin_group(obj)) is None:
         return None
-    if len(me.vertices) > CLOTH_CAP:
-        return None, len(me.vertices)
-    n = sum(1 for v in me.vertices if any(g.group == vg.index for g in v.groups))
-    return n, len(me.vertices)
+    if len(me.vertices) > CLOTH_CAP or obj.mode == "EDIT":
+        return None, len(me.vertices), 0
+    nth = blender_scratch.first_cloth_number(obj)
+    pinned = blender_scratch._pinned_vertices(obj, nth)
+    inputs = _pin_count_inputs(obj, nth, pinned)
+    if _last_pin_count[0] != inputs:
+        _last_pin_count[:] = inputs, blender_scratch.num_pinned_particles(obj, nth, pinned)
+    n, num_taken_out = _last_pin_count[1]
+    return n, n + len(me.vertices) - len(pinned), num_taken_out
 
 
 def draw_cloth(lay, obj):
@@ -937,7 +961,8 @@ def draw_cloth(lay, obj):
     if pins is None:
         lay.label(text="no vertex group %r" % group, icon="ERROR")
     elif pins[0] is None:
-        lay.label(text="%r is not counted on a mesh over %d vertices" % (group, CLOTH_CAP))
+        lay.label(text="%r is not counted in Edit Mode" % group if obj.mode == "EDIT" else
+                  "%r is not counted on a mesh over %d vertices" % (group, CLOTH_CAP))
     elif pins[0] == 0:
         lay.label(text="%r is empty -- every particle would be free" % group, icon="ERROR")
     elif pins[0] == pins[1]:
@@ -945,6 +970,10 @@ def draw_cloth(lay, obj):
                   icon="ERROR")
     else:
         lay.label(text="%d pinned, %d free" % (pins[0], pins[1] - pins[0]))
+        if pins[2]:
+            lay.label(text="%d still pinned by one vertex with others out" % pins[2],
+                      icon="ERROR")
+            lay.label(text="a pin's vertices can lie up to 0.1 units apart")
         lay.label(text="a changed pin set regenerates the springs and the mass split")
 
 
