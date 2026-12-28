@@ -6022,7 +6022,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         starts = [0]
         for _slot, v, _f in runs:
             starts.append(starts[-1] + len(v))
-        at_place = [tuple(round(c, 5) for c in p[0]) for _slot, v, _f in runs for p in v]
+        at_place = cloth_mod.joined_places([tuple(p[0]) for _slot, v, _f in runs for p in v])
         alike = iter(_sides_split_alike(
             obj.data, [tuple(i + j for j in t) for i, (_slot, _v, f) in zip(starts, runs)
                        for t in f], vertex, at_place))
@@ -11189,7 +11189,7 @@ def needs_new_particles(obj, pv, nth):
         or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth)))
     if vg is None:
         return False
-    place = [tuple(round(c, 5) for c in v.co) for v in obj.data.vertices]
+    place = cloth_mod.joined_places([tuple(v.co) for v in obj.data.vertices])
     pinned = set(place[v.index] for v in obj.data.vertices
                  if any(g.group == vg.index for g in v.groups))
     held = set(place[v] for v in pv)
@@ -11736,7 +11736,7 @@ def cloth_at_freed_pins(obj, co, keep, npin, scene, rec, bound, flips):
     `flips` are `cloth_repin`'s.
     """
     me, (vertex, _rest, _rest_b, offsets) = obj.data, scene
-    place = [tuple(round(c, 5) for c in v.co) for v in me.vertices]
+    place = cloth_mod.joined_places([tuple(v.co) for v in me.vertices])
     free, stands_on = set(keep[npin:]), {vertex[v]: q for q, v in enumerate(co["pv"])}
     stands_on.update((vertex[offsets[k] + j], q) for k, j, q, _flip, _n in bound)
     free_at = _find_by_position({place[vertex[co["pv"][q]]]: q for q in keep[npin:]})

@@ -111,13 +111,14 @@ def edge_keys(pv, springs, ns0, pos, edges):
 
 
 def joined_places(points):
-    """Each of `points`, or an earlier one within 1e-5 of it on every axis. Two edges at one place,
-    cut alike, can have their new vertices the last bit of a float apart."""
+    """Each of `points`, or an earlier one within 1e-3 of it on every axis. Two edges at one place,
+    cut alike, can have their new vertices some float steps apart: 1.3e-4 with 100 cuts and 96
+    units from the origin. No two particles of a shipped cloth are nearer than 0.1."""
     cells, out = {}, []
     for p in points:
-        at = tuple(math.floor(c / 2e-5) for c in p)
+        at = tuple(math.floor(c / 2e-3) for c in p)
         near = (q for cell in itertools.product(*((i, i - 1, i + 1) for i in at))
-                for q in cells.get(cell, ()) if all(abs(x - y) <= 1e-5 for x, y in zip(p, q)))
+                for q in cells.get(cell, ()) if all(abs(x - y) <= 1e-3 for x, y in zip(p, q)))
         found = next(near, None)
         if found is None:
             cells.setdefault(at, []).append(p)

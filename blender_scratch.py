@@ -1654,7 +1654,7 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
                             (obj.name, *row) for row in export_mod.garments_with_other_settings(
                                 obj, got["models"]))
             elif cloth is not None:
-                places = set(tuple(round(c, 5) for c in v[0]) for v in cverts)
+                places = set(cloth_mod.joined_places([tuple(v[0]) for v in cverts]))
                 # A pin beside no free particle is unbound on all 1496 shipped ones.
                 moved = set(p for f in cfaces if max(f) >= npin for p in f)
                 reached = cloth_mod.bfs(cloth_mod.adjacency(cloth_mod.tri_edges(cfaces),
