@@ -13257,7 +13257,7 @@ def attach_joined_volumes(arm_obj, objs, digest=None):
 def vertices_by_model(obj):
     """({vertices of the model `obj` was imported as}, {`MODEL_ATTR` of each joined one: its
     vertices}), with 0 for the models an import before `MODEL_ATTR` made. A vertex that the user
-    added, or that an edit averaged from two models, is in neither."""
+    added, that an edit averaged from two models or that no face uses is in neither."""
     from . import blender_scratch as scratch_mod
     me = obj.data
     if scratch_mod._point_ints(me, "vtmb_orig") is None:
@@ -13265,8 +13265,9 @@ def vertices_by_model(obj):
     own_number, by_number = me.get(MODEL_ATTR) or 0, collections.defaultdict(set)
     left_out = (scratch_mod.vertices_with_averaged_tags(me).keys()
                 | scratch_mod.unstamped_vertices(me))
+    drawn = {loop.vertex_index for loop in me.loops}
     for vi, x in enumerate(scratch_mod._point_ints(me, MODEL_ATTR) or [0] * len(me.vertices)):
-        if x == own_number != 0 or vi not in left_out:
+        if vi in drawn and (x == own_number != 0 or vi not in left_out):
             by_number[x].add(vi)
     own = by_number.pop(own_number, set())
     if own and not own_number:
