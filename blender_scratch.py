@@ -1125,8 +1125,9 @@ def _stamps_of_file_vertices(obj, nth):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
     or an edit added among `vertices_on_rigid_faces`, and None for another one it added. A
     vertex merged from several at one place of the file has the particle there. On a mesh without
-    the file's positions, as an exported piece, every stamp stands unless a join brought those of
-    another model. None for a mesh no import with cloth made."""
+    the file's positions, as an exported piece, a stamp stands except on a vertex a subdivision
+    added, on each copy of one after the first and, where a join brought the stamps of several
+    models, on those of another model. None for a mesh no import with cloth made."""
     stamps = _point_ints(obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
     tags, home = stamped_tags(obj.data), obj.get("vtmb_orig_co")
     if stamps is None or tags is None:
@@ -1134,9 +1135,18 @@ def _stamps_of_file_vertices(obj, nth):
     # An added vertex has the mean of its neighbours' numbers, which names another particle.
     rigid, others = vertices_on_rigid_faces(obj.data), vertices_of_other_models(obj.data)
     if home is None:
-        models = _point_ints(obj.data, export_mod.MODEL_ATTR) or ()
+        models = _point_ints(obj.data, export_mod.MODEL_ATTR) or [0] * len(stamps)
         if len({number for number, s in zip(models, stamps) if s}) < 2:
-            return stamps
+            others = set()
+        averaged, first_at = vertices_with_averaged_tags(obj.data), {}
+        others = others | {vi for vi, at in averaged.items() if at is None}
+        # `tags` has -1 for each vertex a join brought.
+        for vi, tag in enumerate(_point_ints(obj.data, "vtmb_orig")):
+            if stamps[vi] and tag >= 0 and vi not in averaged:
+                co = obj.data.vertices[vi].co
+                at = first_at.setdefault((models[vi], tag), co)
+                if max(abs(a - b) for a, b in zip(at, co)) > HOME_TOL:
+                    others.add(vi)
         return [s if not s or vi not in others else 0 if vi in rigid else None
                 for vi, s in enumerate(stamps)]
     claims = collections.Counter(tags)
