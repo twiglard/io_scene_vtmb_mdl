@@ -1018,7 +1018,45 @@ def vertices_on_rigid_faces(me):
     return rigid - others
 
 
+def _pinned_vertices(obj, nth):
+    """The vertices in the pin group of the `nth` cloth of `obj`."""
+    vg = obj.vertex_groups.get(str(
+        obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
+        or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
+    return set() if vg is None else {v.index for v in obj.data.vertices
+                                     if any(g.group == vg.index for g in v.groups)}
+
+
 def stamped_particles(obj, nth=0):
+    """`_stamps_of_file_vertices` with None for `vertices_on_unstamped_cloth` too, since the 0
+    that a join leaves on the user's own vertices says nothing about them."""
+    stamps = _stamps_of_file_vertices(obj, nth)
+    unstamped = vertices_on_unstamped_cloth(obj, nth) if stamps else ()
+    return [None if vi in unstamped else s for vi, s in enumerate(stamps)] if unstamped else stamps
+
+
+def vertices_on_unstamped_cloth(obj, nth=0):
+    """The vertices no import stamped, as those of a cloth made in Blender and joined with an
+    imported one, on each part of the `nth` cloth that has both a pin and a free particle. A
+    part that no pin holds is an ordinary mesh, and one on an earlier cloth isn't on this one."""
+    models = _point_ints(obj.data, export_mod.MODEL_ATTR)
+    if models and 0 not in models:
+        return set()
+    left = {vi for vi in unstamped_vertices(obj.data) if not (models and models[vi])}
+    found = set()
+    for number in range(nth + 1) if left else ():
+        left -= found
+        found, pinned = set(), _pinned_vertices(obj, number)
+        stamps = _stamps_of_file_vertices(obj, number) if pinned else None
+        stamps = [None if vi in left else s for vi, s in enumerate(stamps or ())]
+        for part in cloth_parts(obj, stamps) if stamps else ():
+            vs = {v for particle in part for v in particle}
+            if not vs.isdisjoint(pinned) and not vs <= pinned:
+                found |= vs & left
+    return found
+
+
+def _stamps_of_file_vertices(obj, nth):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
     or an edit added among `vertices_on_rigid_faces`, and None for another one it added. A
     vertex merged from several at one place of the file has the particle there. On a mesh without
@@ -1137,11 +1175,7 @@ def vertices_on_pinned_cloth(obj, left_out=()):
         stamps = stamped_particles(obj, nth)
         if stamps is None:
             return out
-        vg = obj.vertex_groups.get(str(
-            obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
-            or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
-        pinned = set() if vg is None else {v.index for v in obj.data.vertices
-                                           if any(g.group == vg.index for g in v.groups)}
+        pinned = _pinned_vertices(obj, nth)
         for part in (cloth_parts(obj, stamps)
                      if pinned and any(s != 0 for s in stamps) and nth not in left_out
                      else ()):
@@ -1158,10 +1192,12 @@ def has_cloth_with_box_off(obj):
 
 def has_pinned_part_file_lacks(obj, counts):
     """Whether a part of the imported cloth that an export wrote rigidly, for want of a pin, is
-    joined to a pinned one again or has a pin, or a whole pinned cloth isn't in the file.
-    `counts` is the number of particles of each cloth object of the file."""
+    joined to a pinned one again or has a pin, or a whole pinned cloth isn't in the file, one
+    made in Blender included. `counts` is the number of particles of each cloth object of the
+    file."""
     numbers = numbers_of_file_cloths(obj, len(counts))
-    if vertices_on_pinned_cloth(obj, numbers):
+    if (vertices_on_pinned_cloth(obj, numbers)
+            or any(vertices_on_unstamped_cloth(obj, nth) for nth in numbers)):
         return True
     for nth, num in zip(numbers, counts):
         stamps = stamped_particles(obj, nth)
