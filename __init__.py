@@ -1375,8 +1375,9 @@ def _report_deleted_names(op, r):
         op.report({"INFO"}, "bone %r, deleted in the scene, is taken for %r of the file"
                   % (name, was))
     for obj, name, bone in r["deleted_groups"]:
-        op.report({"WARNING"}, "%s: the vertices of the deleted bone %r now follow %r, the "
-                               "nearest bone left above it" % (obj, name, bone))
+        op.report({"WARNING"}, "%s: bone %r was deleted, so its vertices that no remaining bone "
+                               "moves now follow %r, the nearest bone left above it. Its other "
+                               "vertices keep their remaining bones" % (obj, name, bone))
 
 
 def _restamp_event_ranges(obj, written, src, ranges, before):
