@@ -1759,7 +1759,8 @@ def cloth_volume_line(arm_obj):
     over = [w for w, n, lim in (("capsules", nc, build_mod.CLOTH_CAPSULES_MAX),
                                 ("spheres", ns, build_mod.CLOTH_SPHERES_MAX)) if n > lim]
     return line, None if not over else (
-        "too many %s for cloth collision; an export of a model carrying cloth is refused"
+        "too many %s for cloth collision; an export of a model with cloth asks to leave the "
+        "last ones out"
         % " and ".join(over))
 
 
