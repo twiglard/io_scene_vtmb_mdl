@@ -2220,6 +2220,12 @@ def _report_lost_key_windows(op, objs):
                       % (obj.name, blender_export.listed(lost), blender_export.listed(new)))
 
 
+def _report_unsure_flexes(op, objs):
+    for obj in objs:
+        for text in blender_export.take_unsure_flex_texts(obj):
+            op.report({"WARNING"}, text)
+
+
 def _report_normals_past_limit(op, rows):
     for name, num in rows:
         op.report({"WARNING"}, "%s was written with the imported normals. With the ones Blender "
@@ -3027,9 +3033,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 *blender_export.mesh_objects(m, src).values(),
                 *blender_export.new_model_objects(m, src, obj)])
             # Before the numbers change that tell which model a vertex was joined from.
-            for text in blender_export.attach_joined_flex_keys(
-                    obj, blender_export.owned_meshes(obj), m):
-                self.report({"WARNING"}, text)
+            blender_export.attach_joined_flex_keys(obj, blender_export.owned_meshes(obj), m)
             # Before `tick_boxes_of_joined_cloth`, which marks every vertex where the box is unset.
             with_cloth = blender_export.take_over_joined_models(m, src)
             objs = [*blender_export.mesh_objects(m, src).values(),
@@ -3451,6 +3455,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         for name, why in mesh["flex_refused"]:
             self.report({"WARNING"},
                         "%s: no shape key could be written -- %s" % (name, why))
+        _report_unsure_flexes(self, map(bpy.data.objects.get, mesh["flex_written"]))
         if mesh.get("flex_carried"):
             n = len(mesh["flex_carried"])
             self.report({"INFO"},
@@ -4837,8 +4842,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
 
         _set_answers(self, context)
         _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
-        for text in blender_export.attach_joined_flex_keys(obj, meshes):
-            self.report({"WARNING"}, text)
+        blender_export.attach_joined_flex_keys(obj, meshes)
         blender_export.stamp_missing_model_numbers(obj, meshes)
         blender_export.leave_one_number_per_cloth_vertex(meshes)
         _report_settings_of_joined_cloth(
@@ -4889,6 +4893,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_curves_of_renamed_bones(
             self, r["lost_curves"] + _lost_curves_of_actions_left_out(obj), r["unsure_curves"])
         _report_restored_normals(self, meshes)
+        _report_unsure_flexes(self, () if self.no_mesh else meshes)
         _report_placed(self, moved)
         _report_renamed_materials(self)
         _report_object_slots(self, meshes)

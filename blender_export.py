@@ -13264,13 +13264,55 @@ def _flex_rows(named):
     return {name: (str(fd), build_mod.flex_target_key(t)) for name, (fd, t) in named.items()}
 
 
-def _flex_row_text(row):
-    return "flex %s at window (%s)" % (row[0], ", ".join("%g" % c for c in row[1]))
+def _flex_row_text(rows, name):
+    """The flex and window that the shape key `name` is written at, by `_flex_rows`'s `rows`."""
+    fd, targets = rows.get(name, (name, build_mod.FLEX_TARGET))
+    return "flex %s at window (%s)" % (fd, ", ".join("%g" % c for c in targets))
 
 
 # The panel sets no window on a key it takes for the file's own.
 SET_WINDOW_TEXT = ("To give a key other ones, copy it, use Set flex and window on the copy and "
                    "delete the original")
+
+
+# {reason: {shape key name: its `_flex_row_text`, then in a clash what the other models have}}
+UNSURE_FLEXES_KEY = "vtmb_unsure_flexes"
+
+
+def _unsure_flexes(obj):
+    """What `UNSURE_FLEXES_KEY` holds, without the keys since deleted or given another window."""
+    rows, blocks = _flex_rows(stamped_flex_keys(obj)), obj.data.shape_keys.key_blocks
+    unsure = obj.get(UNSURE_FLEXES_KEY)
+    return {reason: {name: text for name, text in keys.items()
+                     if name in blocks and text.startswith(_flex_row_text(rows, name))}
+            for reason, keys in (unsure.to_dict() if unsure else {}).items()}
+
+
+def take_unsure_flex_texts(obj):
+    """The texts to warn the user with about the joined shape keys of `obj` that can have a wrong
+    flex or window, once an export wrote them. This takes `UNSURE_FLEXES_KEY` off `obj`."""
+    if UNSURE_FLEXES_KEY not in obj or not has_shape_keys(obj):
+        return []
+    unsure = _unsure_flexes(obj)
+    del obj[UNSURE_FLEXES_KEY]
+    clashes, unread, unnamed = (unsure.get(x) for x in ("clash", "unread", "unnamed"))
+    texts = []
+    if clashes:
+        texts.append("%s: models joined in it have shape keys of one name that their files draw "
+                     "at different windows, and a key has only one: %s. To keep both, copy the "
+                     "key, undo in each of the two what it does to one model, and use Set flex "
+                     "and window on the copy" % (obj.name, listed(
+                         ["%s is written as %s" % x for x in clashes.items()], "; ")))
+    if unread:
+        texts.append("%s: the file of a model joined into it isn't known here, so the flex and "
+                     "window of these shape keys can be wrong: %s. Import that model to see its "
+                     "own. %s" % (obj.name, listed(unread), SET_WINDOW_TEXT))
+    if unnamed:
+        texts.append("%s: the file of the model joined into it has no shape keys of these names, "
+                     "and a join drops the flex and window set in the panel: %s. %s"
+                     % (obj.name, listed(["%s is written as %s" % x for x in unnamed.items()],
+                                         "; "), SET_WINDOW_TEXT))
+    return texts
 
 
 def _numbers_of_own_file(arm_obj, objs):
@@ -13286,10 +13328,11 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
     those in the joined model's file, which can be the donor `m`, or else those the armature has
     of its own. A join makes one key of two with one name, which keeps what it has where it moves
     a vertex of the object's own model. Without such a vertex, the stamps that `prestamp_flexes`
-    finds go too. Answers the texts to warn the user with."""
+    finds go too. `UNSURE_FLEXES_KEY` gets the keys to warn the user about. An export in place
+    without flexes numbers the joined vertices as the object's own, so a later one finds none."""
     from . import blender_import
     from . import blender_panel
-    joined, texts = {}, []
+    joined = {}
     for obj in objs:
         if has_shape_keys(obj) and obj.library is None:
             own, others = vertices_by_model(obj)
@@ -13301,7 +13344,9 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
     for x in _numbers_of_own_file(arm_obj, objs) - in_file.keys():
         in_file[x] = of_armature
     for obj, (own, others) in joined.items():
-        rows, clashes, unread, unnamed = _flex_rows(stamped_flex_keys(obj)), [], [], []
+        rows, unsure = _flex_rows(stamped_flex_keys(obj)), _unsure_flexes(obj)
+        clashes, unread, unnamed = (unsure.setdefault(x, {})
+                                    for x in ("clash", "unread", "unnamed"))
         was, authored = dict(rows), set(obj.get(blender_panel.FLEX_AUTHORED) or ())
         numbers = sorted(others, key=lambda x: -len(others[x]))
         blocks = obj.data.shape_keys.key_blocks
@@ -13309,6 +13354,8 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
         for kb in blocks[1:]:
             name, moved = kb.name, set(moved_vertices(key_coordinates(obj, kb, base), base))
             moving = [x for x in numbers if others[x] & moved]
+            for keys in unsure.values() if moving else ():
+                keys.pop(name, None)
             found = [in_file[x][name] for x in moving or numbers if name in in_file.get(x, ())]
             is_own = name in rows and bool(own & moved if moving else own)
             if not is_own and name in authored:
@@ -13320,7 +13367,7 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
                      if x or obj.data.get(MODEL_ATTR) or not own & moved):
                 if not is_own and name in of_armature:
                     rows[name] = of_armature[name]
-                unread.append(name)
+                unread[name] = _flex_row_text(rows, name)
             elif moving and not own & moved:
                 copied = re.fullmatch(r"(.+)\.\d{3,}", name)
                 taken = {row for key, row in rows.items() if key in blocks and key != name}
@@ -13328,30 +13375,20 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
                         and row[0] == copied[1] and key not in blocks and row not in taken]
                 if left:
                     rows[name] = left[0]
-                unnamed.append("%s is written as %s" % (
-                    name, _flex_row_text(rows.get(name, (name, build_mod.FLEX_TARGET)))))
-            for row in dict.fromkeys(found) if moving else ():
-                if row != rows[name]:
-                    clashes.append("%s is written as %s, and the other model has %s"
-                                   % (name, _flex_row_text(rows[name]), _flex_row_text(row)))
+                unnamed[name] = _flex_row_text(rows, name)
+            differing = [row for row in dict.fromkeys(found) if moving and row != rows[name]]
+            if differing:
+                clashes[name] = "%s, and another model has %s" % (
+                    _flex_row_text(rows, name),
+                    listed([_flex_row_text({name: row}, name) for row in differing]))
         for key in FLEX_KEY_STAMPS if prestamp_flexes(obj) else ():
             obj.pop(key, None)
         if rows != was:
             blender_import.stamp_flex_keys(obj, rows)
-        if clashes:
-            texts.append("%s: models joined in it have shape keys of one name that their files "
-                         "draw at different windows, and a key has only one: %s. To keep both, "
-                         "copy the key, undo in each of the two what it does to one model, and "
-                         "use Set flex and window on the copy" % (obj.name, listed(clashes, "; ")))
-        if unread:
-            texts.append("%s: the file of a model joined into it isn't known here, so the flex "
-                         "and window of these shape keys can be wrong: %s. Import that model to "
-                         "see its own. %s" % (obj.name, listed(unread), SET_WINDOW_TEXT))
-        if unnamed:
-            texts.append("%s: the file of the model joined into it has no shape keys of these "
-                         "names, and a join drops the flex and window set in the panel: %s. %s"
-                         % (obj.name, listed(unnamed, "; "), SET_WINDOW_TEXT))
-    return texts
+        if any(unsure.values()):
+            obj[UNSURE_FLEXES_KEY] = unsure
+        else:
+            obj.pop(UNSURE_FLEXES_KEY, None)
 
 
 def _models_written_anew(m, arm_obj):
@@ -17488,7 +17525,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "cloth_rebuilt": [], "cloth_renumbered": [], "cloth_carried": [],
             "cloth_promoted": [], "cloth_rigid": [], "left_out_on_rebuild": [],
             "flexes": 0, "flex_records": 0, "flex_skipped": 0, "flex_refused": [],
-            "flex_carried": [], "flex_gone": [], "flex_unkeyed": [],
+            "flex_carried": [], "flex_gone": [], "flex_unkeyed": [], "flex_written": [],
             "stray_groups": [], "stray_text": [], "bound_to_neighbours": 0,
             "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
@@ -17860,6 +17897,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             mesh["flex_skipped"] += skipped
             if why:
                 mesh["flex_refused"].append((obj.name, why))
+            else:
+                mesh["flex_written"].append(obj.name)
         for obj, bi, mi, origins, unit in [(*x, 1.0) for x in flexes_by_origin] + [
                 (x["object"], x["bodypart"], 0, x["origins"], scale) for x in appended]:
             if (bi, mi) not in emptied:
@@ -17867,6 +17906,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                     d, obj, bi, origins, unit, mi,
                     flexes_of_other_models(obj.data, flexed, unit))
                 mesh["flex_carried"].extend(carried)
+                mesh["flex_written"].append(obj.name)
                 mesh["flexes"] += k
                 mesh["flex_records"] += r
     # A dropped mesh's morphs leave with it, so nothing below may count on them.
