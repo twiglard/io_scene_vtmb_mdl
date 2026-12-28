@@ -15115,12 +15115,10 @@ def _no_surface_text(obj, owners, ledges, error):
     """Why `ledges` make no surface for the hull `obj`. `owners` has the name of the object that
     each ledge is a loose part of."""
     if isinstance(error, phy_mod.LedgeTooBig):
-        return ("%s: the convex hull of a loose part has %d triangles. One convex piece can have "
-                "at most %d, and one of over %d doesn't always fit in the file. In Edit Mode, "
-                "reduce the part to %d or fewer with Mesh > Clean Up > Decimate Geometry, or cut "
-                "it into several loose parts"
-                % (owners[error.ledge], len(ledges[error.ledge]), phy_mod.MAX_TRIANGLES,
-                   phy_mod.SURE_TRIANGLES, phy_mod.SURE_TRIANGLES))
+        return ("%s: the convex hull of a loose part has %d triangles, and one convex piece can "
+                "have at most %d. In Edit Mode, reduce the part with Mesh > Clean Up > Decimate "
+                "Geometry, or cut it into several loose parts"
+                % (owners[error.ledge], len(ledges[error.ledge]), phy_mod.MAX_TRIANGLES))
     points = len({p for l in ledges for t in l for p in t})
     if points > phy_mod.MAX_POINTS:
         return ("%s: the convex hulls of its loose parts have %d vertices together, and one solid "

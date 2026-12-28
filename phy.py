@@ -98,6 +98,9 @@ class Triangle:
         self.edges = [Edge(w) for w in words[1:]]
 
     def words(self):
+        if not (0 <= self.index < MAX_TRIANGLES and 0 <= self.pierce < MAX_TRIANGLES):
+            raise PhyError(f"triangle {self.index} facing triangle {self.pierce} does not fit "
+                           f"12 bits")
         h = (self.index | (self.pierce << 12) | (self.material << 24)
              | (self.virtual << 31))
         return (h,) + tuple(e.word() for e in self.edges)
@@ -460,8 +463,8 @@ def pierce_indices(points, tris):
     return pierced
 
 
-MAX_TRIANGLES = 8192    # IVP_MAX_TRIANGLES_PER_LEDGE
-SURE_TRIANGLES = 4096   # no two edges of so few are 0x4000 words apart
+# `tri_index` and `pierce_index` have 12 bits. IVP_MAX_TRIANGLES_PER_LEDGE, 8192, sizes an array.
+MAX_TRIANGLES = 4096
 MAX_POINTS = 0x10000
 
 
@@ -484,8 +487,8 @@ def opposite_indices(tris):
                 raise PhyError(f"triangle {i} edge {j} has no opposite: the ledge is not closed")
             rel = o - (i * 4 + j + 1)
             if not -0x4000 <= rel < 0x4000:
-                raise LedgeTooBig(f"triangle {i} edge {j}: opposite {rel} words away does not "
-                                  f"fit 15 bits")
+                raise PhyError(f"triangle {i} edge {j}: opposite {rel} words away does not "
+                               f"fit 15 bits")
             row.append(rel)
         out.append(row)
     return out
