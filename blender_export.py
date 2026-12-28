@@ -4429,8 +4429,9 @@ def _stamp_as_model(m, obj, gi, own):
         obj[PLACEMENT_KEY] = [c for row in rel for c in row]
     obj["vtmb_orig_co"] = home
     obj[HOME_UV_KEY] = [c for v in verts for c in (v.uv[0], 1.0 - v.uv[1])]
-    if has_shape_keys(obj) and "vtmb_flex_descs" not in obj:
-        blender_import.stamp_joined_flex_keys(obj, mo)
+    if has_shape_keys(obj):
+        blender_import.stamp_flex_keys(obj, {**blender_import.named_flex_keys(mo),
+                                             **stamped_flex_keys(obj)})
     cloths = [c for c in mo.cloths if c.row == 0]
     if cloths:
         _tick_box_of_joined_cloth(obj, own)
@@ -4465,6 +4466,9 @@ def take_over_joined_models(m, source):
     a cloth as the file has them."""
     from . import blender_scratch as scratch_mod
     arm_obj = getattr(m, "exported_armature", None)
+    if arm_obj is not None:
+        # Before the numbers change that tell which model a vertex was joined from.
+        attach_joined_flex_keys(arm_obj, owned_meshes(arm_obj), m)
     pieces = [] if arm_obj is None else [
         o for o in owned_meshes(arm_obj)
         if (o.get("vtmb_appended") or o.get("vtmb_index") is None) and o.data.library is None
@@ -6610,6 +6614,12 @@ FLEX_NRM_STEP = build_mod.M.FLEX_NORMAL_DELTA_SCALE / 255.0
 # What an import puts on an object with shape keys: their names, and the flexdesc and the four
 # targets of each. The armature has those of all models of its file.
 FLEX_KEY_STAMPS = ("vtmb_flex_names", "vtmb_flex_descs", "vtmb_flex_targets")
+
+
+def stamped_flex_keys(obj):
+    """{shape key name: (flexdesc, its four targets)} of the import's stamps on `obj`."""
+    names, *rows = (obj.get(key) or () for key in FLEX_KEY_STAMPS)
+    return dict(zip(names, zip(*rows)))
 
 
 def key_flex(name, names, descs, targets):
@@ -11160,10 +11170,10 @@ def _models_of_cloth(obj, nth, vertices):
     return {numbers[vi] if numbers else 0 for vi in vertices if stamps[vi] and vi not in averaged}
 
 
-def _models_with_cloth(numbers, m=None):
-    """{`model_number`: (name, cloth objects of row 0, vertices)} of each of the models `numbers`
-    that has a cloth in the donor `m` or in a file the scene's armatures came from."""
-    out, left = {}, set(numbers)
+def _models_by_number(numbers, m=None):
+    """{`model_number`: (file, model)} for those of `numbers` that a model of the donor `m` or of
+    a file the scene's armatures came from has."""
+    out, left = {}, set(numbers) - {0}
     sources = dict.fromkeys(o["vtmb_source"] for o in bpy.data.objects
                             if o.type == "ARMATURE" and o.get("vtmb_source"))
     for source in (m, *sources):
@@ -11175,10 +11185,21 @@ def _models_with_cloth(numbers, m=None):
             continue
         digest = mdl_digest(x.d)
         for gi, (_bi, _mi, _bp, mo) in enumerate(mesh_mod.models_of(x)):
-            row0, number = [c for c in mo.cloths if c.row == 0], model_number(digest, gi)
-            if row0 and number in left:
+            number = model_number(digest, gi)
+            if number in left:
                 left.remove(number)
-                out[number] = mo.name, row0, x.vertices(mo)
+                out[number] = x, mo
+    return out
+
+
+def _models_with_cloth(numbers, m=None):
+    """{`model_number`: (name, cloth objects of row 0, vertices)} of each of the models `numbers`
+    that `_models_by_number` finds and that has a cloth."""
+    out = {}
+    for number, (x, mo) in _models_by_number(numbers, m).items():
+        row0 = [c for c in mo.cloths if c.row == 0]
+        if row0:
+            out[number] = mo.name, row0, x.vertices(mo)
     return out
 
 
@@ -13161,22 +13182,40 @@ def attach_joined_volumes(arm_obj, objs, digest=None):
             _attach_volumes(arm_obj, found[0], of_model)
 
 
-def attach_joined_flex_keys(arm_obj, objs):
-    """Puts on each of `objs` that came without shape keys, and that an object with some was
-    joined to, the flexdesc and the targets of those that the imported file named."""
+def attach_joined_flex_keys(arm_obj, objs, m=None):
+    """Puts on each of `objs` the flexdesc and the targets of the shape keys that a join gave it:
+    those in the joined model's file, which can be the donor `m`, or else those the armature has
+    of its own. A join makes one key of two with one name, which keeps what it has unless none
+    of the object's own vertices are left."""
+    from . import blender_import
+    from . import blender_panel
     from . import blender_scratch as scratch_mod
-    names, descs, targets = (list(arm_obj.get(key) or ()) for key in FLEX_KEY_STAMPS)
-    if not len(names) == len(descs) == len(targets):
-        return
+    joined = {}
     for obj in objs:
-        if (not has_shape_keys(obj) or any(key in obj for key in FLEX_KEY_STAMPS)
-                or obj.library is not None or not scratch_mod.vertices_of_other_models(obj.data)):
+        if not has_shape_keys(obj) or obj.library is not None or prestamp_flexes(obj):
             continue
-        keys = obj.data.shape_keys.key_blocks
-        rows = [row for row in zip(names, descs, targets) if row[0] in keys]
-        if rows:
-            for key, column in zip(FLEX_KEY_STAMPS, zip(*rows)):
-                obj[key] = [x if isinstance(x, str) else list(x) for x in column]
+        # A mesh without a number of its own has 0 on the vertices no import numbered.
+        own = obj.data.get(MODEL_ATTR) or 0
+        numbers = collections.Counter(
+            x for x in scratch_mod._point_ints(obj.data, MODEL_ATTR) or () if x != own)
+        has_own_vertices = numbers.total() < len(obj.data.vertices)
+        stamped = list(obj.get("vtmb_flex_names" if has_own_vertices
+                               else blender_panel.FLEX_AUTHORED) or ())
+        names = [kb.name for kb in obj.data.shape_keys.key_blocks[1:] if kb.name not in stamped]
+        if names and numbers:
+            joined[obj] = names, [number for number, _n in numbers.most_common()]
+    models = _models_by_number({x for _names, numbers in joined.values() for x in numbers}, m)
+    for obj, (names, numbers) in joined.items():
+        files = [blender_import.named_flex_keys(models[x][1]) for x in numbers if x in models]
+        if len(files) < len(numbers):
+            files.append(stamped_flex_keys(arm_obj))
+        found = {}
+        for named in files:
+            for name in names:
+                if name in named:
+                    found.setdefault(name, named[name])
+        if found:
+            blender_import.stamp_flex_keys(obj, {**stamped_flex_keys(obj), **found})
 
 
 def _models_written_anew(m, arm_obj):

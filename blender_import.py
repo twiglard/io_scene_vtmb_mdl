@@ -722,12 +722,17 @@ def _names_of_flex_keys(keys):
     return names
 
 
-def stamp_joined_flex_keys(obj, model):
-    """Puts on `obj`, that an object with the shape keys of `model` was joined into, what
-    `build_shape_keys` puts there. A join keeps the names of the keys."""
+def named_flex_keys(model):
+    """{name of the shape key that `build_shape_keys` makes: (its flexdesc's name, its four
+    targets)}."""
     keys = _flex_keys(model)
-    if keys:
-        _stamp_flex_keys(obj, keys, _names_of_flex_keys(keys))
+    return dict(zip(_names_of_flex_keys(keys), keys.values()))
+
+
+def stamp_flex_keys(obj, named):
+    """Puts `named`, `named_flex_keys`'s, on `obj` as `build_shape_keys` does."""
+    if named:
+        _stamp_flex_keys(obj, named, list(named))
 
 
 def stamp_flex_keys_of_file(arm_obj, m):
@@ -736,13 +741,10 @@ def stamp_flex_keys_of_file(arm_obj, m):
     is left out."""
     found, ambiguous = {}, set()
     for model in (mo for bp in m.bodyparts for mo in bp.models):
-        keys = _flex_keys(model)
-        for name, key in zip(_names_of_flex_keys(keys), keys.values()):
+        for name, key in named_flex_keys(model).items():
             if found.setdefault(name, key) != key:
                 ambiguous.add(name)
-    names = [name for name in found if name not in ambiguous]
-    if names:
-        _stamp_flex_keys(arm_obj, {name: found[name] for name in names}, names)
+    stamp_flex_keys(arm_obj, {name: key for name, key in found.items() if name not in ambiguous})
 
 
 def build_shape_keys(obj, model, scale):
