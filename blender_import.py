@@ -1798,6 +1798,12 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
     objs, warning = ([], None) if not with_mesh else \
         build_meshes(context, m, arm_obj, name, scale, content, with_flexes)
     empties = build_accessories(context, m, arm_obj, name, scale)
+    eye_mats = {(o["vtmb_model"], i): o.data.materials[slot]
+                for o in objs for slot, i in o.get("vtmb_eye_slots") or ()}
+    for obj in empties:
+        mat = eye_mats.get((obj.get("vtmb_eyeball_model"), obj.get("vtmb_eyeball")))
+        if mat is not None:
+            obj[export_mod.EYE_MESH_MATERIAL_KEY] = mat
     hulls, note = (build_hulls(context, m, arm_obj, name, scale, content) if with_phy
                    else ([], None))
     if note:

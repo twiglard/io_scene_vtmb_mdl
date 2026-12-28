@@ -9593,7 +9593,7 @@ def _draws_eyeball(obj, i):
     return any(k == i and slot in with_faces for k, slot in _eyeball_slots(obj))
 
 
-# On an eyeball empty, the material its eye mesh had at the last export.
+# On an eyeball empty, the material its eye mesh had at the import or the last export.
 EYE_MESH_MATERIAL_KEY = "vtmb_eyeball_mesh_material"
 
 
@@ -9618,6 +9618,16 @@ def attach_joined_eyes(arm_obj, models, num_eyeballs=None):
         mat = eye.get(EYE_MESH_MATERIAL_KEY)
         if drawn or mat is None or not model:
             continue
+        if not any(model in (name, o.get("vtmb_model")) for o, name in models.items()):
+            # An export without a donor put the name it gave an object's model on the empty,
+            # and the object has become that of a model of the file since, with its eye slots.
+            taken = {(o.get("vtmb_eyeball_model"), int(o["vtmb_eyeball"])) for o in eyes}
+            free = [(k, name) for o, name in models.items() for k, slot in slots[o]
+                    if slot in with_faces[o] and o.data.materials[slot] == mat
+                    and not taken & {(name, k), (o.get("vtmb_model"), k)}]
+            if len(free) == 1:
+                eye["vtmb_eyeball"], eye["vtmb_eyeball_model"] = free[0]
+                continue
         found = [(o, slot) for o in models for slot, x in enumerate(o.data.materials)
                  if x == mat and slot in with_faces[o] and slot not in {s for _k, s in slots[o]}]
         if len(found) != 1:
