@@ -2235,6 +2235,15 @@ def _report_joined_garments(op, r):
                       for model, own in others), remedy))
 
 
+def _report_ignored_pins(op, r):
+    for name, num in r["ignored_pins"]:
+        if num:
+            op.report({"WARNING"}, "%s: %d of the vertices in its pin group are on faces that the "
+                                   "file draws rigidly, and these stay rigid. To have them "
+                                   "simulated, separate them from the cloth into an object of "
+                                   "their own" % (name, num))
+
+
 def _report_settings_of_joined_cloth(op, rows):
     for name, model in rows:
         op.report({"WARNING"}, "%s: the object of model %r was joined into it, and a join drops "
@@ -3669,6 +3678,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                                      "%s" % (name, why))
         _report_cloth_box_off(self, r)
         _report_joined_garments(self, r)
+        _report_ignored_pins(self, r)
         _report_flexed_cloth(self, r)
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
@@ -4862,6 +4872,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                            "; %d vertices connected to no pinned one stay rigid" % nrigid))
         _report_cloth_box_off(self, r)
         _report_joined_garments(self, r)
+        _report_ignored_pins(self, r)
         _report_flexed_cloth(self, r)
         for name, copies in r.get("seams") or ():
             self.report({"INFO"}, "%s: %d vertices on a UV mirror seam written twice, one "

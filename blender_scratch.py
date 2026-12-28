@@ -1035,24 +1035,73 @@ def stamped_particles(obj, nth=0):
     return [None if vi in unstamped else s for vi, s in enumerate(stamps)] if unstamped else stamps
 
 
+def _connected_parts(me, vertices, is_by_place):
+    """The sets of `vertices` that faces with every corner among them join, and where
+    `is_by_place` one position too."""
+    parent, at = {vi: vi for vi in vertices}, {}
+
+    def root(vi):
+        while parent[vi] != vi:
+            parent[vi] = vi = parent[parent[vi]]
+        return vi
+
+    for vi in parent if is_by_place else ():
+        parent[root(vi)] = root(at.setdefault(tuple(round(c, 4) for c in me.vertices[vi].co), vi))
+    for p in me.polygons:
+        if all(vi in parent for vi in p.vertices):
+            for vi in p.vertices[1:]:
+                parent[root(vi)] = root(p.vertices[0])
+    parts = {}
+    for vi in parent:
+        parts.setdefault(root(vi), set()).add(vi)
+    return list(parts.values())
+
+
+def _vertices_off_file_cloth(me, unstamped):
+    """The vertices of each connected part made only of those in `unstamped` and those an export
+    marked as added, with none on the file's cloth. All of them on a mesh that has no vertex of
+    that cloth, as one separated from it."""
+    on_cloth, nth = set(), 0
+    while (stamps := _point_ints(
+            me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))) is not None:
+        on_cloth.update(vi for vi, s in enumerate(stamps) if s)
+        nth += 1
+    if not on_cloth:
+        return set(range(len(me.vertices)))
+    marked = {vi for vi, x in enumerate(_point_ints(me, export_mod.ADDED_ATTR) or ()) if x}
+    added = (unstamped | marked) - on_cloth
+    if not added:
+        return added
+    return set().union(*(part for part in _connected_parts(me, range(len(me.vertices)), False)
+                         if part <= added))
+
+
 def vertices_on_unstamped_cloth(obj, nth=0):
-    """The vertices no import stamped, as those of a cloth made in Blender and joined with an
-    imported one, on each part of the `nth` cloth that has both a pin and a free particle. A
-    part that no pin holds is an ordinary mesh, and one on an earlier cloth isn't on this one."""
-    models = _point_ints(obj.data, export_mod.MODEL_ATTR)
-    if models and 0 not in models:
+    """The vertices with no particle in the file, as those of a cloth made in Blender and joined
+    with an imported one, on each part of the `nth` cloth that has both a pin and a free
+    particle. One that an export stamped, as while no pin held it, needs a pin in its own part.
+    A part that no pin holds is an ordinary mesh, and one on an earlier cloth isn't on this one."""
+    me = obj.data
+    if _point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth)) is None:
         return set()
-    left = {vi for vi in unstamped_vertices(obj.data) if not (models and models[vi])}
-    found = set()
-    for number in range(nth + 1) if left else ():
-        left -= found
+    models, unstamped, found = _point_ints(me, export_mod.MODEL_ATTR), set(), set()
+    if not models or 0 in models:
+        unstamped = {vi for vi in unstamped_vertices(me) if not (models and models[vi])}
+    off_cloth = _vertices_off_file_cloth(me, unstamped)
+    for number in range(nth + 1) if unstamped or off_cloth else ():
+        unstamped, off_cloth = unstamped - found, off_cloth - found
         found, pinned = set(), _pinned_vertices(obj, number)
-        stamps = _stamps_of_file_vertices(obj, number) if pinned else None
-        stamps = [None if vi in left else s for vi, s in enumerate(stamps or ())]
+        if not pinned:
+            continue
+        stamps = _stamps_of_file_vertices(obj, number) if unstamped else ()
+        stamps = [None if vi in unstamped else s for vi, s in enumerate(stamps or ())]
         for part in cloth_parts(obj, stamps) if stamps else ():
             vs = {v for particle in part for v in particle}
             if not vs.isdisjoint(pinned) and not vs <= pinned:
-                found |= vs & left
+                found |= vs & unstamped
+        for vs in _connected_parts(me, off_cloth, True):
+            if not vs.isdisjoint(pinned) and not vs <= pinned:
+                found |= vs
     return found
 
 
@@ -1168,14 +1217,16 @@ def cloth_parts(obj, stamps):
 
 
 def vertices_on_pinned_cloth(obj, left_out=()):
-    """The vertices of each part of the imported cloths that has both a pin and a free particle.
-    `left_out` holds the numbers of cloths not to look at."""
+    """The vertices of each part of the imported cloths, and of those joined with them, that has
+    both a pin and a free particle. `left_out` holds the numbers of cloths not to look at."""
     out, nth = set(), 0
     while True:
         stamps = stamped_particles(obj, nth)
         if stamps is None:
             return out
         pinned = _pinned_vertices(obj, nth)
+        if nth not in left_out:
+            out |= vertices_on_unstamped_cloth(obj, nth)
         for part in (cloth_parts(obj, stamps)
                      if pinned and any(s != 0 for s in stamps) and nth not in left_out
                      else ()):
@@ -1561,6 +1612,7 @@ def add_meshes(d, arm_obj, mesh_objs, bone_index, scale=1.0, owners=None, face=N
                 if got is not None:
                     cloths.append((obj.name, got["pinned"], got["particles"], got["rigid"]))
                     if face is not None:
+                        face.setdefault("ignored_pins", []).append((obj.name, got["ignored_pins"]))
                         face.setdefault("joined_garments", []).extend(
                             (obj.name, *row) for row in export_mod.garments_with_other_settings(
                                 obj, got["models"]))
@@ -3179,6 +3231,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
             "cloths": cloths, "cloth_box_off": [
                 o.name for o in mesh_objs if has_cloth_with_box_off(o)],
             "joined_garments": face.get("joined_garments") or [],
+            "ignored_pins": face.get("ignored_pins") or [],
             "cloth_flexed": build_mod.flexed_cloth_vertices(
                 d, export_mod.vtx_mod.Vtx(path, vtx)),
             "stray_groups": stray, "stray_text": face["stray_text"],

@@ -4013,6 +4013,8 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     numbers = numbers or scratch_mod.numbers_of_file_cloths(
         obj, sum(c.row == 0 for c in mo.cloths))
     was_on = [scratch_mod.stamped_particles(obj, number) for number in numbers] if first else []
+    on_new_cloth = set().union(*(scratch_mod.vertices_on_unstamped_cloth(obj, number)
+                                 for number in numbers)) if first else set()
     if runs is None:
         # `vtmb_orig_co` moves with the mesh being written, which can be a copy of `me`.
         ident = scratch_mod.identity_map(obj, obj.data)
@@ -4108,6 +4110,11 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
             if b is not None:
                 copies[b].append(j)
         if me.attributes.get("vtmb_cloth_particle") is not None:
+            # An export while they were rigid marked their faces so.
+            att = me.attributes.get(FACE_ATTR)
+            for p, x in zip(me.polygons, att.data) if on_new_cloth and att is not None else ():
+                if x.value < 0 and on_new_cloth.issuperset(p.vertices):
+                    x.value = 0
             blender_import.stamp_cloth_faces(me, [
                 {b for b, js in copies.items() if not vs.isdisjoint(js)}
                 for vs in blender_import.vertices_by_cloth(mo)])
@@ -10696,9 +10703,10 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     cloth the particles are the file's, as `stamped_particles` has them, and so is each cloth
     object after the first, `nth` being `cloth.nth_cloth_name`'s.
 
-    {particles, pinned, rigid, meshes, numbers, models, flips}, `rigid` counting that part's
-    vertices, `meshes` the bound ones, `numbers` the `nth` of each cloth object made, `models`
-    what `garments_with_other_settings` reads and `flips` the bit per Blender vertex of a
+    {particles, pinned, rigid, ignored_pins, meshes, numbers, models, flips}, `rigid` counting
+    that part's vertices, `ignored_pins` what `_num_ignored_pins` does, `meshes`
+    the bound ones, `numbers` the `nth` of each cloth object made, `models` what
+    `garments_with_other_settings` reads and `flips` the bit per Blender vertex of a
     two-sided sheet, whose sides take opposite ones whatever Flip normals says. None for an
     object with no vertex of the cloth left, or where the user answered to write an ordinary
     mesh.
@@ -10720,8 +10728,9 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
                   if vg is not None and any(g.group == vg.index for g in v.groups))
     has_next, all_pinned = scratch_mod.stamped_particles(obj, nth + 1) is not None, False
     on_it = {vi for vi, stamp in enumerate(stamps or ()) if stamp != 0}
-    if stamps and (on_it and on_it <= scratch_mod.vertices_on_rigid_faces(obj.data)
-                   or not on_it and not members):
+    rigid_faces = (scratch_mod.vertices_on_rigid_faces(obj.data)
+                   - scratch_mod.vertices_on_unstamped_cloth(obj, nth))
+    if stamps and (on_it and on_it <= rigid_faces or not on_it and not members):
         # The cloth's faces were separated or deleted, and the object kept its keys. A rigid face
         # beside them can still have copies of the pins, whose own vertices left.
         return (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
@@ -10908,6 +10917,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     extra["cloth"] = cloth_mod.with_column(extra["cloth"], cl) if nth and extra.get("cloth") else cl
     out = {"particles": c.numparticles, "pinned": npin, "meshes": sorted(bind), "numbers": [nth],
            "rigid": sum(1 for j in set(j for t in corners for j in t) if of[j] not in index),
+           "ignored_pins": _num_ignored_pins(obj.data, stamps, members, place, {
+               place[vi] for vi, p in zip(vertex, of) if p in index}),
            "models": [(nth, models, preset, cscale, slack, sigma, _bend_sigma(c))],
            "flips": dict(zip(vertex, flips)) if two_sided else None}
     more = (author_cloth(d, bi, mi, obj, origins, tris, scale, nth + 1)
@@ -10915,8 +10926,23 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     if more is not None:
         out["meshes"] = sorted({*bind, *more["meshes"]})
         out.update((key, out[key] + more[key]) for key in (
-            "particles", "pinned", "rigid", "numbers", "models"))
+            "particles", "pinned", "rigid", "ignored_pins", "numbers", "models"))
     return out
+
+
+def _num_ignored_pins(me, stamps, members, place, particle_places):
+    """How many of `members`, the vertices of a cloth's pin group, the file draws rigidly at no
+    particle's place, beside a vertex that isn't in the group. A pin the import stamped has the
+    number of its particle in `stamps`."""
+    ignored = {vi for vi in members if stamps and stamps[vi] == 0}
+    if not ignored:
+        return 0
+    beside_free = set()
+    for a, b in (tuple(e.vertices) for e in me.edges):
+        if (a in members) != (b in members):
+            beside_free.update((a, b))
+    is_at_particle = _find_by_position(dict.fromkeys(particle_places, True))
+    return sum(vi in beside_free and not is_at_particle(place[vi]) for vi in ignored)
 
 
 def _bend_sigma(c):
@@ -17688,6 +17714,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                             for x in cloth_added], "cloth_not_added": cloth_not_added,
             "joined_garments": [(x["name"], *row) for x in cloth_added
                                 for row in x["other_settings"]],
+            "ignored_pins": [(x["name"], x["ignored_pins"]) for x in cloth_added],
             "cloth_box_off": cloth_box_off,
             "lods": lods, "no_vtx": no_vtx, "vtx_eye_flags": eye_flags,
             "hulls_left_out": sorted(_hulls_left_out) if hulls or built is not None else [],
