@@ -7646,10 +7646,11 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
                           root_motion_in_keys=True, emitted=None):
     """Writes each action an export of `source` skips into the include it was imported from,
     animations only: poses by bone name, the include's animation names kept, no armature
-    stash read. [(include, [(animation, action, what of it was written if not its keys)],
-    why not written or None)]. `emitted` is what `emit_include_actions` returned for these
-    arguments, written instead of emitting. Each action written counts as unedited from then
-    on, and what another one of the file holds unedited becomes what the file has now."""
+    stash read. [(include, [(animation, action, None where its keys were written, else what
+    else was, "" for nothing)], why not written or None)]. `emitted` is what
+    `emit_include_actions` returned for these arguments, written instead of emitting. Each
+    action written counts as unedited from then on, and what another one of the file holds
+    unedited becomes what the file has now."""
     rows, files, digests = emitted if emitted is not None else emit_include_actions(
         context, arm_obj, source, scale, content, root_motion, root_motion_in_keys)
     if not files:
@@ -7668,7 +7669,7 @@ def write_include_actions(context, arm_obj, source, scale, content=None, root_mo
     for dest, data in files:
         m = mdl_mod.Mdl(dest, data)
         first_seqs, names = blender_import._first_seq(m), [a.name for a in m.anims]
-        written = {name: not values for path, wrote, _why in rows if path == dest
+        written = {name: values is None for path, wrote, _why in rows if path == dest
                    for _anim, name, values in wrote}
         was, now = digests[dest]
         for act in of_dest[dest]:
@@ -7909,12 +7910,21 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                 for index, act in rates.items():
                     struct.pack_into("<f", d.anims[index].raw, 0x04, stored_rate(act))
                     values[act].append("the frame rate")
-                for act in itertools.chain.from_iterable(citers.values()):
-                    if act in values:
-                        values[act] += [{"vtmb_seq_flags": "the sequence flags",
-                                         "vtmb_activity": "the Activity"}[k] for k in edited[act]]
+                for k, citing in citers.items():
+                    for act, key in ((a, key) for a in citing for key in edited[a]):
+                        field = {"vtmb_seq_flags": "the sequence flags",
+                                 "vtmb_activity": "the Activity"}[key]
+                        if not is_sequence_edit_in(d.seqs[k], arm_obj, act, key, edited[act]):
+                            why.append(_other_value_text(
+                                d.seqs[k], field, key, act,
+                                [a.name for a in citing if a != act and key in edited[a]
+                                 and is_sequence_edit_in(d.seqs[k], arm_obj, a, key, edited[a])]))
+                        elif act in values:
+                            values[act].append(field)
+                cited = set(itertools.chain.from_iterable(citers.values()))
+                # One without a written field is here too, for it takes the file's values.
                 wrote += [(names[stamped_index(names, act)], act.name, listed(got))
-                          for act, got in values.items() if got]
+                          for act, got in values.items() if got or act in cited]
                 uncited = [a.name for a in seq_edits.values()
                            if not any(a in citing for citing in citers.values())]
                 if uncited:
@@ -7924,7 +7934,7 @@ def emit_include_actions(context, arm_obj, source, scale, content=None, root_mot
                     drop = leave_out_parts_not_carried(d)
                     files.append((dest, build_mod.emit(d, checksum=d.checksum, drop=drop)))
                     digests[dest] = was, now
-            with_keys = [a for _n, a, values in wrote if not values]
+            with_keys = [a for _n, a, values in wrote if values is None]
             if sampler.unkeyed_pose and sampler.unkeyed_pose[0] in with_keys:
                 why.append(unkeyed_pose_text(*sampler.unkeyed_pose))
             moving = [a for a in with_keys if a in sampler.moving_object]
@@ -7993,6 +8003,27 @@ def with_sequence_edit(key, had, now, have):
         changed = had ^ int(now or 0)
         return have & ~changed | int(now or 0) & changed
     return have if (now or "") == had else now
+
+
+def _value_of_record(rec, key):
+    if key == "vtmb_seq_flags":
+        return struct.unpack_from("<i", rec.raw, mdl_mod.SEQ_FLAGS)[0]
+    return rec.extra.get("activity") or ""
+
+
+def is_sequence_edit_in(rec, arm_obj, action, key, edited):
+    """Whether the sequence record `rec` has the action's edit of the property `key`. `edited` is
+    its `edited_sequence_fields`."""
+    have = _value_of_record(rec, key)
+    return with_sequence_edit(key, edited[key], action_field(arm_obj, action, key), have) == have
+
+
+def _other_value_text(rec, field, key, action, setters):
+    """Why the action's edit of `field` is not in `rec`, whose value the actions `setters` set."""
+    return "%s of %s, since the sequence %r has %s%s, and the action has that too now" % (
+        field, action.name, rec.name,
+        ("0x%04x" if key == "vtmb_seq_flags" else "%r") % _value_of_record(rec, key),
+        " from %s" % listed(setters) if setters else "")
 
 
 def _take_sequence_fields(action, seq, is_written):

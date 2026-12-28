@@ -788,7 +788,7 @@ def _report_unkeepable(op, names):
 def _report_includes(op, rows):
     for dest, wrote, why in rows:
         name = os.path.basename(dest.split("!")[-1])
-        whole = ["%s from %s" % (anim, act) for anim, act, values in wrote if not values]
+        whole = ["%s from %s" % (anim, act) for anim, act, values in wrote if values is None]
         if whole:
             op.report({"INFO"}, "%s: %d animation%s written into it: %s"
                       % (name, len(whole), "" if len(whole) == 1 else "s",
