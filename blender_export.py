@@ -4459,18 +4459,33 @@ def _stamp_as_model(m, obj, gi, own):
     return is_as_in_file
 
 
-def stamp_missing_model_numbers(objs):
+def _digests_of_donor_and_source(arm_obj, m=None):
+    """The `mdl_digest` of the donor `m` and of the file that `arm_obj` was imported from."""
+    out = [] if m is None else [_file_digest(m)]
+    try:
+        with open(str(arm_obj.get("vtmb_source") or ""), "rb") as f:
+            out.append(mdl_digest(f.read()))
+    except OSError:
+        pass
+    return out
+
+
+def stamp_missing_model_numbers(arm_obj, objs, m=None):
     """Gives the mesh of each of `objs` that an import before `MODEL_ATTR` made the number of its
     model, where a join left it no vertex of its own. Without it, `vertices_of_other_models` finds
-    none there. An object without `DIGEST_KEY` gets -1, which no model has."""
+    none there. An object without `DIGEST_KEY` gets the number its model has in the donor `m` or
+    in the armature's file where a vertex has that number, and else -1, which no model has."""
     from . import blender_scratch as scratch_mod
     for obj in objs:
         me = obj.data
         numbers = scratch_mod._point_ints(me, MODEL_ATTR)
         if (numbers and 0 not in numbers and me.get(MODEL_ATTR) is None and me.library is None
                 and obj.get("vtmb_index") is not None):
-            digest = obj.get(DIGEST_KEY)
-            me[MODEL_ATTR] = -1 if digest is None else model_number(digest, obj["vtmb_index"])
+            digest, index = obj.get(DIGEST_KEY), obj["vtmb_index"]
+            me[MODEL_ATTR] = model_number(digest, index) if digest is not None else next(
+                (x for x in (model_number(y, index)
+                             for y in _digests_of_donor_and_source(arm_obj, m))
+                 if x in numbers), -1)
 
 
 def take_over_joined_models(m, source):
@@ -4482,7 +4497,7 @@ def take_over_joined_models(m, source):
     from . import blender_scratch as scratch_mod
     arm_obj = getattr(m, "exported_armature", None)
     if arm_obj is not None:
-        stamp_missing_model_numbers(owned_meshes(arm_obj))
+        stamp_missing_model_numbers(arm_obj, owned_meshes(arm_obj), m)
     pieces = [] if arm_obj is None else [
         o for o in owned_meshes(arm_obj)
         if (o.get("vtmb_appended") or o.get("vtmb_index") is None) and o.data.library is None
@@ -6136,6 +6151,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
                         len(runs), count - (0 if kept else len(empty)), bi, mi,
                         ", where " + " and ".join(problems) if problems else ""))
     if not kept:
+        why = why or "every vertex in the scene was added, or joined from another object"
         carries = []
         has_flexes = any(x.kids for x in mr.kids)
         if are_flexes_rewritten:
