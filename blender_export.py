@@ -4239,7 +4239,8 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
     obj["vtmb_filetype"] = mo.filetype
     if not first:
         return None
-    if tags is None and rows is not None and MODEL_ATTR in me.attributes and not _mesh_sharers(obj):
+    if (tags is None and rows is not None and not _mesh_sharers(obj)
+            and (MODEL_ATTR in me.attributes or not obj.get("vtmb_appended"))):
         # For an object this one is joined to. Without the positions, `identity_map` reads none.
         obj.pop("vtmb_orig_co", None)
         tags = [own.get(vi, -1) for vi in range(len(me.vertices))]
