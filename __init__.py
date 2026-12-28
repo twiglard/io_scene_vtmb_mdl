@@ -3390,11 +3390,11 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "to keep the file's"
                         % (len(gone), "it" if len(gone) == 1 else "them",
                            blender_export.listed(said)))
-        for obj, n in mesh.get("flex_unkeyed") or ():
+        for name, n in mesh.get("flex_unkeyed") or ():
             self.report({"INFO"},
                         "%s has no shape key, so its %d flex record%s written as the file "
                         "had them: deleting every key does not remove a flex"
-                        % (obj, n, " is" if n == 1 else "s are"))
+                        % (name, n, " is" if n == 1 else "s are"))
         if self.write_flexes:
             _report_lost_key_windows(self, objs)
         _report_undriven_flexes(self, mesh.get("flex_undriven"))
