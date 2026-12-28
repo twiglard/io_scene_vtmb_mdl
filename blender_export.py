@@ -7272,11 +7272,14 @@ def ask_about_other_donor(m, arm_obj, scale, content, fields):
             drawn_model(mo) for _bi, _mi, _bp, mo in mesh_mod.models_of(m)):
         return names
     base = os.path.basename(m.path)
-    got = ask("donor_of_other_model", None,
-              "%s is neither the file this armature was imported from nor a copy exported from "
-              "it since that file was last written, so none of its models is replaced by a mesh "
-              "of the scene. Added or edited since the import: %s"
-              % (base, listed(map(repr, names))),
+    # Only a script's `source` gives another donor to an armature that has a `vtmb_source`.
+    text = ("%s is neither the file this armature was imported from nor a copy exported from "
+            "it since that file was last written, so none of its models is replaced by a mesh "
+            "of the scene. Added or edited since the import: %s" if arm_obj.get("vtmb_source")
+            else "The armature was imported from no file, and %s is no copy exported from it, so "
+            "none of the file's models is replaced by a mesh of the scene. The armature's "
+            "meshes: %s")
+    got = ask("donor_of_other_model", None, text % (base, listed(map(repr, names))),
               [("add", "Add the armature's meshes",
                 "Every mesh object of the armature is written as a new model beside those of "
                 "%s. Another export with the file written as donor adds them again" % base),
@@ -15108,18 +15111,38 @@ def hull_ledges(obj, scale, with_dents_filled=False, phy_choice=None, move=None)
     return ledges, dents
 
 
+def _no_surface_text(obj, owners, ledges, error):
+    """Why `ledges` make no surface for the hull `obj`. `owners` has the name of the object that
+    each ledge is a loose part of."""
+    if isinstance(error, phy_mod.LedgeTooBig):
+        return ("%s: the convex hull of a loose part has %d triangles. One convex piece can have "
+                "at most %d, and one of over %d doesn't always fit in the file. In Edit Mode, "
+                "reduce the part to %d or fewer with Mesh > Clean Up > Decimate Geometry, or cut "
+                "it into several loose parts"
+                % (owners[error.ledge], len(ledges[error.ledge]), phy_mod.MAX_TRIANGLES,
+                   phy_mod.SURE_TRIANGLES, phy_mod.SURE_TRIANGLES))
+    points = len({p for l in ledges for t in l for p in t})
+    if points > phy_mod.MAX_POINTS:
+        return ("%s: the convex hulls of its loose parts have %d vertices together, and one solid "
+                "can have at most %d. In Edit Mode, reduce them with Mesh > Clean Up > Decimate "
+                "Geometry, or delete some of the parts"
+                % (obj.name, points, phy_mod.MAX_POINTS))
+    return "%s: %s" % (obj.name, error)
+
+
 def hull_surface(obj, scale, tag=phy_mod.IVPS, with_dents_filled=False, phy_choice=None,
                  move=None, pieces=()):
-    """(`obj`'s `hull_ledges` and the ledges `pieces` as one surface, the dents). Ledges that
-    make no surface raise `SceneRefused` when `phy_choice` is None, else the export asks."""
+    """(`obj`'s `hull_ledges` and `_piece_ledges`' `pieces` as one surface, the dents). Ledges
+    that make no surface raise `SceneRefused` when `phy_choice` is None, else the export asks."""
     ledges, dents = hull_ledges(obj, scale, with_dents_filled, phy_choice, move)
-    ledges = ledges + list(pieces)
+    owners = [obj.name] * len(ledges) + [name for name, _l in pieces]
+    ledges = ledges + [l for _name, l in pieces]
     if (dents and not with_dents_filled) or not ledges:
         return None, dents
     try:
         return phy_mod.build_surface(ledges, tag), dents
     except phy_mod.PhyError as e:
-        text = "%s: %s" % (obj.name, e)
+        text = _no_surface_text(obj, owners, ledges, e)
         if phy_choice is None:
             raise SceneRefused(text + ". Nothing was written") from None
     ask("hull_makes_no_surface" + _no_file_phy_site_end(phy_choice), obj.name, text,
@@ -15309,13 +15332,13 @@ def first_frame_pose(source, d, m):
 
 
 def _piece_ledges(pieces, scale, pose, phy_choice):
-    """(the ledges, [(object name, part, vertices inside its hull)]) of `pieces`, [(hull
-    object, its file bone or None)], in a prop's solid's space, `pose` being
+    """([(object name, ledge)], [(object name, part, vertices inside its hull)]) of `pieces`,
+    [(hull object, its file bone or None)], in a prop's solid's space, `pose` being
     `first_frame_pose`'s."""
     out, dents = [], []
     for o, fb in pieces:
         got, bad = hull_ledges(o, scale, True, phy_choice, pose.get(fb))
-        out += got
+        out += [(o.name, l) for l in got]
         dents += [(o.name, n, c) for n, c in bad]
     return out, dents
 
@@ -15408,8 +15431,8 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     ordinals, unsure = hull_ordinals(arm_obj, m, [kv.get("name", "") for kv in solids], names)
     if unsure:
         ask("hull_solids_unknown", None,
-            "the solids of the file's ragdoll (.phy) are in another order than when this scene "
-            "was made, and nothing tells which of them %s %s. Re-import the model to edit it"
+            "solids of the file's ragdoll (.phy) were removed or put in another order since this "
+            "scene was made, and nothing tells which of them %s %s. Re-import the model to edit it"
             % (_quoted([o.name for o in unsure]), "is" if len(unsure) == 1 else "are"),
             [("keep", "Keep the file's .phy",
               "The .phy, the ragdoll with its joints, is written as the file has it, and the "

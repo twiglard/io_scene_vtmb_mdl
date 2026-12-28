@@ -54,6 +54,10 @@ class PhyError(ValueError):
     pass
 
 
+class LedgeTooBig(PhyError):
+    """More triangles than a ledge can hold. `build_surface` sets `ledge`, its index."""
+
+
 class NoSolidLeft(PhyError):
     """`drop_solids` would drop every solid."""
 
@@ -457,6 +461,8 @@ def pierce_indices(points, tris):
 
 
 MAX_TRIANGLES = 8192    # IVP_MAX_TRIANGLES_PER_LEDGE
+SURE_TRIANGLES = 4096   # no two edges of so few are 0x4000 words apart
+MAX_POINTS = 0x10000
 
 
 def opposite_indices(tris):
@@ -478,8 +484,8 @@ def opposite_indices(tris):
                 raise PhyError(f"triangle {i} edge {j} has no opposite: the ledge is not closed")
             rel = o - (i * 4 + j + 1)
             if not -0x4000 <= rel < 0x4000:
-                raise PhyError(f"triangle {i} edge {j}: opposite {rel} words away does not "
-                               f"fit 15 bits")
+                raise LedgeTooBig(f"triangle {i} edge {j}: opposite {rel} words away does not "
+                                  f"fit 15 bits")
             row.append(rel)
         out.append(row)
     return out
@@ -488,7 +494,7 @@ def opposite_indices(tris):
 def _new_ledge(points, tris):
     """A compact ledge over `tris`, start point indices into the surface's pooled `points`."""
     if not 2 <= len(tris) <= MAX_TRIANGLES:
-        raise PhyError(f"a ledge of {len(tris)} triangles")
+        raise (PhyError if len(tris) < 2 else LedgeTooBig)(f"a ledge of {len(tris)} triangles")
     opp = opposite_indices(tris)
     pierce = pierce_indices(points, tris)
     l = Ledge.__new__(Ledge)
@@ -599,11 +605,17 @@ def build_surface(ledges, tag=IVPS):
                 row.append(at[key])
             rows.append(tuple(row))
         tri_sets.append(rows)
-    if len(points) > 0x10000:
+    if len(points) > MAX_POINTS:
         raise PhyError(f"{len(points)} points do not fit a 16-bit start index")
     s = Surface.__new__(Surface)
     s.points = points
-    s.ledges = [_new_ledge(points, rows) for rows in tri_sets]
+    s.ledges = []
+    for k, rows in enumerate(tri_sets):
+        try:
+            s.ledges.append(_new_ledge(points, rows))
+        except LedgeTooBig as e:
+            e.ledge = k
+            raise
     s.root = build_tree(points, s.ledges)
     (s.mass_center, s.rotation_inertia, s.upper_limit_radius,
      s.max_deviation) = surface_header(points, _terminals(s.root))
