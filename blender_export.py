@@ -7149,17 +7149,22 @@ def _unclaimed(held, claimed, obj):
 
     A deleted key and a renamed one both land here: the stamps pair a key by its name. A window
     that no stamp of `obj` has was a replaced mesh's, or a joined model's took its place in the
-    stamps, and any key of that flex stands in for it.
+    stamps. The keys of that flex stand in for it where there is one per step of the file's mesh.
     """
     rows = _flex_rows(stamped_flex_keys(obj))
     names = {row: name for name, row in reversed(rows.items())}
-    flexes = {rows.get(kb.name, (kb.name,))[0] for kb in obj.data.shape_keys.key_blocks[1:]}
-    steps = {}
-    for fd, t in held:
+    num_keys = collections.Counter(
+        rows.get(kb.name, (kb.name,))[0] for kb in obj.data.shape_keys.key_blocks[1:])
+    steps, steps_of_mesh = {}, collections.defaultdict(set)
+    for (fd, t), (recs, _sums) in held.items():
         steps.setdefault(fd, []).append(t)
+        if (fd, t) in claimed or (fd, t) not in names:
+            for k, _rec in recs:
+                steps_of_mesh[fd, k].add((fd, t))
+    without_key = {x for (fd, _k), of_mesh in steps_of_mesh.items() if len(of_mesh) > num_keys[fd]
+                   for x in of_mesh} | names.keys()
     return [(names.get((fd, t), fd), fd, steps[fd].index(t) + 1, len(steps[fd]))
-            for fd, t in held
-            if (fd, t) not in claimed and ((fd, t) in names or fd not in flexes)]
+            for fd, t in held if (fd, t) in without_key and (fd, t) not in claimed]
 
 
 def _file_order(meshes, rank):
