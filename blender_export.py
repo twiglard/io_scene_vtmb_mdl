@@ -2838,21 +2838,25 @@ def _show_joined_stamps_of_copy(me, name, before):
             joined.setdefault(model, []).append(vi)
     if not joined:
         return
+    joined_elements = {"POINT": joined.values(), "FACE": [
+        [p.index for p in me.polygons if vis.issuperset(p.vertices)]
+        for vis in map(set, joined.values())]}
     in_copy = {att.name.partition("@")[0]: _read_attribute(att) for att in me.attributes
-               if att.name.endswith("@" + name) and att.domain == "POINT"}
+               if att.name.endswith("@" + name) and att.domain in joined_elements}
     for k in in_copy.keys() | before.keys():
         att, was = me.attributes.get(k), before.get(k) or in_copy[k]
         got = in_copy.get(k, was)
-        if was[1] != "POINT" or got[:2] != was[:2] or k not in in_copy and att is not None:
+        if (was[1] not in joined_elements or got[:2] != was[:2]
+                or k not in in_copy and att is not None):
             continue
         width = _ATTRIBUTE_FIELDS[was[0]][2]
         now = (_read_attribute(att)[2] if att is not None
                else array.array(was[2].typecode, [-1 if k == "vtmb_orig" else 0]) * len(was[2]))
-        for vis in joined.values():
-            is_in_copy = any(any(got[2][vi * width:(vi + 1) * width]) for vi in vis)
+        for indices in joined_elements[was[1]]:
+            is_in_copy = any(any(got[2][i * width:(i + 1) * width]) for i in indices)
             values = got[2] if is_in_copy or k not in before else was[2]
-            for vi in vis:
-                now[vi * width:(vi + 1) * width] = values[vi * width:(vi + 1) * width]
+            for i in indices:
+                now[i * width:(i + 1) * width] = values[i * width:(i + 1) * width]
         _write_attribute(me, k, (*was[:2], now))
 
 
