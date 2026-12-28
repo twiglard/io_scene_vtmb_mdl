@@ -4200,17 +4200,27 @@ def _is_cloth_marked_box_off(obj, vertices):
             and off.issuperset(scratch_mod.vertices_on_pinned_cloth(obj) & set(vertices)))
 
 
-def _add_missing_cloth_settings(obj, c, verts, nth):
+def _add_missing_cloth_settings(obj, c, verts, nth, own):
     """The settings the import shows of `c`, the `nth` cloth object of `obj`, on `obj` where
-    it has none of its own. One with a pin group's name had them all, so a preset it lacks is
-    one the user took off. Answers whether it now shows the numbers of `c`."""
+    it has none of its own. A pin group of the user's gets the pins of the cloth, whose vertices
+    are in `own`, unless it has some of them. Answers whether `obj` now shows the numbers of `c`."""
     from . import blender_import
     of_file = {}
     blender_import.stamp_cloth_settings(of_file, c, verts, nth)
     preset, scale, slack, sigma, group = (
         cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth)
         for key in ("preset", "scale", "slack", "sigma", "pin_group"))
-    if group not in obj:
+    # The panel never stores the import's own group name, so an object with it had every setting
+    # from an import, and a preset it lacks is one the user took off.
+    if obj.get(group) != of_file[group]:
+        named, of_import = map(obj.vertex_groups.get, (str(obj.get(group) or ""), of_file[group]))
+        pins, imported_pins = ([] if vg is None else [
+            vi for vi in own if any(g.group == vg.index for g in obj.data.vertices[vi].groups)]
+            for vg in (named, of_import))
+        if named is None:
+            obj.pop(group, None)
+        elif imported_pins and not pins:
+            named.add(imported_pins, 1.0, "REPLACE")
         has_preset = preset in obj
         for key, value in of_file.items():
             if key not in obj and not (has_preset and key in (scale, slack)):
@@ -4260,7 +4270,7 @@ def _stamp_as_model(m, obj, gi, own):
     is_as_in_file = bool(cloths and obj["vtmb_cloth"])
     numbers = scratch_mod.numbers_of_file_cloths(obj, len(cloths), own)
     for nth, (number, c) in enumerate(zip(numbers, cloths)):
-        is_as_in_file &= _add_missing_cloth_settings(obj, c, verts, number)
+        is_as_in_file &= _add_missing_cloth_settings(obj, c, verts, number, own)
         obj[cloth_mod.nth_cloth_name(HOME_PARTICLE_KEY, number)] = (
             blender_import.cloth_particle_stamps(mo, len(verts), nth))
     layer = uv_layer_of(obj)[0]
