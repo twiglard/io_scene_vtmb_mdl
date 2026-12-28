@@ -15229,6 +15229,15 @@ def _ask_about_hull(site, obj, text, choices=()):
     return got
 
 
+def no_vertices_text(obj):
+    return ("%s is a collision hull with no vertices, so it makes no solid: give it a mesh again, "
+            "or delete it" % obj.name)
+
+
+def _ask_about_emptied_hull(obj, choices=()):
+    return _ask_about_hull("hull_without_vertices", obj, no_vertices_text(obj), choices)
+
+
 NO_SOLID_TEXT = "that part of the body has no collision and no ragdoll segment of its own"
 
 
@@ -15249,14 +15258,15 @@ def _ask_hull_bone_missing(obj, bones_gone):
 def stamp_answered_hulls(arm_obj):
     """`vtmb_phy_left_out` on each hull this export in place left out by an answer and
     `vtmb_phy_piece` on each it wrote as a piece of the body, so the next one does not ask
-    again, and off every other."""
+    again, and off every other. A hull with no vertices gets no `vtmb_phy_left_out`: it would
+    stay left out once it has a mesh again."""
     for o in hull_objects(arm_obj):
         for key, names in (("vtmb_phy_left_out", _hulls_left_out),
                            ("vtmb_phy_piece", _hull_pieces)):
-            if o.name in names:
-                o[key] = True
-            else:
+            if o.name not in names:
                 o.pop(key, None)
+            elif key != "vtmb_phy_left_out" or o.data.vertices:
+                o[key] = True
 
 
 def _box_error(a, b):
@@ -15409,13 +15419,18 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     bone, so a hull on any bone takes it over, its points moved by `first_frame_pose`.
     Several such hulls ask which.
 
+    A hull with no vertices asks to leave it out, or, where it is still the hull of a solid of
+    the file, to keep that solid's surface. The surface kept for a prop has the hulls that carry
+    `vtmb_phy_piece` in it already, so they are not added.
+
     {"surfaces": {ordinal: rebuilt Surface}, "values": {ordinal: {key: text}}, "joints":
     {child ordinal: {key: text}}, "drop": [solid names], "add": [(file bone, Surface,
     object)], "taken": {name of a hull object that took a solid over: its ordinal},
     "deleted": [the names in "drop" whose hull object is gone from the scene], "hull_bones":
     {name in "drop" whose hull is on another bone: that file bone}, "limits":
     {solid name in lower case: the nine joint limits its hull carries}, "renumbered": {name of
-    a hull object whose stamp is not its solid's ordinal: that ordinal},
+    a hull object whose stamp is not its solid's ordinal: that ordinal}, "dropped_hulls":
+    {ordinal of a solid in "drop": the name of its hull object, left out or on another bone},
     "rebuilt": [(solid, volume was, volume now)], "edited": [(solid, key, was, now)]}, keys
     as `phy.edit_solids` takes them."""
     if not arm_obj.get("vtmb_phy_solids"):
@@ -15425,7 +15440,7 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
     low = {}
     for b in m.bones:
         low.setdefault(b.name.lower(), b.name)
-    claims, new, gone_bone = {}, [], set()
+    claims, new, emptied, gone_bone = {}, [], [], set()
     ordinals, unsure = hull_ordinals(arm_obj, m, [kv.get("name", "") for kv in solids], names)
     if unsure:
         ask("hull_solids_unknown", None,
@@ -15448,13 +15463,21 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             else:
                 _ask_hull_bone_missing(o, getattr(m, "gone", ()))
             continue
-        if k is None:
+        if k is not None:
+            claims.setdefault(k, []).append((o, fb))
+        elif o.data.vertices:
             new.append((o, fb))
         else:
-            claims.setdefault(k, []).append((o, fb))
+            emptied.append(o)
     new.sort(key=lambda x: bool(x[0].get("vtmb_phy_left_out")))
+    kept, dropped_hulls = set(), {}
     for k, objs in sorted(claims.items()):
-        claims[k] = objs = _without_left_out(objs, lambda x: x[0])
+        objs = _without_left_out(objs, lambda x: x[0])
+        used = [x for x in objs if x[0].data.vertices] or objs[:1]
+        for x in objs:
+            if x not in used:
+                _ask_about_emptied_hull(x[0])
+        claims[k] = objs = used
         if len(objs) > 1:
             names_k = [o.name for o, _ in objs]
             own = low.get(solids[k].get("name", "").lower())
@@ -15503,16 +15526,41 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             else:
                 _leave_out(o for o, _ in objs if o.name != got)
             claims[k] = [objs[names_k.index(got)]]
+        o, fb = claims[k][0]
+        if not o.data.vertices:
+            label = solids[k].get("name", "")
+            held = [x.name for x in hull_objects(arm_obj)
+                    if prop and x != o and x.get("vtmb_phy_piece")]
+            if _ask_about_emptied_hull(o, [
+                    ("keep", "Keep the file's solid",
+                     "Solid %r has the hull that the file has, with the mass and values %s has%s, "
+                     "and the rest is written as the scene has it"
+                     % (label, o.name, "" if not held else
+                        ". It holds %s already, so changes to %s are not written"
+                        % (listed(held), "that hull" if len(held) == 1 else "those hulls")))]
+                    if prop or fb == low.get(label.lower()) else ()) == "keep":
+                kept.add(k)
+            else:
+                dropped_hulls[k] = o.name
+                del claims[k]
+    for o in emptied:
+        if prop and kept and o.get("vtmb_phy_piece"):
+            _hull_pieces.add(o.name)
+        else:
+            _ask_about_emptied_hull(o)
     out = {"surfaces": {}, "values": {}, "joints": {}, "drop": [], "add": [], "taken": {},
            "deleted": [], "hull_bones": {}, "limits": {}, "rebuilt": [], "edited": [],
            "renumbered": {name: k for name, k in ordinals.items()
-                          if k != bpy.data.objects[name]["vtmb_phy_solid"]}}
+                          if k != bpy.data.objects[name]["vtmb_phy_solid"]},
+           "dropped_hulls": {}}
     pieces = []
     if prop and 0 in claims:
         # vampire.dll's PhysModelCreate (0x1002e3a0) takes `solids[0]` whatever the count.
         body = claims[0][0][0].name
         for o, fb in new:
-            if o.get("vtmb_phy_piece") or _ask_about_hull(
+            if kept and o.get("vtmb_phy_piece"):
+                _hull_pieces.add(o.name)
+            elif o.get("vtmb_phy_piece") or _ask_about_hull(
                     "second_hull_on_prop", o,
                     "%s would be a second solid, and the game makes a prop's body from its "
                     ".phy's first solid alone, which is %s"
@@ -15570,12 +15618,15 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
         if k not in claims:
             out["drop"].append(label)
             out["deleted"].append(label)
+            if k in dropped_hulls:
+                out["dropped_hulls"][k] = dropped_hulls[k]
             continue
         o, fb = claims[k][0]
         moved = prop and fb is not None
         if fb != low.get(label.lower()) and not moved:
             out["drop"].append(label)
             out["hull_bones"][label] = fb
+            out["dropped_hulls"][k] = o.name
             new.append((o, fb))
             continue
         if any(o.get("vtmb_phy_" + key) for key in JOINT_KEYS):
@@ -15604,12 +15655,15 @@ def read_hulls(arm_obj, m, data, scale, names, source, d, moves=None):
             if jv:
                 out["joints"][k] = jv
                 out["edited"] += [(label, key, joints[k][key], t) for key, t in jv.items()]
-        if moved or pieces or not hull_unchanged(o, s, scale):
+        if pieces or k not in kept and (moved or not hull_unchanged(o, s, scale)):
             pose = first_frame_pose(source, d, m) if prop else {}
             # The donor's tag; `rewrite_phy` tags every solid of a file with more than one.
             try:
                 more, bad = _piece_ledges(pieces, scale, pose, _keep_phy_choice())
                 dents += [("%s (solid %r)" % (name, label), n, c) for name, n, c in bad]
+                if k in kept:
+                    more += [(o.name, [tuple(s.points[i][:3] for i in t)
+                                       for t in phy_mod.ledge_triangles(l)]) for l in s.ledges]
                 surf, bad = hull_surface(o, scale, s.dummy[8:], with_dents_filled=True,
                                          phy_choice=_keep_phy_choice(),
                                          move=pose[fb] if moved else None, pieces=more)
@@ -15856,8 +15910,9 @@ def scene_collision_text(arm_obj, source=None, content=None):
 def hull_mass_share(arm_obj, obj, scale=1.0):
     """The mass `hulls_phy` gives `obj` while it carries no `vtmb_phy_mass`: its share of
     the armature's total mass by volume times massbias among the armature's hulls, the
-    order theirs by bone. None when a hull makes no surface."""
-    objs = [o for o in hull_objects(arm_obj) if o == obj or not o.get("vtmb_phy_left_out")]
+    order theirs by bone. None when a hull with vertices, or `obj`, makes no surface."""
+    objs = [o for o in hull_objects(arm_obj)
+            if o == obj or o.data.vertices and not o.get("vtmb_phy_left_out")]
     total = float(arm_obj.get("vtmb_phy_totalmass", PHY_TOTALMASS))
     try:
         if hull_bone(obj) is None:
@@ -15895,9 +15950,9 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
     A hull on a bone the armature has not got asks, `bones_gone` being the deleted ones, and
     leaving it out writes the rest, or no `.phy` when no hull is left. A hull on the armature
     beside others and several hulls on one bone ask which to write. A dent asks to write the
-    part's convex hull or no `.phy`, a loose part that makes no convex piece to leave it out
-    or write no `.phy`, and more than one solid with no parent whether to joint them to the
-    heaviest, which goes first, or write no `.phy`.
+    part's convex hull or no `.phy`, a loose part that makes no convex piece, or a hull with no
+    vertices, to leave it out or write no `.phy`, and more than one solid with no parent whether
+    to joint them to the heaviest, which goes first, or write no `.phy`.
 
     With `source`, a donor whose `.phy` has no solid left, its collision text and `totalmass`
     stand in for ones the armature does not carry. Its `jointmerge` pairs name solids that are
@@ -15909,6 +15964,16 @@ def hulls_phy(arm_obj, d, scale, stem, source=None, content=None, bones_gone=())
     VTMB makes a piece of, "joined": (root solid, [solids joined to it]) or None,
     "objects": [each solid's hull object's name], "gone": [the donor `.phy`'s solids]}"""
     objs = _without_left_out(hull_objects(arm_obj))
+    used = [o for o in objs if o.data.vertices]
+    for o in objs:
+        # `read_hulls` has asked about one that it left out.
+        if o in used or o.name in _hulls_left_out:
+            continue
+        if ask("hull_without_vertices_without_file_phy", o.name, no_vertices_text(o),
+               ([_leave_hull_out_choice(o)] if used else []) + [_no_phy_choice()]) == "no_phy":
+            return None
+        _leave_out([o])
+    objs = used
     if not objs:
         return None
     bones = {o: hull_bone(o) for o in objs}
@@ -16122,13 +16187,14 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
     the hull objects. An import that did not give every solid its object, so that no hull can
     be matched to its solid, asks while a solid is left. {} where the user kept the donor's
     `.phy`, which is also the only answer when the import made the hulls and every one is
-    gone. With no hull object and every solid's bone deleted no `.phy` can be written, and
-    that answer raises `_HullsNotWritten`."""
+    gone or has no vertices. With no hull object and every solid's bone deleted no `.phy` can be
+    written, and that answer raises `_HullsNotWritten`."""
     objs = hull_objects(arm_obj)
     where, data = donor_phy(source, content)
     if data is None:
         return None
-    if not objs or not arm_obj.get("vtmb_phy_solids"):
+    has_hull_with_vertices = any(o.data.vertices for o in objs)
+    if not has_hull_with_vertices or not arm_obj.get("vtmb_phy_solids"):
         try:
             # A lone solid named for no bone is a prop's; several are what an export in place
             # that wrote no `.phy` left beside the model.
@@ -16146,13 +16212,16 @@ def scene_hulls(arm_obj, m, source, content, scale, d, moves=None):
             raise _HullsNotWritten from None
         except phy_mod.PhyError:
             pass
-    if not objs and arm_obj.get("vtmb_phy_solids"):
+    if not has_hull_with_vertices and arm_obj.get("vtmb_phy_solids"):
         ask("all_hull_objects_deleted", None,
-            "every collision hull object the import made is gone, and a .phy of no solid "
-            "is not something this export writes: undo the deletion, or keep one hull",
+            ("no collision hull object with vertices is left (%s), and a .phy of no solid is not "
+             "something this export writes: give one hull a mesh again"
+             % listed("%s has none" % o.name for o in objs) if objs else
+             "every collision hull object the import made is gone, and a .phy of no solid "
+             "is not something this export writes: undo the deletion, or keep one hull"),
             [("keep", "Keep the file's .phy",
-              "The .phy is written as the file has it, and the deletion of the hull "
-              "objects is not")])
+              "The .phy is written as the file has it, and the %s of the hull objects is not"
+              % ("change" if objs else "deletion"))])
         return {}
     if not objs:
         return None
@@ -16323,6 +16392,9 @@ def rewrite_phy(source, dest, pairs, content=None, removed=(), moves=None, hulls
             stamped = {o: None if v is None else now[v] for o, v in stamped.items()}
             at = {n: k for k, n in enumerate(phy_mod.solid_names(out))}
             stamped.update((o.name, at[fb]) for fb, _surf, o in h["add"] if fb in added)
+        # `drop_solids_or_ask` may have kept the solid of a hull left out before it asked.
+        _hulls_left_out.difference_update(
+            name for k, name in h.get("dropped_hulls", {}).items() if remap.get(k) is not None)
         if h.get("surfaces") or added:
             # Every shipped file with a solid in several pieces has it.
             edit = phy_mod.text_values(out)[2]

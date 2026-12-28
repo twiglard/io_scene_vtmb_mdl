@@ -1508,6 +1508,9 @@ class VTMB_OT_check_hull(bpy.types.Operator):
         obj = context.object
         if obj.mode == "EDIT":
             obj.update_from_editmode()
+        if not obj.data.vertices:
+            self.report({"ERROR"}, blender_export.no_vertices_text(obj))
+            return {"CANCELLED"}
         scale = float((owning_armature(obj) or obj).get("vtmb_scale", 1.0) or 1.0)
         try:
             surf, dents = blender_export.hull_surface(obj, scale)
