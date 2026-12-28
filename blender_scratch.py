@@ -2862,8 +2862,9 @@ def _sequences_in_own_file(arm_obj, stash):
     d.seqs = [build_mod.Rec(m.d[at + k * mdl_mod.SEQDESC_STRIDE:][:mdl_mod.SEQDESC_STRIDE], s.label)
               for k, s in enumerate(m.seqs)]
     of_rec = {id(rec): s for rec, s in zip(d.seqs, m.seqs)}
+    m.exported_armature = arm_obj
     recs = export_mod.match_sequences(d, m, arm_obj, stash, export_mod.seq_tombstones(arm_obj),
-                                      [a.name for a in m.anims], {})[0]
+                                      export_mod.imported_anim_names(m), {}, {})[0]
     return [of_rec.get(id(rec)) for rec in recs]
 
 
