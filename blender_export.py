@@ -12534,11 +12534,13 @@ def cloth_repin(d, m, obj, e):
         (own_at, p34_at, p38_at), n = cl["meshes"][k]
         off = offsets[k] if k < len(offsets) else 0
         for j in range(n):
-            if data[own_at + j] == 0xff:
+            own = data[own_at + j]
+            # A byte that names no cloth of row 0 counts as 0xff, which is none.
+            if own != slot_k and own not in of_others:
                 continue
             raw, normal = (struct.unpack_from("<H", data, x + j * 2)[0] for x in (p34_at, p38_at))
-            if data[own_at + j] != slot_k:
-                of_others[data[own_at + j]].setdefault(k, [None] * n)[j] = (
+            if own != slot_k:
+                of_others[own].setdefault(k, [None] * n)[j] = (
                     raw & 0x7fff, bool(raw & 0x8000), normal)
                 continue
             flip = flips[off + j] if isinstance(flips, list) else flips
