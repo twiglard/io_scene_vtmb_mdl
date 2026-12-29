@@ -5031,7 +5031,8 @@ def _armatures_sharing_first(arm_obj, act, seq):
         if had or _is_sharing(o, act):
             first = _first_sequences(o, o.get("vtmb_sequences") or (), (act,))[act]
             if had or first is not None:
-                out.append((o, None not in (seq, first) and str(first.get("src")) == str(seq.get("src"))
+                out.append((o, None not in (seq, first)
+                            and str(first.get("src")) == str(seq.get("src"))
                             and o.get("vtmb_source") == arm_obj.get("vtmb_source")))
     return out
 

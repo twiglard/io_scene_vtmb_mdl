@@ -8082,7 +8082,8 @@ def _is_written_to(inc, dest, source, content):
     if "!" not in inc:
         return same_file(inc, dest)
     # Compared first, since `_include_dest` asks the disk.
-    return (dest.replace("\\", "/").lower().endswith(inc.split("!", 1)[1].replace("\\", "/").lower())
+    return (dest.replace("\\", "/").lower().endswith(
+                inc.split("!", 1)[1].replace("\\", "/").lower())
             and same_file(_include_dest(inc, source, content), dest))
 
 
@@ -14524,7 +14525,8 @@ def _seq_action_value(arm_obj, rec, acts, key, have, conv, edited=None):
         if key == "vtmb_seq_flags":
             now = have
             for act in acts:
-                now = with_sequence_edit(key, edited[act][key], action_field(arm_obj, act, key), now)
+                now = with_sequence_edit(key, edited[act][key],
+                                         action_field(arm_obj, act, key), now)
             return now
     for act in acts:
         v = action_field(arm_obj, act, key)
