@@ -115,6 +115,9 @@ HOME_PARTICLE_KEY = "vtmb_orig_particle"
 # For each vertex in the pin group at the import or the last export in place: 64 (over 1 after a
 # merge) if the file names it for the pin, else 1. -1 where that export wrote such a pin free.
 CLOTH_PIN_ATTR = "vtmb_cloth_pin"
+# On each edge of a mesh with a Sigma set, from the last export over its file: that Sigma, and the
+# edge's own sigma then. A join drops the object's Sigma, and gives edges without these two 0, 0.
+EXPORTED_SIGMA_ATTR = "vtmb_cloth_exported_sigma"
 # The group they were in, where an export in place marked them.
 MARKED_GROUP_KEY = "vtmb_cloth_marked_group"
 # 1 on each face that is one of the file's cloth faces, -1 on every other face of the file and 0
@@ -240,8 +243,8 @@ _slot_faces_by_object = {}
 _normals_before_move = {}
 # One entry while `scene_stamps` runs: None, or what the export says of the copy it wrote.
 _written_copy = []
-# (object, `_settings_per_cloth`'s, [`_make_own_cloth`'s]) for each object that
-# `give_joined_garments_own_cloths` changed since the running export began.
+# For each object that `give_joined_garments_own_cloths` changed since the running export began:
+# (object, `_settings_per_cloth`'s, `_make_own_cloth`'s, arguments of `_take_exported_sigma`).
 _garments_made_cloths = []
 # One entry while `put_stamps_back_unless_written` runs: whether `write_files` wrote anything.
 _has_written_files = []
@@ -4187,7 +4190,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
             for key in [k for k in obj.keys() if k.startswith(SETTINGS_MODEL_KEY)]:
                 del obj[key]
             if is_cloth_written and not is_written_elsewhere:
-                stamp_sigma_on_edges(obj)
+                stamp_exported_sigma(obj)
             stamp_settings_without_cloth(obj)
             obj.pop(OWN_FLEX_KEYS_KEY, None)
             obj[DIGEST_KEY] = digest
@@ -4558,6 +4561,7 @@ def _stamp_as_model(m, obj, gi, own):
     is_as_in_file = bool(cloths and obj["vtmb_cloth"])
     numbers = scratch_mod.numbers_of_file_cloths(obj, len(cloths), own)
     for nth, (number, c) in enumerate(zip(numbers, cloths)):
+        _take_exported_sigma(me, c, number, own)
         of_file = _settings_in_file(me, c, verts, number, own)
         if has_cloth_of_user and number:
             obj[cloth_mod.nth_cloth_name(SETTINGS_MODEL_KEY, number)] = model_number(digest, gi)
@@ -4685,6 +4689,7 @@ def add_settings_of_joined_cloth(objs):
         model, cloths, verts = _models_with_cloth({number}).get(number, (None, (), ()))
         settings = {}
         for nth, c in zip(scratch_mod.numbers_of_file_cloths(obj, len(cloths), own), cloths):
+            _take_exported_sigma(me, c, nth, own)
             settings[nth] = _settings_in_file(me, c, verts, nth, own)
         is_in_file = bool(settings)
         has_cloth_of_user = bool(scratch_mod.vertices_on_unstamped_cloth(obj))
@@ -11638,28 +11643,39 @@ def _cloth_numbers_on(obj, nth):
             if cloth_mod.nth_cloth_name(key, nth) in obj}
 
 
-def stamp_sigma_on_edges(obj):
-    """Puts each Sigma set on `obj`, once its file has it, on the edges of that cloth, as an import
-    of the file would. A join keeps the edges' and drops the object's."""
+def stamp_exported_sigma(obj):
+    """`EXPORTED_SIGMA_ATTR` for each cloth of `obj` once its file is written."""
     me = _scene_mesh(obj)
     for nth in itertools.count():
         if (me.library is not None
                 or cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth) not in me.attributes):
             break
-        sigma, bend_sigma = (cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth)
-                             for key in ("sigma", "bend_sigma"))
+        sigma, exported = (cloth_mod.nth_cloth_name(name, nth)
+                           for name in ("vtmb_cloth_sigma", EXPORTED_SIGMA_ATTR))
+        if exported in me.attributes:
+            me.attributes.remove(me.attributes[exported])
         value, att = obj.get(sigma), me.attributes.get(sigma)
         if (value is None or att is None or att.domain != "EDGE"
                 or any(o.get(sigma) != value for o in _mesh_sharers(obj))):
             continue
-        values = [0.0] * len(me.edges)
-        att.data.foreach_get("value", values)
-        att.data.foreach_set("value", [
-            x if x == cloth_mod.SIGMA_UNSET else value for x in values])
-        if abs(value - 1.0) > CLOTH_TOL:
-            obj[bend_sigma] = value
-        else:
-            obj.pop(bend_sigma, None)
+        both = [value] * (2 * len(me.edges))
+        both[1::2] = [x.value for x in att.data]
+        me.attributes.new(exported, "FLOAT2", "EDGE").data.foreach_set("vector", both)
+
+
+def _take_exported_sigma(me, c, nth, vertices):
+    """Gives each edge between `vertices` the Sigma it has in `EXPORTED_SIGMA_ATTR`, where `c`,
+    their cloth in the file, has it too. An edge whose own was changed since keeps that."""
+    own, exported = (me.attributes.get(cloth_mod.nth_cloth_name(name, nth))
+                     for name in ("vtmb_cloth_sigma", EXPORTED_SIGMA_ATTR))
+    r = cloth_mod.recover(c.scale, c.springs, c.ns0)
+    if own is None or exported is None or own.domain != "EDGE" or not r.uniform:
+        return
+    for e, x, both in zip(me.edges, own.data, exported.data):
+        value, was = both.vector
+        if (value != cloth_mod.SIGMA_UNSET and x.value == was
+                and abs(value - r.sigma) <= CLOTH_TOL and all(vi in vertices for vi in e.vertices)):
+            x.value = value
 
 
 def stamp_settings_without_cloth(obj):
@@ -11753,7 +11769,7 @@ def _make_own_cloth(obj, vertices, nth, new_nth, of_model, group, pins):
 def _put_pins_of_garments_back():
     """Undoes what `_make_own_cloth` did to the vertex groups, which `_stamps` leaves out."""
     from . import blender_scratch as scratch_mod
-    for obj, _settings, moves in _garments_made_cloths:
+    for obj, _settings, moves, _sigma_args in _garments_made_cloths:
         groups = obj.vertex_groups
         for (_vertices, _nth, new_nth, _vi), group, weights, had in reversed(moves):
             name = cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, new_nth)
@@ -11785,7 +11801,9 @@ def _keep_own_cloths_of_garments():
     """Moves the marks of `_garments_made_cloths` again once `_put_stamps_back` undid that, since
     their pins stay in the groups of the new cloths. The panel then shows the settings of each."""
     from . import blender_scratch as scratch_mod
-    for obj, settings, moves in _garments_made_cloths:
+    for obj, settings, moves, sigma_args in _garments_made_cloths:
+        for args in sigma_args:
+            _take_exported_sigma(obj.data, *args)
         for marks, *_pins in moves:
             _move_cloth_marks(obj, *marks)
         if "vtmb_cloth" not in obj:
@@ -11818,21 +11836,21 @@ def give_joined_garments_own_cloths(objs, m=None):
         if (not obj.get("vtmb_cloth") or obj.library is not None or me.library is not None
                 or MODEL_ATTR not in me.attributes or _mesh_sharers(obj)):
             continue
-        garments, moves = [], []
+        garments, moves, sigma_args = [], [], []
         for nth in itertools.count():
             if cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth) not in me.attributes:
                 break
-            garments += _give_garments_own_cloths(obj, nth, m, moves)
+            garments += _give_garments_own_cloths(obj, nth, m, moves, sigma_args)
         rows += [(obj.name, name) for name, has_other_settings in garments if has_other_settings]
         if garments:
-            _garments_made_cloths.append((obj, _settings_per_cloth(obj), moves))
+            _garments_made_cloths.append((obj, _settings_per_cloth(obj), moves, sigma_args))
     return rows
 
 
-def _give_garments_own_cloths(obj, nth, m, moves):
+def _give_garments_own_cloths(obj, nth, m, moves, sigma_args):
     """`give_joined_garments_own_cloths` for the `nth` cloth of `obj`. Answers [(model name, whether
     the object had other settings)], and puts `_make_own_cloth`'s of each cloth it makes into
-    `moves`."""
+    `moves` and `_take_exported_sigma`'s arguments after the mesh into `sigma_args`."""
     from . import blender_scratch as scratch_mod
     me, by_model, out = obj.data, {}, []
     numbers, stamps, tags = (scratch_mod._point_ints(me, name) for name in (
@@ -11850,6 +11868,11 @@ def _give_garments_own_cloths(obj, nth, m, moves):
     has_no_settings = needs_settings = nth > 0 and not any(
         cloth_mod.nth_cloth_name(key, nth) in obj for key in (
             HOME_PARTICLE_KEY, *CLOTH_SETTING_KEYS))
+    for number in by_model:
+        if number in found and (number != own or has_no_settings):
+            c = _file_cloth_of(found[number][1], nth, stamps, tags, by_model[number])
+            sigma_args.append((c, nth, {vi for vi, x in enumerate(numbers) if x == number}))
+            _take_exported_sigma(me, *sigma_args[-1])
     if not needs_settings and own not in by_model and not of_user:
         _name, row0, verts = found.get(own, (None, (), ()))
         c = dict(zip(scratch_mod.numbers_of_file_cloths(obj, len(row0)), row0)).get(nth)
