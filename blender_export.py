@@ -11059,8 +11059,12 @@ def _ask_about_cloths_scene_lacks(obj):
     own, suffixes = obj.data.get(MODEL_ATTR), [
         key[len("vtmb_cloth_pin_group"):] for key in obj.keys()
         if key.startswith("vtmb_cloth_pin_group")]
-    # A later cloth that a join brought is none of that model's.
-    num_stamped = sum(not x or obj.get(SETTINGS_MODEL_KEY + x, own) == own for x in suffixes)
+    homes = [key for key in obj.keys() if key.startswith(HOME_PARTICLE_KEY)]
+    # A later cloth that a join brought is none of that model's, and neither is the first once an
+    # export made the model's own a later one. Older scenes have none of these keys.
+    is_first_of_model = not homes or HOME_PARTICLE_KEY in homes
+    num_stamped = sum(obj.get(SETTINGS_MODEL_KEY + x, own) == own if x else is_first_of_model
+                      for x in suffixes)
     arm = blender_panel.owning_armature(obj)
     source = arm and arm.get("vtmb_source")
     if not num_stamped or not source or obj.get("vtmb_index") is None:
