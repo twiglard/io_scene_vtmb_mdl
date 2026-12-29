@@ -2959,6 +2959,14 @@ def key_window_refused(obj, k, fd, t):
     return None
 
 
+def move_stamps_to_renamed_keys(op, objs):
+    """Runs `blender_export.move_stamps_to_renamed_keys` on `objs` and reports what it moved."""
+    for obj in objs:
+        for old, new, text in blender_export.move_stamps_to_renamed_keys(obj):
+            op.report({"INFO"}, "%s: the shape key %s was called %s when its flex and window were "
+                                "set in the panel, and keeps them: %s" % (obj.name, new, old, text))
+
+
 class VTMB_OT_set_key_window(bpy.types.Operator):
     bl_idname = "vtmb.set_key_window"
     bl_label = "Set flex and window"
@@ -3000,7 +3008,7 @@ class VTMB_OT_set_key_window(bpy.types.Operator):
         if why:
             self.report({"ERROR"}, why)
             return {"CANCELLED"}
-        blender_export.move_stamps_to_renamed_keys(obj)
+        move_stamps_to_renamed_keys(self, [obj])
         names = [str(x) for x in obj.get("vtmb_flex_names") or ()]
         descs = [str(x) for x in obj.get("vtmb_flex_descs") or ()]
         targets = [[float(c) for c in x] for x in obj.get("vtmb_flex_targets") or ()]

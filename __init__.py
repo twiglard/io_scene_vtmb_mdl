@@ -2199,14 +2199,6 @@ def _report_undriven_flexes(op, names):
                      "it" if len(names) == 1 else "them", blender_export.listed(names)))
 
 
-def _move_stamps_to_renamed_keys(op, objs):
-    """Runs `blender_export.move_stamps_to_renamed_keys` on `objs` and reports what it moved."""
-    for obj in objs:
-        for old, new, text in blender_export.move_stamps_to_renamed_keys(obj):
-            op.report({"INFO"}, "%s: the shape key %s was called %s when its flex and window were "
-                                "set in the panel, and keeps them: %s" % (obj.name, new, old, text))
-
-
 def _report_lost_key_windows(op, objs):
     """Name the keys given a flex and a window in the panel that are gone, where a key has none
     set, as after a rename."""
@@ -3033,7 +3025,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             blender_export.leave_one_number_per_cloth_vertex([
                 *blender_export.mesh_objects(m, src).values(),
                 *blender_export.new_model_objects(m, src, obj)])
-            _move_stamps_to_renamed_keys(self, blender_export.owned_meshes(obj))
+            blender_panel.move_stamps_to_renamed_keys(self, blender_export.owned_meshes(obj))
             # Before the numbers change that tell which model a vertex was joined from.
             blender_export.attach_joined_flex_keys(obj, blender_export.owned_meshes(obj), m)
             # Before `tick_boxes_of_joined_cloth`, which marks every vertex where the box is unset.
@@ -4863,7 +4855,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
 
         _set_answers(self, context)
         _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
-        _move_stamps_to_renamed_keys(self, meshes)
+        blender_panel.move_stamps_to_renamed_keys(self, meshes)
         blender_export.attach_joined_flex_keys(obj, meshes)
         blender_export.stamp_missing_model_numbers(obj, meshes)
         blender_export.leave_one_number_per_cloth_vertex(meshes)
