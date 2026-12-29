@@ -2727,8 +2727,9 @@ _STAMPS_OF_ARMATURE = ("vtmb_skin_table", "vtmb_skin_refs", "vtmb_skin_materials
                        "vtmb_skin_textures", "vtmb_bodyparts", "vtmb_phy_solids",
                        "vtmb_written_without_donor", "vtmb_file_includes")
 _EDITABLE_STAMPS = frozenset(_STAMPS_OF_ARMATURE[:-2] + (
-    "vtmb_bodypart", "vtmb_cloth", "vtmb_eyeball_lidflexes", "vtmb_eyeball_uppertarget",
-    "vtmb_eyeball_lowertarget", "vtmb_phy_left_out", "vtmb_phy_piece"))
+    "vtmb_bodypart", "vtmb_cloth", "vtmb_eyeball_iris", "vtmb_eyeball_glint",
+    "vtmb_eyeball_lidflexes", "vtmb_eyeball_uppertarget", "vtmb_eyeball_lowertarget",
+    "vtmb_phy_left_out", "vtmb_phy_piece"))
 # {attribute type: (its `foreach_get` field, array type, numbers per element)}
 _ATTRIBUTE_FIELDS = {"INT": ("value", "i", 1), "FLOAT": ("value", "f", 1),
                      "BOOLEAN": ("value", "b", 1), "INT16_2D": ("value", "h", 2),
