@@ -13328,6 +13328,78 @@ SET_WINDOW_TEXT = ("To give a key other ones, copy it, use Set flex and window o
                    "delete the original")
 
 
+# The coordinates of each key in the panel's `FLEX_AUTHORED`, as `_key_checksum` has them, and the
+# names of all keys in their order, both from when a flex and window was last set or exported.
+FLEX_AUTHORED_CHECKSUMS = "vtmb_flex_authored_checksums"
+FLEX_KEY_ORDER = "vtmb_flex_key_order"
+
+
+def _key_checksum(kb):
+    co = array.array("f", bytes(12 * len(kb.data)))
+    kb.data.foreach_get("co", co)
+    return "%08x" % zlib.crc32(co)
+
+
+def renamed_authored_keys(obj):
+    """{new name: old name} of the shape keys that the user renamed since the panel set a flex and
+    window on them. A key with no stamp is such a one if it alone has the coordinates of a key
+    that is gone, or stands between the two keys that were beside that one."""
+    from . import blender_panel
+    if not has_shape_keys(obj) or FLEX_KEY_ORDER not in obj:
+        return {}
+    blocks = obj.data.shape_keys.key_blocks
+    names, stamped = [kb.name for kb in blocks], stamped_flex_keys(obj)
+    new = [name for name in names[1:] if name not in stamped]
+    checksums = {str(name): str(x) for name, x in zip(
+        obj.get(blender_panel.FLEX_AUTHORED) or (), obj.get(FLEX_AUTHORED_CHECKSUMS) or ())
+        if name not in names and name in stamped}
+    if not new or not checksums:
+        return {}
+    order, now = [str(x) for x in obj[FLEX_KEY_ORDER]], {x: _key_checksum(blocks[x]) for x in new}
+    # Many keys can move nothing.
+    unmoved = _key_checksum(blocks[0])
+    beside = {x: (names[i - 1], names[i + 1]) for i, x in enumerate(names[:-1]) if i}
+    found = {}
+    for old, checksum in checksums.items():
+        same = [x for x in new if now[x] == checksum != unmoved]
+        at = order.index(old) if old in order else 0
+        if not same and 0 < at < len(order) - 1:
+            same = [x for x in new if beside.get(x) == (order[at - 1], order[at + 1])]
+        if len(same) == 1:
+            found.setdefault(same[0], []).append(old)
+    return {name: old[0] for name, old in found.items() if len(old) == 1}
+
+
+def stamp_authored_key_places(obj):
+    """Puts on `obj` what `renamed_authored_keys` knows a renamed key by. A key that is gone
+    keeps the checksum it had."""
+    from . import blender_panel
+    authored = [str(x) for x in obj.get(blender_panel.FLEX_AUTHORED) or ()]
+    if not authored or not has_shape_keys(obj) or obj.library is not None:
+        return
+    blocks = obj.data.shape_keys.key_blocks
+    was = dict(zip(authored, [str(x) for x in obj.get(FLEX_AUTHORED_CHECKSUMS) or ()]))
+    obj[FLEX_AUTHORED_CHECKSUMS] = [_key_checksum(blocks[x]) if x in blocks else was.get(x, "")
+                                    for x in authored]
+    obj[FLEX_KEY_ORDER] = [kb.name for kb in blocks]
+
+
+def move_stamps_to_renamed_keys(obj):
+    """Gives each of `renamed_authored_keys` the flex and window it had under its old name.
+    [(old name, new name, `_flex_row_text`)]."""
+    from . import blender_panel
+    if obj.library is not None:
+        return []
+    renamed = renamed_authored_keys(obj)
+    if renamed:
+        new_name = {old: name for name, old in renamed.items()}
+        for key in ("vtmb_flex_names", blender_panel.FLEX_AUTHORED):
+            obj[key] = [new_name.get(x, x) for x in map(str, obj[key])]
+    stamp_authored_key_places(obj)
+    rows = _flex_rows(stamped_flex_keys(obj))
+    return [(old, name, _flex_row_text(rows, name)) for name, old in renamed.items()]
+
+
 # {reason: {shape key name: its `_flex_row_text`, then in a clash what the other models have}}
 UNSURE_FLEXES_KEY = "vtmb_unsure_flexes"
 

@@ -2872,6 +2872,8 @@ def _key_stamp(obj, k):
     A key `vtmb.set_key_window` stamped is listed in `vtmb_flex_authored` and is not the
     file's, though both exports read its stamp the same way."""
     name = obj.data.shape_keys.key_blocks[k].name
+    # The next export moves the stamp, which drawing a panel can't.
+    name = blender_export.renamed_authored_keys(obj).get(name, name)
     names = list(obj.get("vtmb_flex_names") or [])
     fd, t = blender_export.key_flex(name, names, obj.get("vtmb_flex_descs"),
                                     obj.get("vtmb_flex_targets") or [])
@@ -2997,6 +2999,7 @@ class VTMB_OT_set_key_window(bpy.types.Operator):
         if why:
             self.report({"ERROR"}, why)
             return {"CANCELLED"}
+        blender_export.move_stamps_to_renamed_keys(obj)
         names = [str(x) for x in obj.get("vtmb_flex_names") or ()]
         descs = [str(x) for x in obj.get("vtmb_flex_descs") or ()]
         targets = [[float(c) for c in x] for x in obj.get("vtmb_flex_targets") or ()]
@@ -3012,6 +3015,7 @@ class VTMB_OT_set_key_window(bpy.types.Operator):
             mine.append(name)
         obj["vtmb_flex_names"], obj["vtmb_flex_descs"] = names, descs
         obj["vtmb_flex_targets"], obj[FLEX_AUTHORED] = targets, mine
+        blender_export.stamp_authored_key_places(obj)
         self.report({"INFO"}, "key %s is flex %s at window (%s)"
                     % (name, fd, ", ".join("%g" % c for c in t)))
         arm_obj = owning_armature(obj)
