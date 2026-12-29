@@ -5887,6 +5887,13 @@ def inverted_axes(d):
     return "".join("xyz"[c] for c in range(3) if lo[c] > hi[c])
 
 
+def _has_file_axes(place):
+    """Whether the 4x4 `place` only moves and scales uniformly, so that normals stay."""
+    s = place[0][0]
+    return s > 0.0 and all(abs(place[r][c] - (s if r == c else 0.0)) <= PLACED_TOL * s
+                           for r in range(3) for c in range(3))
+
+
 def rebased_box(model, place):
     """(offset, scale) of the quantisation box a quantised model moved by `placed` takes, or
     None where the move has no such box.
@@ -5898,12 +5905,9 @@ def rebased_box(model, place):
     without moving it up to 10.5 degrees, so that model is rebuilt as filetype 0. Rounded
     to f32, which is what the record holds and what the quantise divides by.
     """
-    if place is None or model.filetype not in mdl_mod.QUANT_MAX:
+    if place is None or model.filetype not in mdl_mod.QUANT_MAX or not _has_file_axes(place):
         return None
     s = place[0][0]
-    if s <= 0.0 or any(abs(place[r][c] - (s if r == c else 0.0)) > PLACED_TOL * s
-                       for r in range(3) for c in range(3)):
-        return None
     f32 = struct.Struct("<f")
     return (tuple(f32.unpack(f32.pack(s * model.quant_offset[c] + place[c][3]))[0]
                   for c in range(3)),
@@ -17720,7 +17724,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
             "left_out_meshes": [], "edits_left_out": [], "turned_normals": [],
-            "normals_past_limit": [],
+            "normals_past_limit": [], "turned_with_mesh": [],
             "placed_as_in_file": []}
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
@@ -17821,9 +17825,16 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             place = None
         if (bi, mi) in past_limit:
             mesh["normals_past_limit"].append((scene_objs[bi, mi].name, past_limit[bi, mi]))
-        rec.extra["verts"], n = mesh_mod.pack_model(
-            mo, verts, [f for f in mesh_fields if f != "normals" or (bi, mi) not in past_limit],
-            was_vb)
+        written = [f for f in mesh_fields if f != "normals" or (bi, mi) not in past_limit]
+        if place is not None and "normals" not in written and not _has_file_axes(place):
+            # The scene's normals aren't written, and the file's turn as its vertices do.
+            nor = _turned_normals(mathutils.Matrix(place),
+                                  [c for v in m.vertices(mo) for c in v.normal])
+            for i, v in enumerate(verts):
+                v.normal = tuple(nor[i * 3:i * 3 + 3])
+            written.append("normals")
+            mesh["turned_with_mesh"].append(scene_objs[bi, mi].name)
+        rec.extra["verts"], n = mesh_mod.pack_model(mo, verts, written, was_vb)
         if "weights" in mesh_fields and mo.filetype not in mdl_mod.QUANT_MAX:
             meshes_to_redeal |= set(
                 (bi, mi, k) for k in meshes_with_changed_bindings(mo, m.vertices(mo), verts))

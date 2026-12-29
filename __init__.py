@@ -1061,12 +1061,7 @@ def _report_placed(op, moved, mesh=None):
                                    "its vertices are written where they stand%s"
                       % (" and ".join(unticked), "is" if len(unticked) == 1 else "are", name,
                          " and its normals are turned with them" if row["turned"] else ""))
-        if not has_normals:
-            if row["turned"]:
-                op.report({"WARNING"}, "%s is turned in Object mode, but Normals is not "
-                                       "ticked, so its normals keep the file's direction"
-                          % name)
-        elif row["stretched"]:
+        if has_normals and row["stretched"]:
             op.report({"INFO"}, "%s has a non-uniform scale, and its normals are written as "
                                 "the viewport shades it. Object > Apply would bend its custom "
                                 "normals" % name)
@@ -3180,6 +3175,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         mesh = r["mesh"]
         _report_restored_normals(self, objs)
         _report_placed(self, moved, mesh)
+        for name in mesh["turned_with_mesh"] if "normals" not in mesh["fields"] else ():
+            self.report({"INFO"}, "%s is turned or stretched as a whole, and Normals is not "
+                                  "ticked, so the file holds its imported normals, turned with "
+                                  "the mesh" % name)
         _report_unsure_units(self, arm_scale)
         if not r.get("only_animations"):
             _report_renamed_materials(self)
