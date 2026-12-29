@@ -4651,17 +4651,12 @@ def number_joined_vertices(m, source):
             continue
         verts = m.vertices(mo)
         file_uvs = [(v.uv[0], 1.0 - v.uv[1]) for v in verts]
-        normals, held = [c for v in verts for c in v.normal], mathutils.Matrix()
+        normals = [c for v in verts for c in v.normal]
         if obj.get(PLACEMENT_KEY) is not None:
-            held = obj[PLACEMENT_KEY]
-            held = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
-            normals = _turned_normals(held.inverted(), normals)
-        arm_obj = getattr(m, "exported_armature", None)
-        if arm_obj is not None:
-            rel = _placement_in_file_units(obj, placement_on(arm_obj, obj), _flat_positions(
-                m, *key), float(arm_obj.get("vtmb_scale", 1.0) or 1.0)) or mathutils.Matrix()
-            if rel.determinant() and is_moved_from(rel.inverted(), held):
-                homes.append(_moved_points(rel.inverted() @ held, homes[0]))
+            normals = _turned_normals(_file_placement(obj).inverted(), normals)
+        moved_home = _places_before_move(obj, m, key)
+        if moved_home is not None:
+            homes.append(moved_home)
         normals = [tuple(normals[i:i + 3]) for i in range(0, len(normals), 3)]
         slots = [int(s) if moves is None else moves.get(int(s)) for s, n in spec for _ in range(n)]
         slots_of = {}
@@ -4734,6 +4729,70 @@ def number_joined_vertices(m, source):
                 _set_points(me, flip_name, "value", 1, {
                     vi: vi for vi in own if vi not in merged and in_file[vi]
                     and (sides[vi] or flips[vi])}, [[bool(x)] for x in flips])
+    for key, obj in mesh_objects(m, source).items():
+        if (models[key].cloths and obj.get(DIGEST_KEY) == digest and obj.data.library is None
+                and not _has_sharer_numbered_otherwise(obj)):
+            _number_cut_pins_on_garment(obj, m, key, models[key])
+
+
+def _file_placement(obj):
+    """The 4x4 at which the file holds the mesh of `obj`."""
+    held = obj.get(PLACEMENT_KEY)
+    return (mathutils.Matrix() if held is None
+            else mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)]))
+
+
+def _places_before_move(obj, m, key):
+    """The place in the mesh of `obj` where the armature has each vertex of the file's model `key`,
+    flat, or None where `obj` was not moved in Object mode since the file was written."""
+    arm_obj = getattr(m, "exported_armature", None)
+    if arm_obj is None:
+        return None
+    rel = _placement_in_file_units(obj, placement_on(arm_obj, obj), _flat_positions(
+        m, *key), float(arm_obj.get("vtmb_scale", 1.0) or 1.0)) or mathutils.Matrix()
+    held = _file_placement(obj)
+    if not rel.determinant() or not is_moved_from(rel.inverted(), held):
+        return None
+    return _moved_points(rel.inverted() @ held, list(obj["vtmb_orig_co"]))
+
+
+def _number_cut_pins_on_garment(obj, m, key, mo):
+    """Where a garment was separated and joined back to a body moved in Object mode meanwhile, a
+    pinned vertex on the cut has a copy on each, now apart, with one number of the file. Only the
+    garment's keeps it, and the body's counts as added: a pin on the body would be on no cloth
+    face, and no face of the cloth could be written."""
+    from . import blender_scratch as scratch_mod
+    me = obj.data
+    tags, is_pinned = scratch_mod.stamped_tags(me), {}
+    for ms in mo.meshes:
+        for v, (column, p, _is_flipped) in (ms.clothbind[0] if ms.clothbind else {}).items():
+            is_pinned[ms.vertexoffset + v] = p < next(
+                c.numfixed for c in mo.cloths if c.row == 0 and c.col == column)
+    copies = {}
+    for vi, j in enumerate(tags or ()):
+        if is_pinned.get(j):
+            copies.setdefault(j, []).append(vi)
+    copies = {j: vs for j, vs in copies.items() if len(vs) > 1}
+    if not copies or len(obj.get("vtmb_orig_co") or ()) != 3 * mo.numvertices:
+        return
+    _take_applied_transform(obj)
+    home, moved_home = list(obj["vtmb_orig_co"]), _places_before_move(obj, m, key)
+    if moved_home is None:
+        return
+    on_cloth = {vi for p in me.polygons
+                if any(is_pinned.get(tags[vi]) is False for vi in p.vertices) for vi in p.vertices}
+
+    def at(places, j, vs):
+        co = mathutils.Vector(places[j * 3:j * 3 + 3])
+        return {vi for vi in vs if (me.vertices[vi].co - co).length <= scratch_mod.HOME_TOL}
+
+    added = {}
+    for j, vs in copies.items():
+        left = at(home, j, vs)
+        if at(moved_home, j, vs) & on_cloth and left.isdisjoint(on_cloth):
+            added.update(dict.fromkeys(left, 0))
+    _set_points(me, "vtmb_orig", "value", 1, added, [[-1]])
+    _set_points(me, TAG_CHECK_ATTR, "vector", 3, added, [(0.0, 0.0, 0.0)])
 
 
 def _stamp_weights(me, own, verts):
