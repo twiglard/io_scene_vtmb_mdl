@@ -11540,17 +11540,19 @@ def stamp_numbers_without_donor(d, digest, owners):
 
 def _models_with_cloth(numbers, m=None):
     """{`model_number`: (name, cloth objects of row 0, vertices)} of each of the models `numbers`
-    that `_models_by_number` finds, as last written without a donor, and that has a cloth."""
-    written = {}
+    that has a cloth. One that no file has is looked for as last written without a donor."""
+    found, written, out = _models_by_number(numbers, m), {}, {}
     for scene in bpy.data.scenes:
         written.update(_plain(scene.get(NUMBERS_WITHOUT_DONOR_KEY) or {}))
-    in_file, out = {number: written.get(str(number), number) for number in numbers}, {}
-    found = _models_by_number(in_file.values(), m)
-    for number, x in in_file.items():
-        source, mo = found.get(x, (None, None))
-        row0 = [c for c in mo.cloths if c.row == 0] if mo is not None else ()
+    left = {number: written[str(number)] for number in numbers
+            if number not in found and str(number) in written}
+    found_as_written = _models_by_number(left.values(), m) if left else {}
+    found.update((number, found_as_written[x]) for number, x in left.items()
+                 if x in found_as_written)
+    for number, (x, mo) in found.items():
+        row0 = [c for c in mo.cloths if c.row == 0]
         if row0:
-            out[number] = mo.name, row0, source.vertices(mo)
+            out[number] = mo.name, row0, x.vertices(mo)
     return out
 
 
