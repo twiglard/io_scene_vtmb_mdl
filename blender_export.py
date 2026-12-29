@@ -5904,15 +5904,20 @@ def _num_other_normals(obj, model, normals):
     export stored on it, which turn with it."""
     stash = _stashed(obj.data, NORMAL_ATTR, len(normals), width=3, field="vector")
     # A quantised normal is an index into a table with gaps of 2 or 10.5 degrees.
-    tol = {1: 0.035, 2: 0.19}.get(model.filetype, 1e-3)
+    tol = {1: 0.035, 2: 0.19}.get(model.filetype, 3 * _APPLIED_MOVE_TOL)
     return sum(math.dist(mdl_mod.unit_normal(a), mdl_mod.unit_normal(b)) > tol
                for a, b in zip(stash or (), normals))
 
 
-def _has_file_axes(place):
+# What rounding leaves in the 3x3 of a `_move_of_most` that only moved a small or flat mesh: 6e-5
+# at 100 units from the origin, 5e-4 at 10000.
+_APPLIED_MOVE_TOL = 1e-3
+
+
+def _has_file_axes(place, tol=PLACED_TOL):
     """Whether the 4x4 `place` only moves and scales uniformly, so that normals stay."""
     s = place[0][0]
-    return s > 0.0 and all(abs(place[r][c] - (s if r == c else 0.0)) <= PLACED_TOL * s
+    return s > 0.0 and all(abs(place[r][c] - (s if r == c else 0.0)) <= tol * s
                            for r in range(3) for c in range(3))
 
 
@@ -17879,7 +17884,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         if (bi, mi) in past_limit:
             mesh["normals_past_limit"].append((scene_objs[bi, mi].name, past_limit[bi, mi]))
         written = [f for f in mesh_fields if f != "normals" or (bi, mi) not in past_limit]
-        if place is not None and "normals" not in written and not _has_file_axes(place):
+        if (place is not None and "normals" not in written
+                and not _has_file_axes(place, _APPLIED_MOVE_TOL)):
             # The scene's normals aren't written, and the file's turn as its vertices do.
             nor = _turned_normals(mathutils.Matrix(place),
                                   [c for v in m.vertices(mo) for c in v.normal])
