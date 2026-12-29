@@ -128,13 +128,16 @@ CLOTH_UNTICKED_KEY = "vtmb_cloth_unticked_by_export"
 # mesh's own: another one after a join, 0 or -1 for none. Goes once an export stamps the object.
 # A later cloth has its own under `cloth.nth_cloth_name`'s name, or else goes by the first's.
 SETTINGS_MODEL_KEY = "vtmb_model_of_cloth_settings"
+# On an object, {str(nth): `_cloth_numbers_on`'s} for each cloth that had no vertex left at the last
+# export over its file, as after a garment was separated.
+SETTINGS_WITHOUT_CLOTH_KEY = "vtmb_settings_without_cloth"
 # StudioRender.dll puts the cloths of a model on the stack in arrays of 8, and never compares the
 # file's number of them with that.
 MAX_CLOTHS_PER_MODEL = 8
 # The Cloth settings of an object's first cloth. `cloth.nth_cloth_name` names those of the others.
-CLOTH_SETTING_KEYS = ("vtmb_cloth_preset", "vtmb_cloth_scale", "vtmb_cloth_slack",
-                      "vtmb_cloth_sigma", "vtmb_cloth_bend_sigma", "vtmb_cloth_pin_group",
-                      MARKED_GROUP_KEY)
+CLOTH_NUMBER_KEYS = ("vtmb_cloth_preset", "vtmb_cloth_scale", "vtmb_cloth_slack",
+                     "vtmb_cloth_sigma", "vtmb_cloth_bend_sigma")
+CLOTH_SETTING_KEYS = (*CLOTH_NUMBER_KEYS, "vtmb_cloth_pin_group", MARKED_GROUP_KEY)
 # True on each vertex of a cloth whose Cloth box the user had unticked when it was exported. A
 # join keeps it, while the joined object's own box is lost.
 BOX_OFF_ATTR = "vtmb_cloth_box_off"
@@ -4182,6 +4185,7 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
             stamped.append(obj)
             for key in [k for k in obj.keys() if k.startswith(SETTINGS_MODEL_KEY)]:
                 del obj[key]
+            stamp_settings_without_cloth(obj)
             obj.pop(OWN_FLEX_KEYS_KEY, None)
             obj[DIGEST_KEY] = digest
             if own_id is not None:
@@ -11595,6 +11599,39 @@ def _give_settings_of_file(obj, nth, number, c, verts, vertices):
     obj[cloth_mod.nth_cloth_name(SETTINGS_MODEL_KEY, nth)] = number
 
 
+def _cloth_numbers_on(obj, nth):
+    """{key: value} of the preset and numbers `obj` has for its `nth` cloth, under the first's
+    names."""
+    return {key: obj[cloth_mod.nth_cloth_name(key, nth)] for key in CLOTH_NUMBER_KEYS
+            if cloth_mod.nth_cloth_name(key, nth) in obj}
+
+
+def stamp_settings_without_cloth(obj):
+    """`SETTINGS_WITHOUT_CLOTH_KEY` as `obj` is now. A garment joined to it later has settings of
+    its own, and these are the user's for it only if they were changed since."""
+    from . import blender_scratch as scratch_mod
+    me, left = _scene_mesh(obj), {}
+    rigid = scratch_mod.vertices_on_rigid_faces(me)
+    for nth in itertools.count():
+        stamps = scratch_mod._point_ints(
+            me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+        if stamps is None:
+            break
+        if not any(s and vi not in rigid for vi, s in enumerate(stamps)):
+            left[str(nth)] = _cloth_numbers_on(obj, nth)
+    if left:
+        obj[SETTINGS_WITHOUT_CLOTH_KEY] = left
+    else:
+        obj.pop(SETTINGS_WITHOUT_CLOTH_KEY, None)
+
+
+def _has_settings_from_before_join(obj, nth):
+    """Whether `obj` has the settings for its `nth` cloth that it had when an export found no vertex
+    on that cloth. They were then never set for what a join put on it since."""
+    left = _plain(obj.get(SETTINGS_WITHOUT_CLOTH_KEY) or {})
+    return left.get(str(nth)) == _cloth_numbers_on(obj, nth)
+
+
 def _vertices_in_group(obj, name):
     vg = obj.vertex_groups.get(name)
     return set() if vg is None else {
@@ -11701,7 +11738,8 @@ def _keep_own_cloths_of_garments():
         made = {marks[2] for marks, *_pins in moves}
         for nth, (values, vi) in settings.items():
             keys = [cloth_mod.nth_cloth_name(key, nth) for key in CLOTH_SETTING_KEYS]
-            if nth in made or not any(key in obj for key in keys):
+            if (nth in made or _has_settings_from_before_join(obj, nth)
+                    or not any(key in obj for key in keys)):
                 for key in keys:
                     obj.pop(key, None)
                 for key, value in values.items():
@@ -11752,21 +11790,28 @@ def _give_garments_own_cloths(obj, nth, m, moves):
         return names
     found = _models_with_cloth({own, *by_model}, m)
     of_user = scratch_mod.vertices_on_unstamped_cloth(obj, nth)
-    if nth and not any(cloth_mod.nth_cloth_name(key, nth) in obj for key in (
-            HOME_PARTICLE_KEY, *CLOTH_SETTING_KEYS)):
-        # The object never had an `nth` cloth, so this one has the first garment's settings.
+    needs_settings = nth > 0 and not any(cloth_mod.nth_cloth_name(key, nth) in obj for key in (
+        HOME_PARTICLE_KEY, *CLOTH_SETTING_KEYS))
+    if not needs_settings and own not in by_model and not of_user:
+        _name, row0, verts = found.get(own, (None, (), ()))
+        c = dict(zip(scratch_mod.numbers_of_file_cloths(obj, len(row0)), row0)).get(nth)
+        needs_settings = c is None and _has_settings_from_before_join(obj, nth)
+        # Settings other than those of the object's own file were set for what is on it now.
+        if not needs_settings and (
+                c is None or _has_other_settings(c, verts, *_settings_of_cloth(obj, nth))):
+            own = max(by_model, key=lambda x: len(by_model[x]))
+    # The object has no settings for its `nth` cloth, or those of one that left it.
+    if needs_settings:
         own = next((x for x in by_model if x in found), own)
         if own in by_model and own in found:
             name, row0, verts = found[own]
             c = _file_cloth_of(row0, nth, stamps, tags, by_model[own])
+            group_key = cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth)
+            group = obj.get(group_key)
             _give_settings_of_file(obj, nth, own, c, verts, set(by_model[own]))
+            if group and not _vertices_in_group(obj, group).isdisjoint(by_model[own]):
+                obj[group_key] = group
             names.append(name)
-    elif own not in by_model and not of_user:
-        # Settings other than those of the object's own file were set for what is on it now.
-        _name, row0, verts = found.get(own, (None, (), ()))
-        c = dict(zip(scratch_mod.numbers_of_file_cloths(obj, len(row0)), row0)).get(nth)
-        if c is None or _has_other_settings(c, verts, *_settings_of_cloth(obj, nth)):
-            own = max(by_model, key=lambda x: len(by_model[x]))
     settings, default = _settings_of_cloth(obj, nth), cloth_mod.nth_cloth_name(
         scratch_mod.PIN_GROUP, nth)
     group = str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth)) or default)
@@ -11818,7 +11863,9 @@ def garments_with_other_settings(obj, cloths, m=None):
         # The settings of `obj` are the user's for the model it has them from.
         joined = models - {own}
         found = _models_with_cloth(joined, m)
-        others = [(None, None)] * len(joined - found.keys())
+        # A garment separated and exported without a donor keeps the number of its body's model.
+        has_unread_garment = own in models and _has_settings_from_before_join(obj, nth)
+        others = [(None, None)] * (len(joined - found.keys()) + has_unread_garment)
         stamps = scratch_mod._point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
         for number, (name, row0, verts) in found.items():
             c = _file_cloth_of(row0, nth, stamps, tags, [
