@@ -4871,17 +4871,19 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
 
         _set_answers(self, context)
         _report_synced_events(self, blender_panel.sync_armature_events(obj, with_new=True))
-        blender_panel.move_stamps_to_renamed_keys(self, meshes)
-        blender_export.attach_joined_flex_keys(obj, meshes)
-        blender_export.stamp_missing_model_numbers(obj, meshes)
-        blender_export.leave_one_number_per_cloth_vertex(meshes)
-        _report_settings_of_joined_cloth(
-            self, blender_export.add_settings_of_joined_cloth(meshes))
-        blender_export.tick_boxes_of_joined_cloth(meshes)
-        _report_settings_of_joined_cloth(
-            self, blender_export.give_joined_garments_own_cloths(meshes))
-        scene_actions = _scratch_actions(obj)
+        stamps = contextlib.ExitStack()
         try:
+            stamps.enter_context(blender_export.put_stamps_back_unless_written(obj))
+            blender_panel.move_stamps_to_renamed_keys(self, meshes)
+            blender_export.attach_joined_flex_keys(obj, meshes)
+            blender_export.stamp_missing_model_numbers(obj, meshes)
+            blender_export.leave_one_number_per_cloth_vertex(meshes)
+            _report_settings_of_joined_cloth(
+                self, blender_export.add_settings_of_joined_cloth(meshes))
+            blender_export.tick_boxes_of_joined_cloth(meshes)
+            _report_settings_of_joined_cloth(
+                self, blender_export.give_joined_garments_own_cloths(meshes))
+            scene_actions = _scratch_actions(obj)
             with blender_export.placed(meshes, obj) as moved:
                 hull = blender_scratch.fit_hull(meshes, self.scale) if self.fit_hull else None
                 typed = blender_scratch.scene_hull(obj, self.scale)
@@ -4905,6 +4907,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
                         % (type(exc).__name__, exc))
             return {"CANCELLED"}
         finally:
+            stamps.close()
             blender_export.answers = {}
             blender_export.remembered_answers = {}
         _report_unfitted(self, r.get("unfitted"))

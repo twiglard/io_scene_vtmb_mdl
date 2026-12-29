@@ -238,8 +238,10 @@ _normals_before_move = {}
 # One entry while `scene_stamps` runs: None, or what the export says of the copy it wrote.
 _written_copy = []
 # (object, `_settings_per_cloth`'s, [`_make_own_cloth`'s]) for each object that
-# `give_joined_garments_own_cloths` changed since `scene_stamps` began.
+# `give_joined_garments_own_cloths` changed since the running export began.
 _garments_made_cloths = []
+# One entry while `put_stamps_back_unless_written` runs: whether `write_files` wrote anything.
+_has_written_files = []
 # Pointers of the armatures whose meshes the running export adds to another model's file.
 armatures_added_to_donor = set()
 
@@ -2978,6 +2980,37 @@ def forget_copies(arm_obj, names=None):
             del x[IN_COPIES_KEY]
 
 
+def _objects_ready_for_stamps(arm_obj):
+    """`_stamped_objects`, once the two steps are done that change more than the stamps, which
+    `_put_stamps_back` couldn't undo."""
+    objs = _stamped_objects(arm_obj)
+    for obj in objs:
+        _put_own_flex_keys_back(obj)
+        if obj.type == "MESH" and obj.get("vtmb_orig_co") is not None:
+            _take_applied_transform(obj)
+    return objs
+
+
+@contextlib.contextmanager
+def put_stamps_back_unless_written(arm_obj):
+    """Undoes what an export changed in the scene's stamps and the pins of joined garments where
+    it ends before it writes its files, so that the next one gives the same warnings."""
+    if _has_written_files:
+        yield
+        return
+    objs = _objects_ready_for_stamps(arm_obj)
+    before = _stamps(arm_obj, objs)
+    _garments_made_cloths.clear()
+    _has_written_files.append(False)
+    try:
+        yield
+    finally:
+        if not _has_written_files.pop():
+            _put_stamps_back(arm_obj, objs, before)
+            _put_pins_of_garments_back()
+        _garments_made_cloths.clear()
+
+
 @contextlib.contextmanager
 def scene_stamps(source, arm_obj, dest):
     """The scene's stamps for one export of `source` to `dest`, outside `placed`. Where `source`
@@ -2988,13 +3021,10 @@ def scene_stamps(source, arm_obj, dest):
     m = None if same_file(own, source) else read_donor(source, arm_obj)
     is_copy = m is not None and is_own_copy(m)
     if not is_copy and (m is not None or same_file(own, dest)):
-        yield
+        with put_stamps_back_unless_written(arm_obj):
+            yield
         return
-    objs = _stamped_objects(arm_obj)
-    for obj in objs:
-        _put_own_flex_keys_back(obj)
-        if obj.type == "MESH" and obj.get("vtmb_orig_co") is not None:
-            _take_applied_transform(obj)
+    objs = _objects_ready_for_stamps(arm_obj)
     before = _stamps(arm_obj, objs)
     if is_copy:
         _show_stamps_of_copy(arm_obj, objs, _copy_name(m))
@@ -11700,7 +11730,7 @@ def give_joined_garments_own_cloths(objs, m=None):
                 break
             names += _give_garments_own_cloths(obj, nth, m, moves)
         rows += [(obj.name, name) for name in names]
-        if names and _written_copy:
+        if names:
             _garments_made_cloths.append((obj, _settings_per_cloth(obj), moves))
     return rows
 
@@ -15430,6 +15460,8 @@ def write_files(files):
                 % (left, *(("it", "it") if len(exc.not_restored) == 1 else ("they", "them")))
                 if left else "The file and every other one of this export are as they were")
         ) from exc
+    if _has_written_files:
+        _has_written_files[0] = True
 
 
 def _keep_unwritten(path, data):
