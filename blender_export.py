@@ -10946,6 +10946,22 @@ def cloth_flip_moves(cl, offsets, flips, col):
     return out, other
 
 
+def num_flips_on_other_cloths(cl, offsets, vertex, flips, col):
+    """How many vertices of the scene have their bit in `flips`, `cloth_flip_bits`' for the cloth
+    object in the column `col`, and are on others of the file's alone. `vertex` holds the scene's
+    vertex per file vertex, and `offsets` is `cloth_flip_moves`'."""
+    here, elsewhere = set(), set()
+    for k, ((own_at, _p34_at, _p38_at), n) in (
+            cl["meshes"].items() if isinstance(flips, list) else ()):
+        off = offsets[k] if k < len(offsets) else 0
+        for j, own in enumerate(cl["data"][own_at:own_at + n]):
+            if own == col:
+                here.add(vertex[off + j])
+            elif own != 0xff and flips[off + j]:
+                elsewhere.add(vertex[off + j])
+    return len(elsewhere - here)
+
+
 def cloth_pin_set(obj, pv, npart, nth=0):
     """(the particles the scene pins, the group members naming no particle), or None.
 
@@ -12192,7 +12208,8 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
         e = {"key": (bi, mi), "model": mo.name, "object": obj.name if obj else None,
              "why": None, "scale": None, "sigma": None, "slack": None, "moved": 0,
              "springs": 0, "flattens": False, "sigma_edges": 0,
-             "flips": [], "flips_other": [], "pins": None, "pins_why": None,
+             "flips": [], "flips_other": [], "num_flips_on_others": 0,
+             "pins": None, "pins_why": None,
              "repin": False, "scene": None, "nth": 0, "index": 0,
              "rebuilt": (bi, mi) in (rebuilt or {}), "kept": (bi, mi) in kept,
              "unmatched": False, "unpinned": 0}
@@ -12299,8 +12316,9 @@ def _edits_of_cloth(e, obj, cl, slot, ident):
     e["springs"] = len(springs)
     # The scene's flip and the scene's pin set, which are what the panel draws and what
     # the donor path read nowhere until now, both read through the written numbering.
-    e["flips"], e["flips_other"] = cloth_flip_moves(
-        cl, offsets, cloth_flip_bits(obj, list(vertex), nth), slot_k % cl["cols"])
+    flips, col = cloth_flip_bits(obj, list(vertex), nth), slot_k % cl["cols"]
+    e["flips"], e["flips_other"] = cloth_flip_moves(cl, offsets, flips, col)
+    e["num_flips_on_others"] = num_flips_on_other_cloths(cl, offsets, vertex, flips, col)
     e["pins"] = cloth_pin_set(obj, pv_b, npart, nth)
     if e["pins"] is not None and e["pins"][0] != set(range(nfix)):
         e["pins_why"] = cloth_pin_why(cl, e["pins"][0], npart)

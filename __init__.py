@@ -3792,6 +3792,14 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "and are ignored -- %s"
                             % (name, len(e["pins"][1]),
                                blender_export.listed(str(v) for v in e["pins"][1])))
+            if e["num_flips_on_others"]:
+                self.report({"WARNING"},
+                            "%s: its flip attribute %s is set on %d %s of another cloth of the "
+                            "mesh. The file has the flips that the other cloth's own attribute "
+                            "holds, so set them there"
+                            % (name, blender_export.cloth_mod.nth_cloth_name(
+                                "vtmb_cloth_flip", e["nth"]), e["num_flips_on_others"],
+                               "vertex" if e["num_flips_on_others"] == 1 else "vertices"))
             if e["unmatched"]:
                 self.report({"WARNING"},
                             "%s: the model is written as the file has it, and no scene vertex "
