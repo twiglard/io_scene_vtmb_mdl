@@ -2205,8 +2205,13 @@ def _report_lost_key_windows(op, objs):
     for obj in objs:
         keys = obj.data.shape_keys
         names = [kb.name for kb in keys.key_blocks][1:] if keys else []
-        lost = [n for n in obj.get(blender_panel.FLEX_AUTHORED) or () if n not in names]
-        new = [n for n in names if n not in (obj.get("vtmb_flex_names") or ())]
+        # An export to a new file puts the stamps back under the old names of keys it knew again.
+        renamed = blender_export.renamed_authored_keys(obj)
+        known = {old for old, _flex, _targets in renamed.values()}
+        lost = [n for n in obj.get(blender_panel.FLEX_AUTHORED) or ()
+                if n not in names and n not in known]
+        new = [n for n in names
+               if n not in (obj.get("vtmb_flex_names") or ()) and n not in renamed]
         if lost and new:
             op.report({"WARNING"}, "%s: the flex and window set for %s are not written, since no "
                                    "shape key has that name any more -- deleted or renamed. "
