@@ -3175,10 +3175,19 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         mesh = r["mesh"]
         _report_restored_normals(self, objs)
         _report_placed(self, moved, mesh)
+        other_normals = dict(mesh["other_normals"])
         for name in mesh["turned_with_mesh"] if "normals" not in mesh["fields"] else ():
-            self.report({"INFO"}, "%s is turned or stretched as a whole, and Normals is not "
-                                  "ticked, so the file holds its imported normals, turned with "
-                                  "the mesh" % name)
+            if name not in other_normals:
+                self.report({"INFO"}, "%s is turned or stretched as a whole, and Normals is not "
+                                      "ticked, so the file holds its imported normals, turned "
+                                      "with the mesh" % name)
+        for name, num in other_normals.items():
+            self.report({"WARNING"}, "%s: the file's normals at %d vert%s may not be turned as the "
+                                     "mesh is, since they differ from those the scene has from "
+                                     "the import. An earlier version of this addon wrote a "
+                                     "turned mesh so where Normals was not ticked. Tick Normals "
+                                     "to write the scene's"
+                        % (name, num, "ex" if num == 1 else "ices"))
         _report_unsure_units(self, arm_scale)
         if not r.get("only_animations"):
             _report_renamed_materials(self)

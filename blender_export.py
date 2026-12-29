@@ -5899,6 +5899,16 @@ def inverted_axes(d):
     return "".join("xyz"[c] for c in range(3) if lo[c] > hi[c])
 
 
+def _num_other_normals(obj, model, normals):
+    """How many of `normals`, those to be written for `obj`, aren't the ones that the import or an
+    export stored on it, which turn with it."""
+    stash = _stashed(obj.data, NORMAL_ATTR, len(normals), width=3, field="vector")
+    # A quantised normal is an index into a table with gaps of 2 or 10.5 degrees.
+    tol = {1: 0.035, 2: 0.19}.get(model.filetype, 1e-3)
+    return sum(math.dist(mdl_mod.unit_normal(a), mdl_mod.unit_normal(b)) > tol
+               for a, b in zip(stash or (), normals))
+
+
 def _has_file_axes(place):
     """Whether the 4x4 `place` only moves and scales uniformly, so that normals stay."""
     s = place[0][0]
@@ -17736,7 +17746,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             "dequantised": [], "rebased": [], "unstamped": [],
             "unmeshed": [], "new_meshes": [], "flex_copies": [],
             "left_out_meshes": [], "edits_left_out": [], "turned_normals": [],
-            "normals_past_limit": [], "turned_with_mesh": [],
+            "normals_past_limit": [], "turned_with_mesh": [], "other_normals": [],
             "placed_as_in_file": []}
     revised, meshes_to_redeal = {}, set()
     placed = placed or {}
@@ -17846,6 +17856,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 v.normal = tuple(nor[i * 3:i * 3 + 3])
             written.append("normals")
             mesh["turned_with_mesh"].append(scene_objs[bi, mi].name)
+        if "positions" in mesh_fields and "normals" not in mesh_fields:
+            num = _num_other_normals(scene_objs[bi, mi], mo, [
+                x.normal or v.normal for x, v in zip(verts, m.vertices(mo))])
+            if num:
+                mesh["other_normals"].append((scene_objs[bi, mi].name, num))
         rec.extra["verts"], n = mesh_mod.pack_model(mo, verts, written, was_vb)
         if "weights" in mesh_fields and mo.filetype not in mdl_mod.QUANT_MAX:
             meshes_to_redeal |= set(
