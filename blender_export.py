@@ -4521,8 +4521,7 @@ def _stamp_as_model(m, obj, gi, own):
     is_as_in_file = bool(cloths and obj["vtmb_cloth"])
     numbers = scratch_mod.numbers_of_file_cloths(obj, len(cloths), own)
     for nth, (number, c) in enumerate(zip(numbers, cloths)):
-        of_file = {}
-        blender_import.stamp_cloth_settings(of_file, c, verts, number)
+        of_file = _settings_in_file(me, c, verts, number, own)
         if has_cloth_of_user and number:
             obj[cloth_mod.nth_cloth_name(SETTINGS_MODEL_KEY, number)] = model_number(digest, gi)
         elif has_cloth_of_user:
@@ -4622,7 +4621,6 @@ def add_settings_of_joined_cloth(objs):
     for the garment joined into it, as `take_over_joined_models` does where the garment's own
     object is gone, and answers as that does. If its file can't be read, it gives the box and pins
     alone, and so it does for the first cloth where the user made one on the object."""
-    from . import blender_import
     from . import blender_scratch as scratch_mod
     with_cloth = []
     for obj in objs:
@@ -4650,7 +4648,7 @@ def add_settings_of_joined_cloth(objs):
         model, cloths, verts = _models_with_cloth({number}).get(number, (None, (), ()))
         settings = {}
         for nth, c in zip(scratch_mod.numbers_of_file_cloths(obj, len(cloths), own), cloths):
-            blender_import.stamp_cloth_settings(settings.setdefault(nth, {}), c, verts, nth)
+            settings[nth] = _settings_in_file(me, c, verts, nth, own)
         is_in_file = bool(settings)
         has_cloth_of_user = bool(scratch_mod.vertices_on_unstamped_cloth(obj))
         for nth in on_cloth if not is_in_file else (0,) if has_cloth_of_user else ():
@@ -11518,18 +11516,31 @@ def _settings_of_cloth(obj, nth):
     return scale, slack, sigma, 1.0 if bend_sigma is None else bend_sigma
 
 
-def _give_settings_of_file(obj, nth, number, c, verts):
-    """Puts the settings of `c`, a cloth of the model `number`, on `obj` for its `nth` cloth."""
+def _settings_in_file(me, c, verts, nth, vertices):
+    """{key: value} of the Cloth settings of `c`, a cloth of a file, for the `nth` cloth of an
+    object with the mesh `me`, where `c` is on `vertices`. One sigma for the whole cloth is among
+    them only where no edge between `vertices` has it."""
     from . import blender_import
+    out = {}
+    r = blender_import.stamp_cloth_settings(out, c, verts, nth)
+    sigma, bend_sigma = (cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth)
+                         for key in ("sigma", "bend_sigma"))
+    if r.uniform and bend_sigma in out:
+        att = me.attributes.get(sigma)
+        on_edges = zip(me.edges, att.data) if att is not None and att.domain == "EDGE" else ()
+        # An export with a Sigma set in the panel leaves the edges the values they had before.
+        if not any(abs(x.value - r.sigma) <= CLOTH_TOL and all(vi in vertices for vi in e.vertices)
+                   for e, x in on_edges):
+            out[sigma] = out.pop(bend_sigma)
+    return out
+
+
+def _give_settings_of_file(obj, nth, number, c, verts, vertices):
+    """Puts the settings of `c`, a cloth of the model `number` that is on `vertices`, on `obj` for
+    its `nth` cloth."""
     for key in CLOTH_SETTING_KEYS:
         obj.pop(cloth_mod.nth_cloth_name(key, nth), None)
-    of_file = {}
-    r = blender_import.stamp_cloth_settings(of_file, c, verts, nth)
-    bend_sigma = cloth_mod.nth_cloth_name("vtmb_cloth_bend_sigma", nth)
-    if r.uniform and bend_sigma in of_file:
-        # One Sigma set in the panel gives this, and leaves the edges the values they had.
-        of_file[cloth_mod.nth_cloth_name("vtmb_cloth_sigma", nth)] = of_file.pop(bend_sigma)
-    for key, value in of_file.items():
+    for key, value in _settings_in_file(obj.data, c, verts, nth, vertices).items():
         obj[key] = value
     obj[cloth_mod.nth_cloth_name(SETTINGS_MODEL_KEY, nth)] = number
 
@@ -11698,7 +11709,7 @@ def _give_garments_own_cloths(obj, nth, m, moves):
         if own in by_model and own in found:
             name, row0, verts = found[own]
             c = _file_cloth_of(row0, nth, stamps, tags, by_model[own])
-            _give_settings_of_file(obj, nth, own, c, verts)
+            _give_settings_of_file(obj, nth, own, c, verts, set(by_model[own]))
             names.append(name)
     elif own not in by_model and not of_user:
         # Settings other than those of the object's own file were set for what is on it now.
@@ -11738,7 +11749,7 @@ def _give_garments_own_cloths(obj, nth, m, moves):
         garment |= {vi for vi, x in enumerate(numbers) if x == number}
         moves.append(_make_own_cloth(
             obj, garment, nth, new_nth, vertices[0], name_of_pins, pins & garment))
-        _give_settings_of_file(obj, new_nth, number, c, verts)
+        _give_settings_of_file(obj, new_nth, number, c, verts, garment)
         names.append(name)
     return names
 
