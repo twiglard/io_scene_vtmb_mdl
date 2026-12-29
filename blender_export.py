@@ -4775,8 +4775,8 @@ def _number_cut_pins_on_garment(obj, m, key, mo):
     tags, is_pinned = scratch_mod.stamped_tags(me), {}
     for ms in mo.meshes:
         for v, (column, p, _is_flipped) in (ms.clothbind[0] if ms.clothbind else {}).items():
-            is_pinned[ms.vertexoffset + v] = p < next(
-                c.numfixed for c in mo.cloths if c.row == 0 and c.col == column)
+            is_pinned[ms.vertexoffset + v] = p < next((
+                c.numfixed for c in mo.cloths if c.row == 0 and c.col == column), 0)
     copies = {}
     for vi, j in enumerate(tags or ()):
         if is_pinned.get(j):
