@@ -2237,19 +2237,27 @@ def _report_cloth_box_off(op, r):
 
 
 def _report_joined_garments(op, r):
-    for name, num_garments, written, others in r["joined_garments"]:
+    for name, num_garments, written, others, has_part_made_here in r["joined_garments"]:
         several, one = (
-            ("garments of several models are joined in it, and each of them gets",
+            ("garments of several models are in one cloth of it, and each of them gets",
              "The settings of one of them can't be read",
-             "If each should keep its own, separate the joined garment again and set them on it"),
+             "A joined garment keeps its own where it has pins, no face joins it to another one, "
+             "and the object has at most %d cloths, the most that the game has room for. Leave "
+             "it an object of its own otherwise" % blender_export.MAX_CLOTHS_PER_MODEL),
             ("the garment joined into it gets", "The garment's own can't be read",
              "If it should keep its own, set them on %s" % name))
         about, unread, remedy = several if num_garments > 1 else one
-        op.report({"WARNING"}, "%s: %s its Cloth settings: %s. %s. %s"
-                  % (name, about, written, ". ".join(
-                      unread if model is None else
-                      "The file has other ones for model %r: %s" % (model, own)
-                      for model, own in others), remedy))
+        if others:
+            op.report({"WARNING"}, "%s: %s its Cloth settings: %s. %s. %s"
+                      % (name, about, written, ". ".join(
+                          unread if model is None else
+                          "The file has other ones for model %r: %s" % (model, own)
+                          for model, own in others), remedy))
+        if has_part_made_here:
+            op.report({"WARNING"}, "%s: a part of its cloth isn't from the imported model, and "
+                                   "gets the same Cloth settings as the rest: %s. If it was an "
+                                   "object with other ones, a join dropped them. Leave it an "
+                                   "object of its own to have both" % (name, written))
 
 
 def _report_ignored_pins(op, r):
@@ -2282,14 +2290,11 @@ def _report_pins_with_vertex_taken_out(op, r):
 
 
 def _report_settings_of_joined_cloth(op, rows):
-    for name, model, has_own in rows:
+    for name, model in dict.fromkeys(rows):
         op.report({"WARNING"}, "%s: the object of model %r was joined into it, and a join drops "
-                               "that object's Cloth settings. If you changed any after the last "
-                               "export, set them on %s too%s" % (
-                                   name, model, name, ". The cloth %s already had was on the "
-                                   "default settings and now has those of model %r too. To give "
-                                   "them different ones, separate the two" % (name, model)
-                                   if has_own else ""))
+                               "that object's Cloth settings, so the ones of its file are "
+                               "written. If you changed any after the last export, set them on "
+                               "%s too" % (name, model, name))
 
 
 def _report_flexed_cloth(op, r):
@@ -3043,6 +3048,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             blender_export.number_joined_vertices(m, src)
             objs = (list(blender_export.mesh_objects(m, src).values())
                     + blender_export.new_model_objects(m, src, obj))
+            _report_settings_of_joined_cloth(
+                self, blender_export.give_joined_garments_own_cloths(objs, m))
             eye_vmts, eyes, drawn_materials = {}, [], set()
             # The dialog's Material dirs can make the file's list differ from the armature's.
             out_dirs = (paths.cdtexture_list(self.cdtexture) if self.cdtexture
@@ -4863,6 +4870,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         _report_settings_of_joined_cloth(
             self, blender_export.add_settings_of_joined_cloth(meshes))
         blender_export.tick_boxes_of_joined_cloth(meshes)
+        _report_settings_of_joined_cloth(
+            self, blender_export.give_joined_garments_own_cloths(meshes))
         scene_actions = _scratch_actions(obj)
         try:
             with blender_export.placed(meshes, obj) as moved:

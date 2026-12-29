@@ -117,12 +117,16 @@ both a pinned and a free vertex to move as cloth.
   them with Box Select and X-Ray on. The export warns when one is left, unless you chose another pin
   group since the import or the last export over the file.
 - You can separate a garment from its body, and join it back or into another model's mesh. A join
-  keeps only the cloth settings of the object you join into. A garment joined into an object that
-  has none gets those of its own file; joined into one that has some, it is written with those, and
-  the export warns about it.
+  drops the cloth settings of the object you join in. The export then gives that garment the ones
+  of its own file, and warns, since any you changed after the last export are gone.
+- A mesh can have up to 8 cloths, each with its own settings and pin group. A joined garment with
+  other settings becomes one at the first export after the join, and *Show* then picks the cloth
+  whose settings the panel has. A garment that a face joins to another, or that is one too many, is
+  written with the settings of the cloth it is in, and the export warns about it.
 - A cloth made in Blender can be joined with an imported garment. A joined part with no pin stays
   rigid, unless a face or a merged vertex connects it to the imported cloth, which the export warns
-  about.
+  about. Two cloths made in Blender become one when joined, with the settings of the object you
+  join into.
 - Faces that the file draws rigidly stay rigid when you pin a vertex on them. To have them move,
   separate them from the cloth into an object of their own.
 
