@@ -11754,30 +11754,31 @@ def give_joined_garments_own_cloths(objs, m=None):
     """Makes each garment that a join brought to one of `objs` a cloth of its own there, with the
     settings of its file, where these differ from the object's: a join keeps the marks on the
     garment's vertices and drops its object's settings. One stays where a face joins it to another
-    or the object has `MAX_CLOTHS_PER_MODEL`. Answers [(object name, model name)] of those it gave
-    settings to."""
+    or the object has `MAX_CLOTHS_PER_MODEL`. Answers [(object name, model name)] of those whose
+    settings aren't the ones the object had."""
     rows = []
     for obj in objs:
         me = obj.data
         if (not obj.get("vtmb_cloth") or obj.library is not None or me.library is not None
                 or MODEL_ATTR not in me.attributes or _mesh_sharers(obj)):
             continue
-        names, moves = [], []
+        garments, moves = [], []
         for nth in itertools.count():
             if cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth) not in me.attributes:
                 break
-            names += _give_garments_own_cloths(obj, nth, m, moves)
-        rows += [(obj.name, name) for name in names]
-        if names:
+            garments += _give_garments_own_cloths(obj, nth, m, moves)
+        rows += [(obj.name, name) for name, has_other_settings in garments if has_other_settings]
+        if garments:
             _garments_made_cloths.append((obj, _settings_per_cloth(obj), moves))
     return rows
 
 
 def _give_garments_own_cloths(obj, nth, m, moves):
-    """`give_joined_garments_own_cloths` for the `nth` cloth of `obj`. Answers the model names, and
-    puts `_make_own_cloth`'s of each cloth it makes into `moves`."""
+    """`give_joined_garments_own_cloths` for the `nth` cloth of `obj`. Answers [(model name, whether
+    the object had other settings)], and puts `_make_own_cloth`'s of each cloth it makes into
+    `moves`."""
     from . import blender_scratch as scratch_mod
-    me, by_model, names = obj.data, {}, []
+    me, by_model, out = obj.data, {}, []
     numbers, stamps, tags = (scratch_mod._point_ints(me, name) for name in (
         MODEL_ATTR, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "vtmb_orig"))
     rigid = scratch_mod.vertices_on_rigid_faces(me)
@@ -11787,11 +11788,12 @@ def _give_garments_own_cloths(obj, nth, m, moves):
             by_model.setdefault(numbers[vi], []).append(vi)
     own = _model_of_settings(obj, nth)
     if by_model.keys() <= {own}:
-        return names
+        return out
     found = _models_with_cloth({own, *by_model}, m)
     of_user = scratch_mod.vertices_on_unstamped_cloth(obj, nth)
-    needs_settings = nth > 0 and not any(cloth_mod.nth_cloth_name(key, nth) in obj for key in (
-        HOME_PARTICLE_KEY, *CLOTH_SETTING_KEYS))
+    has_no_settings = needs_settings = nth > 0 and not any(
+        cloth_mod.nth_cloth_name(key, nth) in obj for key in (
+            HOME_PARTICLE_KEY, *CLOTH_SETTING_KEYS))
     if not needs_settings and own not in by_model and not of_user:
         _name, row0, verts = found.get(own, (None, (), ()))
         c = dict(zip(scratch_mod.numbers_of_file_cloths(obj, len(row0)), row0)).get(nth)
@@ -11808,10 +11810,11 @@ def _give_garments_own_cloths(obj, nth, m, moves):
             c = _file_cloth_of(row0, nth, stamps, tags, by_model[own])
             group_key = cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth)
             group = obj.get(group_key)
+            out.append((name, has_no_settings
+                        or _has_other_settings(c, verts, *_settings_of_cloth(obj, nth))))
             _give_settings_of_file(obj, nth, own, c, verts, set(by_model[own]))
             if group and not _vertices_in_group(obj, group).isdisjoint(by_model[own]):
                 obj[group_key] = group
-            names.append(name)
     settings, default = _settings_of_cloth(obj, nth), cloth_mod.nth_cloth_name(
         scratch_mod.PIN_GROUP, nth)
     group = str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth)) or default)
@@ -11830,8 +11833,8 @@ def _give_garments_own_cloths(obj, nth, m, moves):
             pins, name_of_pins = _vertices_in_group(obj, default), default
         name, row0, verts = found[number]
         c = _file_cloth_of(row0, nth, stamps, tags, vertices)
-        if (pins.isdisjoint(garment) or garment <= pins
-                or is_held and not _has_other_settings(c, verts, *settings)):
+        has_other_settings = _has_other_settings(c, verts, *settings)
+        if (pins.isdisjoint(garment) or garment <= pins or is_held and not has_other_settings):
             continue
         in_use, is_own = scratch_mod.numbers_of_cloths(obj), number == me.get(MODEL_ATTR)
         # `numbers_of_file_cloths` pairs several of one model with the file's by their order.
@@ -11845,8 +11848,8 @@ def _give_garments_own_cloths(obj, nth, m, moves):
         moves.append(_make_own_cloth(
             obj, garment, nth, new_nth, vertices[0], name_of_pins, pins & garment))
         _give_settings_of_file(obj, new_nth, number, c, verts, garment)
-        names.append(name)
-    return names
+        out.append((name, has_other_settings))
+    return out
 
 
 def garments_with_other_settings(obj, cloths, m=None):
@@ -11864,7 +11867,8 @@ def garments_with_other_settings(obj, cloths, m=None):
         joined = models - {own}
         found = _models_with_cloth(joined, m)
         # A garment separated and exported without a donor keeps the number of its body's model.
-        has_unread_garment = own in models and _has_settings_from_before_join(obj, nth)
+        has_unread_garment = (own in models and own == (me.get(MODEL_ATTR) or 0)
+                              and _has_settings_from_before_join(obj, nth))
         others = [(None, None)] * (len(joined - found.keys()) + has_unread_garment)
         stamps = scratch_mod._point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
         for number, (name, row0, verts) in found.items():
