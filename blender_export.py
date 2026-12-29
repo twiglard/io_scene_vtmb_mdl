@@ -4620,7 +4620,8 @@ def number_joined_vertices(m, source):
     those on the cut get the tags of the vertices they were cut from, as a split leaves them.
     A vertex merged from several at one place gets the tag of the first of them. It counts as
     added where they had several UVs or normals, since its corners then still have these.
-    The flip bits set on the piece meanwhile stay."""
+    The flip bits set on the piece meanwhile stay. So does the piece's place where the mesh it is
+    joined to was moved in Object mode since, so each vertex is looked for there too."""
     from . import blender_scratch as scratch_mod
     take_over_joined_models(m, source)
     digest, models = mdl_digest(m.d), {(b, i): mo for b, i, _bp, mo in mesh_mod.models_of(m)}
@@ -4637,7 +4638,7 @@ def number_joined_vertices(m, source):
                 or _has_sharer_numbered_otherwise(obj)):
             continue
         _take_applied_transform(obj)
-        home = list(obj["vtmb_orig_co"])
+        homes = [list(obj["vtmb_orig_co"])]
         uvs, stash = (scratch_mod._point_vectors(me, name, width)
                       for name, width in (("vtmb_uv", 2), (NORMAL_ATTR, 3)))
         averaged = scratch_mod.vertices_with_averaged_tags(me)
@@ -4650,11 +4651,17 @@ def number_joined_vertices(m, source):
             continue
         verts = m.vertices(mo)
         file_uvs = [(v.uv[0], 1.0 - v.uv[1]) for v in verts]
-        normals = [c for v in verts for c in v.normal]
+        normals, held = [c for v in verts for c in v.normal], mathutils.Matrix()
         if obj.get(PLACEMENT_KEY) is not None:
             held = obj[PLACEMENT_KEY]
             held = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
             normals = _turned_normals(held.inverted(), normals)
+        arm_obj = getattr(m, "exported_armature", None)
+        if arm_obj is not None:
+            rel = _placement_in_file_units(obj, placement_on(arm_obj, obj), _flat_positions(
+                m, *key), float(arm_obj.get("vtmb_scale", 1.0) or 1.0)) or mathutils.Matrix()
+            if rel.determinant() and is_moved_from(rel.inverted(), held):
+                homes.append(_moved_points(rel.inverted() @ held, homes[0]))
         normals = [tuple(normals[i:i + 3]) for i in range(0, len(normals), 3)]
         slots = [int(s) if moves is None else moves.get(int(s)) for s, n in spec for _ in range(n)]
         slots_of = {}
@@ -4685,10 +4692,11 @@ def number_joined_vertices(m, source):
                     and all(abs(a - b) <= NORMAL_EPS for a, b in zip(
                         mdl_mod.unit_normal(stash[vi]), mdl_mod.unit_normal(normals[j])))]
 
-        for j in sorted(unclaimed - used):
-            at = joined_at(home[j * 3:j * 3 + 3], j)
-            if at:
-                own[min(at)] = j
+        for home in homes:
+            for j in sorted(unclaimed.difference(used, own.values())):
+                at = joined_at(home[j * 3:j * 3 + 3], j)
+                if at:
+                    own[min(at)] = j
         if not own:
             continue
         copied = {vi: 0 for vi, j in enumerate(scratch_mod._point_ints(me, "vtmb_orig"))
@@ -4696,7 +4704,8 @@ def number_joined_vertices(m, source):
         _set_points(me, "vtmb_orig", "value", 1, copied, [[-1]])
         _set_points(me, TAG_CHECK_ATTR, "vector", 3, copied, [(0.0, 0.0, 0.0)])
         for j, vi in (scratch_mod.identity_map(obj, me) or {}).items():
-            at = joined_at(me.vertices[vi].co, j) if j < len(verts) else ()
+            places = me.vertices[vi].co, *(home[j * 3:j * 3 + 3] for home in homes[1:])
+            at = {x for co in places for x in joined_at(co, j)} if j < len(verts) else ()
             if at:
                 own.update((copy, j) for copy in at)
                 # `identity_map` tells copies by stashes equal to the bit.
