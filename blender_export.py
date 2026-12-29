@@ -6121,8 +6121,9 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
     `edits["num_past_limit"]` is `split_within_vertex_limit`'s vertex count.
 
     `are_flexes_rewritten` is `is_every_flex_rewritten`'s. A lost numbering then loses only the
-    flexes that no shape key is for, `edits["flex_gone"]` holding them as `_unclaimed` does, and
-    `edits["numbering_lost"]` is (why, {name of each shape key that the file has a flex of}).
+    flexes that no shape key is for, `edits["flex_groups"]` holding `mdl_build.flex_groups`'s
+    of the file's model, and `edits["numbering_lost"]` is (why, {name of each shape key that the
+    file has a flex of}).
     """
     # Deferred: blender_scratch imports this module, so a top-level import is a cycle.
     from . import blender_scratch as scratch_mod
@@ -6301,7 +6302,7 @@ def rebuild_cell(d, obj, bi, mi, bone_index, fields=("uvs", "normals"),
         rows = _flex_rows(stamped_flex_keys(obj))
         keys = [kb.name for kb in obj.data.shape_keys.key_blocks[1:]]
         held = build_mod.flex_groups(d, bi, mi)
-        edits["flex_gone"] = _unclaimed(held, {rows.get(name) for name in keys}, obj)
+        edits["flex_groups"] = held
         # The mesh never had the file's normals where the import put no number on its vertices.
         if not has_scene_numbering(obj):
             edits["numbering_lost"] = why, {name for name in keys if rows.get(name) in held}
@@ -6915,7 +6916,7 @@ def shape_key_flexes(d, obj, bi, mi, scale=1.0, origins=(), meshes_not_in_scene=
             rank[id(meshes[k].kids[-1])] = (0, slot[k]) if k in slot else (1, nnew)
             nrec += len(recs)
     _file_order(meshes, rank)
-    two["gone"] = _unclaimed(held, claimed, obj)
+    two["gone"] = _unclaimed(_with_records_of_others(d, held, emptied), claimed, obj)
     return nkeys, nrec, skipped, None, two
 
 
@@ -7165,6 +7166,27 @@ def _unclaimed(held, claimed, obj):
                    for x in of_mesh} | names.keys()
     return [(names.get((fd, t), fd), fd, steps[fd].index(t) + 1, len(steps[fd]))
             for fd, t in held if (fd, t) in without_key and (fd, t) not in claimed]
+
+
+def _with_records_of_others(d, held, others):
+    """`held`, `mdl_build.flex_groups`'s, with the records in `others`, `mdl_build.copy_flexes`'s
+    `emptied`, that move a vertex there."""
+    out = dict(held)
+    for nth, (kids, at) in enumerate(others):
+        for group, (_heads, sums) in _emptied_flex_groups(d, [(kids, at)]).items():
+            if sums:
+                recs, total = out.get(group, ((), {}))
+                out[group] = [*recs, (("other", nth), None)], total
+    return out
+
+
+def _steps_without_key(d, held, others, obj):
+    """`_unclaimed` where every shape key of `obj` is written, over `held` and `others` as
+    `_with_records_of_others` has them."""
+    rows = _flex_rows(stamped_flex_keys(obj))
+    default = build_mod.flex_target_key(build_mod.FLEX_TARGET)
+    claimed = {rows.get(kb.name, (kb.name, default)) for kb in obj.data.shape_keys.key_blocks[1:]}
+    return _unclaimed(_with_records_of_others(d, held, others), claimed, obj)
 
 
 def _file_order(meshes, rank):
@@ -17811,7 +17833,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         flex_sources[(bi, mi)] = (edits["carry"], edits["copied"], edits["emptied_flexes"])
         if rewritten and all(x is None for x in edits["carry"]):
             flexes_by_origin.append((obj, bi, mi, edits["origins"]))
-            mesh["flex_gone"].extend((obj.name,) + g for g in edits["flex_gone"])
+            mesh["flex_gone"].extend((obj.name,) + g for g in _steps_without_key(
+                d, edits["flex_groups"], edits["emptied_flexes"], obj))
             lost_numberings[bi, mi] = edits.get("numbering_lost", ("", ()))
         # With no key to write, `shape_key_flexes` leaves the records as they are here.
         elif not write_flexes or not has_shape_keys(obj) or prestamp_flexes(obj):
@@ -17952,6 +17975,9 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 continue
             if (has_scene_numbering(obj) and has_shape_keys(obj)
                     and (bi, mi) not in numbering and (bi, mi) not in held_of):
+                mesh["flex_gone"].extend((obj.name,) + g for g in _steps_without_key(
+                    d, build_mod.flex_groups(d, bi, mi),
+                    flexes_of_other_models(obj.data, flexed, 1.0, obj.data.get(MODEL_ATTR)), obj))
                 build_mod.clear_flexes(d, bi, mi)
                 ends = list(itertools.accumulate(struct.unpack_from("<i", x.raw, 0x08)[0]
                                                  for x in d.bodyparts[bi].kids[mi].kids))
