@@ -11486,6 +11486,9 @@ def _models_of_cloth(obj, nth, vertices):
 # On the scene, the path of each file imported into it. An object of one that was joined to
 # another file's object can outlast its armature.
 IMPORTED_FILES_KEY = "vtmb_imported_files"
+# On the scene, {str(the `MODEL_ATTR` of a mesh): the `model_number` that its model with a cloth
+# got in an export over its file without a donor, which leaves the mesh its number}.
+NUMBERS_WITHOUT_DONOR_KEY = "vtmb_model_numbers_without_donor"
 
 
 def _models_by_number(numbers, m=None):
@@ -11512,14 +11515,37 @@ def _models_by_number(numbers, m=None):
     return out
 
 
+def stamp_numbers_without_donor(d, digest, owners):
+    """`NUMBERS_WITHOUT_DONOR_KEY` once `d` is written over its file with this SHA-256. `owners` is
+    [(body part, model, object)]. A number that several meshes with cloth have is left out."""
+    starts = [0, *itertools.accumulate(len(bp.kids) for bp in d.bodyparts)]
+    indices = {}
+    for bi, mi, obj in owners:
+        if d.bodyparts[bi].kids[mi].extra.get("cloth"):
+            indices.setdefault(_scene_mesh(obj).get(MODEL_ATTR), []).append(starts[bi] + mi)
+    scene = bpy.context.scene
+    numbers = _plain(scene.get(NUMBERS_WITHOUT_DONOR_KEY) or {})
+    for number, of_number in indices.items():
+        numbers.pop(str(number), None)
+        if number and len(of_number) == 1:
+            numbers[str(number)] = model_number(digest, of_number[0])
+    if numbers:
+        scene[NUMBERS_WITHOUT_DONOR_KEY] = numbers
+
+
 def _models_with_cloth(numbers, m=None):
     """{`model_number`: (name, cloth objects of row 0, vertices)} of each of the models `numbers`
-    that `_models_by_number` finds and that has a cloth."""
-    out = {}
-    for number, (x, mo) in _models_by_number(numbers, m).items():
-        row0 = [c for c in mo.cloths if c.row == 0]
+    that `_models_by_number` finds, as last written without a donor, and that has a cloth."""
+    written = {}
+    for scene in bpy.data.scenes:
+        written.update(_plain(scene.get(NUMBERS_WITHOUT_DONOR_KEY) or {}))
+    in_file, out = {number: written.get(str(number), number) for number in numbers}, {}
+    found = _models_by_number(in_file.values(), m)
+    for number, x in in_file.items():
+        source, mo = found.get(x, (None, None))
+        row0 = [c for c in mo.cloths if c.row == 0] if mo is not None else ()
         if row0:
-            out[number] = mo.name, row0, x.vertices(mo)
+            out[number] = mo.name, row0, source.vertices(mo)
     return out
 
 

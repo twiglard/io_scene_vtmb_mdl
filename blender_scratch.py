@@ -3319,6 +3319,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
         for _bi, _mi, obj in face["owners"]:
             export_mod.stamp_sigma_on_edges(obj)
             export_mod.stamp_settings_without_cloth(obj)
+        export_mod.stamp_numbers_without_donor(d, export_mod.mdl_digest(data), face["owners"])
         restamp_actions(d, arm_obj, path, data)
         export_mod.adopt_objects(arm_obj, [obj for _bi, _mi, obj in face["owners"]])
         export_mod.forget_copies(arm_obj)
