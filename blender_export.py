@@ -12365,8 +12365,9 @@ def _edits_of_cloth(e, obj, cl, slot, ident):
     if want_slack is not None and r.slack is not None \
             and abs(float(want_slack) - r.slack) > CLOTH_TOL:
         e["slack"] = (r.slack, float(want_slack))
+    # Of a varying sigma, `r.sigma` is the highest.
     if want_sigma is not None and r.sigma is not None \
-            and abs(float(want_sigma) - r.sigma) > CLOTH_TOL:
+            and (not r.uniform or abs(float(want_sigma) - r.sigma) > CLOTH_TOL):
         e["sigma"] = (r.sigma, float(want_sigma))
         # 39 of the corpus's 150 objects carry a sigma that varies spring by spring and
         # the panel holds one number, so writing it replaces the variation.
