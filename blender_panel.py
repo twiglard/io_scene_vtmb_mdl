@@ -792,10 +792,43 @@ def _cloth_preset_items(self, context):
     return _PRESET_ITEMS
 
 
+SHOWN_CLOTH_KEY = "vtmb_shown_cloth"
+_SHOWN_CLOTH_ITEMS = []         # as `_PRESET_ITEMS`
+
+
+def _shown_cloth(obj):
+    """The `nth` of `cloth.nth_cloth_name` of the cloth the panel shows of `obj`."""
+    numbers = blender_scratch.numbers_of_cloths(obj)
+    nth = obj.get(SHOWN_CLOTH_KEY)
+    return nth if nth in numbers else numbers[0]
+
+
+def _shown_cloth_items(self, context):
+    named = blender_scratch.cloth_mod.nth_cloth_name
+    _SHOWN_CLOTH_ITEMS[:] = [
+        (str(nth), "Cloth %d" % (i + 1), "The cloth whose pins are in the vertex group %r" % str(
+            self.get(named("vtmb_cloth_pin_group", nth))
+            or named(blender_scratch.PIN_GROUP, nth)), nth)
+        for i, nth in enumerate(blender_scratch.numbers_of_cloths(self))]
+    return _SHOWN_CLOTH_ITEMS
+
+
+def _vertices_of_shown_cloth(obj):
+    """The vertices of the cloth the panel shows of `obj`, or None where that has one cloth. One
+    made in Blender has those that the import put on no other."""
+    numbers = blender_scratch.numbers_of_cloths(obj)
+    if len(numbers) == 1:
+        return None
+    named = blender_scratch.cloth_mod.nth_cloth_name
+    on_cloth = {nth: {vi for vi, stamp in enumerate(blender_scratch._point_ints(
+        obj.data, named("vtmb_cloth_particle", nth)) or ()) if stamp} for nth in numbers}
+    return on_cloth[_shown_cloth(obj)] or set(range(len(obj.data.vertices))).difference(
+        *on_cloth.values())
+
+
 def _cloth_name(obj, name):
     """`name`, a key, attribute or vertex group of the cloth the panel shows of `obj`."""
-    return blender_scratch.cloth_mod.nth_cloth_name(
-        name, blender_scratch.first_cloth_number(obj))
+    return blender_scratch.cloth_mod.nth_cloth_name(name, _shown_cloth(obj))
 
 
 def _cloth_pin_group(obj):
@@ -864,7 +897,10 @@ def cloth_flips(obj):
         return None
     buf = [0] * len(me.vertices)
     att.data.foreach_get("value", buf)
-    return sum(1 for v in buf if v), len(me.vertices)
+    on_it = _vertices_of_shown_cloth(obj)
+    if on_it is not None:
+        buf = [buf[vi] for vi in on_it]
+    return sum(1 for v in buf if v), len(buf)
 
 
 def cloth_sigmas(obj):
@@ -879,7 +915,10 @@ def cloth_sigmas(obj):
         return None
     buf = [0.0] * len(me.edges)
     att.data.foreach_get("value", buf)
-    return min(buf), max(buf), len(buf)
+    if len(blender_scratch.numbers_of_cloths(obj)) > 1:
+        # The edges of the others have no value under this one's name.
+        buf = [x for x in buf if x != blender_scratch.cloth_mod.SIGMA_UNSET]
+    return (min(buf), max(buf), len(buf)) if buf else None
 
 
 def _pin_count_inputs(obj, nth, pinned):
@@ -910,13 +949,15 @@ def cloth_pins(obj):
         return None
     if len(me.vertices) > CLOTH_CAP or obj.mode == "EDIT":
         return None, len(me.vertices), 0
-    nth = blender_scratch.first_cloth_number(obj)
+    nth = _shown_cloth(obj)
     pinned = blender_scratch._pinned_vertices(obj, nth)
     inputs = _pin_count_inputs(obj, nth, pinned)
     if _last_pin_count[0] != inputs:
         _last_pin_count[:] = inputs, blender_scratch.num_pinned_particles(obj, nth, pinned)
     n, num_taken_out = _last_pin_count[1]
-    return n, n + len(me.vertices) - len(pinned), num_taken_out
+    on_it = _vertices_of_shown_cloth(obj)
+    num_free = len(me.vertices) - len(pinned) if on_it is None else len(on_it - pinned)
+    return n, n + num_free, num_taken_out
 
 
 def draw_cloth(lay, obj):
@@ -925,6 +966,8 @@ def draw_cloth(lay, obj):
         lay.label(text="no cloth written; an imported model's cloth object is removed")
     if not obj.get(CLOTH):
         return
+    if len(blender_scratch.numbers_of_cloths(obj)) > 1:
+        lay.prop(obj, "vtmb_cloth_shown")
     lay.prop(obj, "vtmb_cloth_preset_name")
     lay.prop_search(obj, "vtmb_cloth_pin_text", obj, "vertex_groups")
     flips = cloth_flips(obj)
@@ -5634,6 +5677,12 @@ def register_props():
                                          "whatever this says",
         get=blender_scratch.is_flip_normals_on,
         set=lambda self, v: self.__setitem__("vtmb_cloth_flip", int(v)))
+    bpy.types.Object.vtmb_cloth_shown = bpy.props.EnumProperty(
+        name="Show", items=_shown_cloth_items,
+        description="Which of this mesh's cloths the settings below belong to. Each is written "
+                    "with its own",
+        get=_shown_cloth,
+        set=lambda self, v: self.__setitem__(SHOWN_CLOTH_KEY, v))
     bpy.types.Object.vtmb_cloth_preset_name = bpy.props.EnumProperty(
         name="Preset", items=_cloth_preset_items,
         description="One of the 17 (scale, s) pairs the shipped objects use. It supplies "
@@ -5780,7 +5829,7 @@ def unregister_props():
     for key, _name, _desc in HDR_PROPS:
         if hasattr(bpy.types.Object, key + "_xyz"):
             delattr(bpy.types.Object, key + "_xyz")
-    names = ["vtmb_cloth_on", "vtmb_cloth_flip_on", "vtmb_cloth_preset_name",
+    names = ["vtmb_cloth_on", "vtmb_cloth_flip_on", "vtmb_cloth_shown", "vtmb_cloth_preset_name",
              "vtmb_cloth_pin_text", "vtmb_eyeball_lids", "vtmb_bodypart_text",
              "vtmb_surfaceprop_text",
              "vtmb_mouth_bone", "vtmb_mouth_forward", "vtmb_mouth_flex"]

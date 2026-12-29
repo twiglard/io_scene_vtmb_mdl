@@ -1194,22 +1194,29 @@ def numbers_of_file_cloths(obj, num, joined=None):
     return list(range(num))
 
 
-def first_cloth_number(obj):
-    """The `nth` of `cloth.nth_cloth_name` of the first cloth that a vertex of `obj` is on, and 0
-    where none is. A piece separated from a mesh with two cloths can have the second alone."""
-    me, nth = obj.data, 0
+def numbers_of_cloths(obj):
+    """The `nth` of `cloth.nth_cloth_name` of each cloth of `obj`, [0] where it has none. One made
+    in Blender has no vertex that the import numbered, and has the first's names."""
+    me = obj.data
     if cloth_mod.nth_cloth_name("vtmb_cloth_particle", 1) not in me.attributes:
-        return 0
-    while (name := cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth)) in me.attributes:
-        if obj.mode == "EDIT":
-            bm = bmesh.from_edit_mesh(me)
-            layer = bm.verts.layers.int.get(name)
-            if layer is not None and any(v[layer] for v in bm.verts):
-                return nth
-        elif any(_point_ints(me, name) or ()):
-            return nth
-        nth += 1
-    return 0
+        return [0]
+    names = itertools.takewhile(me.attributes.__contains__, (
+        cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth) for nth in itertools.count()))
+    pins = obj.vertex_groups.get(str(obj.get("vtmb_cloth_pin_group") or PIN_GROUP))
+    if obj.mode == "EDIT":
+        bm = bmesh.from_edit_mesh(me)
+        layers, weights = map(bm.verts.layers.int.get, names), bm.verts.layers.deform.active
+        stamps = [[v[layer] for v in bm.verts] if layer is not None else () for layer in layers]
+        groups = (v[weights].keys() for v in bm.verts) if weights is not None else ()
+    else:
+        stamps = [_point_ints(me, name) or () for name in names]
+        groups = ([g.group for g in v.groups] for v in me.vertices)
+    out = [nth for nth, row in enumerate(stamps) if any(row)]
+    if 0 not in out and pins is not None and any(
+            pins.index in indices and not any(row[vi] for row in stamps if row)
+            for vi, indices in enumerate(groups)):
+        out.insert(0, 0)
+    return out or [0]
 
 
 def cloth_parts(obj, stamps, unstamped=()):
