@@ -2730,7 +2730,7 @@ _EDITABLE_STAMPS = frozenset(_STAMPS_OF_ARMATURE[:-2] + (
     "vtmb_bodypart", "vtmb_cloth", "vtmb_eyeball_iris", "vtmb_eyeball_glint",
     "vtmb_eyeball_lidflexes", "vtmb_eyeball_uppertarget", "vtmb_eyeball_lowertarget",
     "vtmb_phy_left_out", "vtmb_phy_piece"))
-# Lists that belong together, so a copy's count only while the scene's are all as they were then.
+# Lists that belong together, so a copy's and the scene's are merged by shape key.
 _FLEX_STAMPS = ("vtmb_flex_names", "vtmb_flex_descs", "vtmb_flex_targets", "vtmb_flex_authored",
                 "vtmb_flex_authored_checksums", "vtmb_flex_key_order")
 # {attribute type: (its `foreach_get` field, array type, numbers per element)}
@@ -2871,6 +2871,34 @@ def _show_joined_stamps_of_copy(me, name, before):
         _write_attribute(me, k, (*was[:2], now))
 
 
+def _take_flexes_set_since(obj, were, now):
+    """Gives `obj`, which has a copy's `_FLEX_STAMPS`, each shape key whose flex or window was set
+    since that copy was written, and takes off it those dropped since. `were` and `now` are the
+    scene's stamps, then and at present."""
+    from . import blender_import
+    from . import blender_panel
+    # The export does this too, and would undo what `now` has for such a key.
+    _put_own_flex_keys_back(obj)
+    of_copy = {k: _plain(obj[k]) for k in _FLEX_STAMPS if k in obj}
+    rows, rows_were, rows_now = (_flex_rows(stamped_flex_keys(x)) for x in (of_copy, were, now))
+    authored, authored_were, authored_now = (
+        [str(x) for x in stamps.get(blender_panel.FLEX_AUTHORED) or ()]
+        for stamps in (of_copy, were, now))
+    blender_import.stamp_flex_keys(obj, {
+        **{x: row for x, row in rows.items() if x in rows_now or x not in rows_were},
+        **{x: row for x, row in rows_now.items() if row != rows_were.get(x)
+           or x in authored_now and x not in authored_were}})
+    checksums = {**dict(zip(authored, of_copy.get(FLEX_AUTHORED_CHECKSUMS) or ())),
+                 **dict(zip(authored_now, now.get(FLEX_AUTHORED_CHECKSUMS) or ()))}
+    authored = list(dict.fromkeys([
+        *(x for x in authored if x in authored_now or x not in authored_were), *authored_now]))
+    obj[blender_panel.FLEX_AUTHORED] = authored
+    obj[FLEX_AUTHORED_CHECKSUMS] = [str(checksums.get(x, "")) for x in authored]
+    # Not the present order, by which the export knows a key renamed since the last one was set.
+    if FLEX_KEY_ORDER in now:
+        obj[FLEX_KEY_ORDER] = now[FLEX_KEY_ORDER]
+
+
 def _show_stamps_of_copy(arm_obj, objs, name):
     """Gives the scene the stamps it had for the copy `name` when that was written."""
     rows = [(arm_obj, (arm_obj.get(COPIES_KEY) or {}).get(name))]
@@ -2884,12 +2912,9 @@ def _show_stamps_of_copy(arm_obj, objs, name):
             and att.data_type in _ATTRIBUTE_FIELDS}
         # A copy that 0.2.52 wrote has no such entry.
         flexes_were = row.get("flexes_were")
-        are_flexes_as_they_were = flexes_were is None or flexes_were == {
-            k: _plain(x[k]) for k in _FLEX_STAMPS if k in x}
+        flexes_now = {k: _plain(x[k]) for k in _FLEX_STAMPS if k in x}
 
         def is_as_it_was(k):
-            if k in _FLEX_STAMPS:
-                return are_flexes_as_they_were
             # This one says who unticked the box, so it goes where the box does.
             k = "vtmb_cloth" if k == CLOTH_UNTICKED_KEY else k
             return k not in _EDITABLE_STAMPS or (
@@ -2902,6 +2927,8 @@ def _show_stamps_of_copy(arm_obj, objs, name):
             x[k] = value
         for k in gone:
             del x[k]
+        if flexes_were is not None and flexes_were != flexes_now:
+            _take_flexes_set_since(x, flexes_were, flexes_now)
         for k in row.get("attributes", ()):
             att = x.attributes.get("%s@%s" % (k, name))
             if att is not None:
