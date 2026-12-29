@@ -4619,7 +4619,8 @@ def number_joined_vertices(m, source):
     vertex that no other has the tag of, with its UV, normal and material, gets that tag, and
     those on the cut get the tags of the vertices they were cut from, as a split leaves them.
     A vertex merged from several at one place gets the tag of the first of them. It counts as
-    added where they had several UVs or normals, since its corners then still have these."""
+    added where they had several UVs or normals, since its corners then still have these.
+    The flip bits set on the piece meanwhile stay."""
     from . import blender_scratch as scratch_mod
     take_over_joined_models(m, source)
     digest, models = mdl_digest(m.d), {(b, i): mo for b, i, _bp, mo in mesh_mod.models_of(m)}
@@ -4714,7 +4715,16 @@ def number_joined_vertices(m, source):
         copies.update((vi, merged.get(vi, [j])) for vi, j in own.items())
         for nth, number in enumerate(scratch_mod.numbers_of_file_cloths(
                 obj, sum(c.row == 0 for c in mo.cloths))):
+            flip_name, side_name = (cloth_mod.nth_cloth_name(name, number)
+                                    for name in ("vtmb_cloth_flip", "vtmb_cloth_side"))
+            flips, sides = (scratch_mod._point_ints(me, name) for name in (flip_name, side_name))
             _restamp_cloth(me, mo, len(verts), nth, number, copies, own)
+            if flips and sides:
+                in_file = scratch_mod._point_ints(me, side_name)
+                # A vertex on no side of a cloth has a bit only where the user set it.
+                _set_points(me, flip_name, "value", 1, {
+                    vi: vi for vi in own if vi not in merged and in_file[vi]
+                    and (sides[vi] or flips[vi])}, [[bool(x)] for x in flips])
 
 
 def _stamp_weights(me, own, verts):
