@@ -1121,6 +1121,23 @@ def unpinned_vertices_joined_by_face(obj, nth=0):
         obj.data, vertices_on_unstamped_cloth(obj, nth), True) if pinned.isdisjoint(part)))
 
 
+def vertices_joined_with_flip_bits(me, nth):
+    """The vertices that a join brought from the `nth` cloth of another model with the flip bits
+    they had there. None is one that an edit added or copied to another place."""
+    others, averaged = vertices_of_other_models(me), vertices_with_averaged_tags(me)
+    stamps, sides, models, tags = (_point_ints(me, name) for name in (
+        cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth),
+        cloth_mod.nth_cloth_name("vtmb_cloth_side", nth), export_mod.MODEL_ATTR, "vtmb_orig"))
+    if None in (stamps, sides, models, tags):
+        return set()
+    copies = {}
+    for vi in others - averaged.keys():
+        if stamps[vi] and sides[vi]:
+            copies.setdefault((models[vi], tags[vi]), []).append(vi)
+    return {vi for vs in copies.values() for vi in vs if all(
+        (me.vertices[x].co - me.vertices[vs[0]].co).length <= HOME_TOL for x in vs)}
+
+
 def _stamps_of_file_vertices(obj, nth):
     """Per vertex, the 1 + particle the import stamped, 0 for a vertex the cloth does not move
     or an edit added among `vertices_on_rigid_faces`, and None for another one it added. A

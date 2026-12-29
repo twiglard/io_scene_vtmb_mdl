@@ -11401,13 +11401,15 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
         # A merged vertex can need the bit in one of its copies and not in another.
         merged = scratch_mod.vertices_with_averaged_tags(obj.data).keys() | {
             vi for vi in vertex if stamps and stamps[vi] and not side[vi]}
+        # A shipped cloth can have a bit against the normal, as tremere_female_armor_2 does.
+        joined_with_bits = scratch_mod.vertices_joined_with_flip_bits(obj.data, nth)
         written = _written_vertices(d.bodyparts[bi].kids[mi])
         normals = cloth_mod.face_normals([written[j].pos for j in pv], faces)
         drawn_with = cloth_mod.summed_normals(vertex, [v.normal for v in written])
         flips = [cloth_mod.needs_flip_bit(
                      normals[index[p]], v.normal if vi in merged else drawn_with[vi])
-                 if p in index and (not side[vi] or stamps and stamps[vi] is None
-                                    or vi in merged) else flip
+                 if p in index and vi not in joined_with_bits and (
+                     not side[vi] or stamps and stamps[vi] is None or vi in merged) else flip
                  for flip, vi, p, v in zip(flips, vertex, of, written)]
     # A pin beside no free particle stays unbound, as on the shipped objects, so a triangle
     # of pins alone keeps its strip group and the morphs that group draws.
