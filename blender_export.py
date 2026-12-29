@@ -11876,7 +11876,7 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args):
     if not needs_settings and own not in by_model and not of_user:
         _name, row0, verts = found.get(own, (None, (), ()))
         c = dict(zip(scratch_mod.numbers_of_file_cloths(obj, len(row0)), row0)).get(nth)
-        needs_settings = c is None and _has_settings_from_before_join(obj, nth)
+        needs_settings = _has_settings_from_before_join(obj, nth)
         # Settings other than those of the object's own file were set for what is on it now.
         if not needs_settings and (
                 c is None or _has_other_settings(c, verts, *_settings_of_cloth(obj, nth))):
