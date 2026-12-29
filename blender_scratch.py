@@ -1341,21 +1341,25 @@ def has_cloth_with_box_off(obj):
 def has_pinned_part_file_lacks(obj, counts):
     """Whether a part of the imported cloth that an export wrote rigidly, for want of a pin, is
     joined to a pinned one again or has a pin, or a whole pinned cloth isn't in the file, one
-    made in Blender included. `counts` is the number of particles of each cloth object of the
-    file."""
+    made in Blender included. Also whether vertices that an edit added are the only pins of a
+    part, as on one torn off along its pins, since `mdl_build` adds no pin. `counts` is the
+    number of particles of each cloth object of the file."""
     numbers = numbers_of_file_cloths(obj, len(counts))
     if (vertices_on_pinned_cloth(obj, numbers)
             or any(vertices_on_unstamped_cloth(obj, nth) for nth in numbers)):
         return True
     for nth, num in zip(numbers, counts):
-        stamps = stamped_particles(obj, nth)
-        if not stamps or max((s for s in stamps if s), default=0) <= num:
+        stamps, pinned = stamped_particles(obj, nth), _pinned_vertices(obj, nth)
+        if not stamps or (max((s for s in stamps if s), default=0) <= num
+                          and all(stamps[v] is not None for v in pinned)):
             continue
-        pinned = _pinned_vertices(obj, nth)
         for part in cloth_parts(obj, stamps):
             vs = [v for particle in part for v in particle]
             if any((stamps[v] or 0) > num for v in vs) and any(
                     0 < (stamps[v] or 0) <= num or v in pinned for v in vs):
+                return True
+            held = [v for v in vs if v in pinned]
+            if held and any(stamps[v] for v in vs) and all(stamps[v] is None for v in held):
                 return True
     return False
 
