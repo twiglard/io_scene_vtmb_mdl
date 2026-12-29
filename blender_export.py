@@ -13389,9 +13389,10 @@ def _key_checksum(kb):
 
 
 def renamed_authored_keys(obj):
-    """{new name: old name} of the shape keys that the user renamed since the panel set a flex and
-    window on them. A key with no stamp is such a one if it alone has the coordinates of a key
-    that is gone, or stands between the two keys that were beside that one."""
+    """{new name: (old name, flex, its four targets)} of the shape keys that the user renamed since
+    the panel set a flex and window on them. A key with no stamp is such a one if it alone has the
+    coordinates of a key that is gone, or stands between the two keys that were beside that one.
+    A flex with the key's old name gets the new one, unless something else names the flex."""
     from . import blender_panel
     if not has_shape_keys(obj) or FLEX_KEY_ORDER not in obj:
         return {}
@@ -13415,7 +13416,34 @@ def renamed_authored_keys(obj):
             same = [x for x in new if beside.get(x) == (order[at - 1], order[at + 1])]
         if len(same) == 1:
             found.setdefault(same[0], []).append(old)
-    return {name: old[0] for name, old in found.items() if len(old) == 1}
+    found = {name: old[0] for name, old in found.items() if len(old) == 1}
+    if not found:
+        return {}
+    flexes = [str(stamped.get(x, (x,))[0]).lower() for x in names[1:] if x not in found]
+    flexes += [str(stamped[old][0]).lower() for old in found.values()]
+    named = _flexes_of_rules_and_lids(blender_panel.owning_armature(obj))
+    out = {}
+    for name, old in found.items():
+        fd, targets = str(stamped[old][0]), stamped[old][1]
+        if (fd == old and old.lower() not in named and flexes.count(old.lower()) == 1
+                and name.lower() not in flexes
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)):
+            fd = name
+        out[name] = old, fd, tuple(float(c) for c in targets)
+    return out
+
+
+def _flexes_of_rules_and_lids(arm_obj):
+    """The flexes, in lower case, that a flex rule or an eyelid of `arm_obj` writes or reads."""
+    if arm_obj is None:
+        return set()
+    out = set()
+    for line in arm_obj.get("vtmb_flexrules") or ():
+        flex, _equals, expr = str(line).lower().partition("=")
+        out |= {flex.strip(), *re.findall(r"%([a-z_][a-z0-9_]*)", expr)}
+    for eyes in eyeball_objects(arm_obj).values():
+        out |= {str(x).lower() for eye in eyes for x in eye.get("vtmb_eyeball_lidflexes") or ()}
+    return out
 
 
 def stamp_authored_key_places(obj):
@@ -13433,19 +13461,22 @@ def stamp_authored_key_places(obj):
 
 
 def move_stamps_to_renamed_keys(obj):
-    """Gives each of `renamed_authored_keys` the flex and window it had under its old name.
+    """Stamps each of `renamed_authored_keys` with its flex and window under its new name.
     [(old name, new name, `_flex_row_text`)]."""
     from . import blender_panel
     if obj.library is not None:
         return []
     renamed = renamed_authored_keys(obj)
     if renamed:
-        new_name = {old: name for name, old in renamed.items()}
+        new_name = {old: name for name, (old, _fd, _targets) in renamed.items()}
         for key in ("vtmb_flex_names", blender_panel.FLEX_AUTHORED):
             obj[key] = [new_name.get(x, x) for x in map(str, obj[key])]
+        obj["vtmb_flex_descs"] = [renamed[x][1] if x in renamed else str(fd) for x, fd in zip(
+            obj["vtmb_flex_names"], obj["vtmb_flex_descs"])]
     stamp_authored_key_places(obj)
     rows = _flex_rows(stamped_flex_keys(obj))
-    return [(old, name, _flex_row_text(rows, name)) for name, old in renamed.items()]
+    return [(old, name, _flex_row_text(rows, name))
+            for name, (old, _fd, _targets) in renamed.items()]
 
 
 # {reason: {shape key name: its `_flex_row_text`, then in a clash what the other models have}}

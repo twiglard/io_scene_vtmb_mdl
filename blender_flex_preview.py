@@ -192,9 +192,10 @@ def plan(arm_obj):
         names = list(obj.get("vtmb_flex_names") or [])
         descs = obj.get("vtmb_flex_descs")
         targets = obj.get("vtmb_flex_targets") or []
-        old_names = blender_export.renamed_authored_keys(obj)
+        renamed = blender_export.renamed_authored_keys(obj)
         for kb in key.key_blocks[1:]:
-            fd, t = blender_export.key_flex(old_names.get(kb.name, kb.name), names, descs, targets)
+            fd, t = (renamed[kb.name][1:] if kb.name in renamed else
+                     blender_export.key_flex(kb.name, names, descs, targets))
             keyed.append((key, kb.name, t if t is not None else build_mod.FLEX_TARGET, fd))
 
     descs = []

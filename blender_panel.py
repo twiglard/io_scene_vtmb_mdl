@@ -2874,7 +2874,9 @@ def _key_stamp(obj, k):
     file's, though both exports read its stamp the same way."""
     name = obj.data.shape_keys.key_blocks[k].name
     # The next export moves the stamp, which drawing a panel can't.
-    name = blender_export.renamed_authored_keys(obj).get(name, name)
+    renamed = blender_export.renamed_authored_keys(obj)
+    if name in renamed:
+        return (*renamed[name][1:], False)
     names = list(obj.get("vtmb_flex_names") or [])
     fd, t = blender_export.key_flex(name, names, obj.get("vtmb_flex_descs"),
                                     obj.get("vtmb_flex_targets") or [])
@@ -2964,7 +2966,8 @@ def move_stamps_to_renamed_keys(op, objs):
     for obj in objs:
         for old, new, text in blender_export.move_stamps_to_renamed_keys(obj):
             op.report({"INFO"}, "%s: the shape key %s was called %s when its flex and window were "
-                                "set in the panel, and keeps them: %s" % (obj.name, new, old, text))
+                                "set in the panel, and is written as %s"
+                      % (obj.name, new, old, text))
 
 
 class VTMB_OT_set_key_window(bpy.types.Operator):
