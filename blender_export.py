@@ -13659,6 +13659,24 @@ def attach_joined_flex_keys(arm_obj, objs, m=None):
             obj.pop(UNSURE_FLEXES_KEY, None)
 
 
+def _numbers_of_deleted_volume_models(m, arm_obj):
+    """The scene's model numbers of the cloth volumes whose mesh object is gone and whose number is
+    another model's in the armature's own file `m`, an empty `null` one's included. An export
+    without a donor by an older addon left them so. No shipped model without a vertex has a
+    volume."""
+    meshes = volume_model_meshes(arm_obj)[0]
+    models = [mo for bp in m.bodyparts for mo in bp.models]
+    names = [str(x) for bp in arm_obj.get("vtmb_bodyparts") or () for x in bp["models"]]
+    numbers = {int(o["vtmb_cloth_volume_model"]) for o in arm_obj.children_recursive
+               if o.get("vtmb_cloth_volume_model") is not None and VOLUME_MESH_KEY not in o}
+    if arm_obj.get(WRITTEN_ANEW_KEY) == mdl_digest(m.d):
+        return numbers - set(meshes)
+    if not same_file(arm_obj.get("vtmb_source"), m.path):
+        return set()
+    return {gi for gi in numbers - set(meshes) if 0 <= gi < len(models) and (
+        not models[gi].numvertices or gi < len(names) and models[gi].name != names[gi])}
+
+
 def _models_written_anew(m, arm_obj):
     """{mesh object: flat index of its model in `m`, which an export without a donor wrote over
     the armature's own file}, paired by name as `ask_about_models_written_anew` has it."""
@@ -13975,11 +13993,15 @@ def apply_cloth_volumes(d, m, arm_obj, scale, deleted=()):
     appended = {d.bodyparts[bi].name: _flat_index(d, bi)
                 for bi in range(len(m.bodyparts), len(d.bodyparts))}
     renumbered = {}
+    gone = _numbers_of_deleted_volume_models(m, arm_obj)
     if arm_obj.get(WRITTEN_ANEW_KEY) == mdl_digest(m.d):
-        at = _models_written_anew(m, arm_obj)
-        meshes, deleted = volume_model_meshes(arm_obj)
+        # The numbers in `deleted` are the file's, and the scene's can be others.
+        at, deleted = _models_written_anew(m, arm_obj), gone
+        meshes = volume_model_meshes(arm_obj)[0]
         appended.update((o.name, gi) for o, gi in at.items() if o.get("vtmb_index") is None)
         renumbered = {k: at[o] for k, o in meshes.items() if o in at}
+    else:
+        deleted = {*deleted, *gone}
     caps, sphs = cloth_volume_objects(arm_obj, appended, renumbered, deleted)
     if not arm_obj.get("vtmb_cloth_volumes"):
         return {"changed": 0, "unread": sum(len(e) for e in caps.values()) + len(sphs),
