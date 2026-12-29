@@ -1980,6 +1980,7 @@ class VTMB_OT_add_eyeball(bpy.types.Operator):
         # "" writes 0. StudioRender reads no glint index, and "glint" on a donor without
         # that texture would append one.
         obj["vtmb_eyeball_glint"] = ""
+        blender_export.stamp_eye_materials(obj)
         obj["vtmb_eyeball_uppertarget"] = [0.0, 0.0, 0.0]
         obj["vtmb_eyeball_lowertarget"] = [0.0, 0.0, 0.0]
         obj["vtmb_eyeball_lidflexes"] = []

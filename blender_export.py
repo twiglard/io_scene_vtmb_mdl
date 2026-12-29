@@ -12997,6 +12997,27 @@ def leave_mouth_out_choice():
             "eyeballs and mouth panel, and the rest is written as the scene has it")
 
 
+EYE_MATERIAL_KEYS = ("vtmb_eyeball_iris", "vtmb_eyeball_glint")
+
+
+def stamp_eye_materials(obj, textures=()):
+    """Puts beside each of `EYE_MATERIAL_KEYS` on the eyeball empty `obj` the material it names, as
+    `<key>_material`, and the name, as `<key>_name`. Where that material was renamed since, and is
+    in `textures` or on the eye's mesh, the key itself gets the new name."""
+    mesh_mat = obj.get(EYE_MESH_MATERIAL_KEY)
+    for key in EYE_MATERIAL_KEYS if obj.library is None else ():
+        name, was = str(obj.get(key) or ""), obj.get(key + "_name")
+        # A name that differs from the stamped one was typed in the panel.
+        mat = ((obj.get(key + "_material") if was == name else None)
+               or bpy.data.materials.get(name)
+               or (mesh_mat if mesh_mat and was is None and name in vmt_names(mesh_mat) else None))
+        if not name or mat is None:
+            continue
+        if mat.name != name and (mat == mesh_mat or mat.name in textures):
+            name = obj[key] = mat.name
+        obj[key + "_material"], obj[key + "_name"] = mat, name
+
+
 def _eye_material(d, raw, off, name, added):
     """The iris or glint index at `off`, resolved by name, or the record's own if none.
 
@@ -13054,8 +13075,9 @@ def _apply_eyeball(d, rec, obj, scale, out, bone=None, settle=None):
         got = settle(obj, org + up + fw)
         org, up, fw = got[:3], got[3:6], got[6:]
     radius = eyeball_radius(obj, scale, sizes)
-    iris = _eye_material(d, raw, 0x38, obj.get("vtmb_eyeball_iris"), out["materials"])
-    glint = _eye_material(d, raw, 0x40, obj.get("vtmb_eyeball_glint"), out["materials"])
+    stamp_eye_materials(obj, {r.name for r in d.textures})
+    iris, glint = (_eye_material(d, raw, at, obj.get(key), out["materials"])
+                   for at, key in zip((0x38, 0x40), EYE_MATERIAL_KEYS))
     iscale = float(obj.get("vtmb_eyeball_iris_scale") or 0.0)
     lids = [str(x) for x in (obj.get("vtmb_eyeball_lidflexes") or ())]
     has_lids = len(lids) == 8 and any(lids)

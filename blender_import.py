@@ -1848,6 +1848,8 @@ def import_mdl(context, path, anim_filter="", max_anims=0,
         mat = eye_mats.get((obj.get("vtmb_eyeball_model"), obj.get("vtmb_eyeball")))
         if mat is not None:
             obj[export_mod.EYE_MESH_MATERIAL_KEY] = mat
+        if obj.get("vtmb_eyeball") is not None:
+            export_mod.stamp_eye_materials(obj)
     hulls, note = (build_hulls(context, m, arm_obj, name, scale, content) if with_phy
                    else ([], None))
     if note:
