@@ -10805,17 +10805,10 @@ CLOTH_MIN_D2 = 1e-9
 CLOTH_KEEP_RATIO = True
 
 
-def _cloth_slot(cl):
-    """(slot, offset into cl["data"]) of the row-0 object the importer drew, or None.
-
-    Row 0 is what `blender_import._stamp_cloth` puts on the mesh object, so it is the only
-    one the scene can speak for.
-    """
-    cols = cl.get("cols") or 0
-    for k, at in cl.get("slots") or ():
-        if cols > 0 and k // cols == 0:
-            return k, at
-    return None
+def _cloth_slots(cl):
+    """[(slot, offset into cl["data"])] of the cloth objects in row 0, which are the ones that
+    the importer puts on the mesh object, in the file's order."""
+    return [(k, at) for k, at in cl.get("slots") or () if k < (cl.get("cols") or 0)]
 
 
 def _cloth_header(data, at):
@@ -10902,15 +10895,15 @@ def cloth_flip_moves(cl, offsets, flips, col):
     The binding's own entry is one owner byte and one ushort per mesh vertex -- low 15 bits
     the particle, bit 15 the flip. The owner byte is the COLUMN of the row-0 cloth object
     that drives the vertex, so 0xff is a vertex this model draws rigidly and any other
-    column is a vertex a sibling object owns. `blender_import._stamp_cloth` puts row 0's
-    FIRST object on the mesh and stamps `vtmb_cloth_flip` only where the owner byte is
-    that object's column, so every other column reads False whatever the file holds and writing
-    it would clear the file's own bits -- 293 of them on `tremere_female_armor_3`, the one
-    shipped model of 60 carrying two objects in row 0 (BUGS 154). Those are counted and
-    left alone.
+    column is a vertex a sibling object owns. The import stamps each object's flips under its
+    own `cloth.nth_cloth_name`, and only where the owner byte is that object's column, so
+    every other column reads False whatever the file holds and writing it would clear the
+    file's own bits -- 293 of them on `tremere_female_armor_3`, the one shipped model of 60
+    carrying two objects in row 0 (BUGS 154). Those are counted and left alone.
 
-    `flips` is one answer per model vertex of the file being written and `offsets` each
-    mesh's `vertexoffset` in it, which a geometry rebuild moves.
+    `flips` is one answer per model vertex of the file being written for the object in the
+    column `col`, and `offsets` each mesh's `vertexoffset` in it, which a geometry rebuild
+    moves.
     """
     if flips is None:
         return [], []
@@ -11657,8 +11650,7 @@ def needs_new_particles(obj, pv, nth):
 
 def _num_particles(cl):
     """The number of particles of each cloth object in row 0 of `cl`."""
-    return [struct.unpack_from("<i", cl["data"], at + 4)[0]
-            for k, at in cl["slots"] if k < cl["cols"]]
+    return [struct.unpack_from("<i", cl["data"], at + 4)[0] for _k, at in _cloth_slots(cl)]
 
 
 def drop_generated_cloth(d, m, source, cloth_was, written):
@@ -11672,24 +11664,25 @@ def drop_generated_cloth(d, m, source, cloth_was, written):
     from . import blender_scratch as scratch_mod
     found, again, bound = mesh_objects(m, source), set(), set()
     models = {(b, i): mo for b, i, _bp, mo in mesh_mod.models_of(m)}
-    for e in list(cloth_was):
-        obj = found.get(e["key"])
-        if (obj is None or e["scene"] is None or e["kept"] or e["key"] not in written
-                or not obj.get("vtmb_cloth")):
+    for key in dict.fromkeys(e["key"] for e in cloth_was):
+        obj, edits = found.get(key), [e for e in cloth_was if e["key"] == key]
+        if (obj is None or key not in written or not obj.get("vtmb_cloth")
+                or any(e["scene"] is None or e["kept"] for e in edits)):
             continue
-        extra = d.bodyparts[e["key"][0]].kids[e["key"][1]].extra
-        cl, vertex = extra["cloth"], e["scene"][0]
-        pv = cloth_mod.unpack_object(cl["data"], _cloth_slot(cl)[1])["pv"]
-        if not (obj.get("vtmb_cloth_generated") and (
+        extra = d.bodyparts[key[0]].kids[key[1]].extra
+        cl = extra["cloth"]
+        pvs = [cloth_mod.unpack_object(cl["data"], at)["pv"] for _k, at in _cloth_slots(cl)]
+        if not (obj.get("vtmb_cloth_generated") and any(
                     e["repin"] or needs_new_particles(
-                        obj, [vertex[v] for v in pv], e["nth"]))
+                        obj, [e["scene"][0][v] for v in pvs[e["index"]]], e["nth"])
+                    for e in edits)
                 or scratch_mod.has_pinned_part_file_lacks(obj, [
-                    c.numparticles for c in models[e["key"]].cloths if c.row == 0])):
+                    c.numparticles for c in models[key].cloths if c.row == 0])):
             continue
-        bound |= set(e["key"] + (k,) for k in cl["meshes"])
+        bound |= set(key + (k,) for k in cl["meshes"])
         extra["cloth"] = None
-        again.add(e["key"])
-        cloth_was.remove(e)
+        again.add(key)
+        cloth_was[:] = [e for e in cloth_was if e["key"] != key]
     return again, bound
 
 
@@ -11711,12 +11704,12 @@ def stamp_added_cloth(added):
         att.data.foreach_set("value", [1 if x else -1 for x in flips])
 
 
-def cloth_pin_why(obj, cl, pinned, npart):
+def cloth_pin_why(cl, pinned, npart):
     """Why this object's pin edit cannot be written, or None where it can. A scene older
     than `CLOTH_PIN_VERSION` never reaches it: `old_imports` refuses it."""
-    if cl["cols"] != 1:
-        return ("this model's cloth table is %d columns wide and a regeneration emits one"
-                % cl["cols"])
+    slots = _cloth_slots(cl)
+    if len(slots) > 1 and None in [build_mod._object_end(cl["data"], at) for _k, at in slots]:
+        return "nothing tells where in the file the data of the model's other cloth ends"
     if not pinned:
         return "the pin group pins no particle, so every particle would be free"
     if len(pinned) >= npart:
@@ -11863,67 +11856,15 @@ def cloth_bumpmaps(m, content):
     return hits, unread
 
 
-def _changes_to_later_cloths(obj, cl, scene, ident=None):
-    """[(offset into cl["data"], springs, particles moved, [what an export doesn't write])] of
-    each cloth object of row 0 after the first, where the scene changed it. `scene` is
-    `cloth_edits`' and `ident`, for a model written with the file's mesh, the file vertices
-    found in the object."""
-    from . import blender_scratch as scratch_mod
-    vertex, rest, rest_b, offsets = scene
-    data, cols, me, out = cl["data"], cl["cols"], obj.data, []
-    row0 = [(k, at) for k, at in cl["slots"] if k // cols == 0]
-    numbers = scratch_mod.numbers_of_file_cloths(obj, len(row0))
-    on_first = cloth_flip_bits(obj, vertex, numbers[0]) if ident is None else None
-    for nth, (k, at) in zip(numbers[1:], row0[1:]):
-        scale, npart, nfix, ns0, _spoff, pv, springs = _cloth_header(data, at)
-        if not springs or any(v >= len(vertex) for v in pv):
-            continue
-        pv_b, was = [vertex[v] for v in pv], [rest[v] for v in pv]
-        moved = 0 if ident is not None else sum(
-            _d2(tuple(me.vertices[v].co), w) > CLOTH_MIN_D2 for v, w in zip(pv_b, was))
-        r = cloth_mod.recover(scale, springs, ns0, was)
-        named = {key: obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth))
-                 for key in ("preset", "scale", "slack", "sigma")}
-        p = cloth_mod.PRESETS.get(str(named["preset"] or ""))
-        lost = [word for word, want, has in (
-            ("gravity", p.scale if p and named["scale"] is None else named["scale"], scale),
-            ("slack", p.s if p and named["slack"] is None else named["slack"], r.slack),
-            ("sigma", named["sigma"], r.sigma))
-            if None not in (want, has) and abs(float(want) - has) > CLOTH_TOL]
-        n = sum(abs(v - (springs[q][2] - springs[q][3]) / 2.0) > CLOTH_TOL for q, v in
-                cloth_sigma_edges(obj, pv_b, springs, ns0, rest_b, nth).items())
-        if n and "sigma" not in lost:
-            lost.append("the sigma of %d spring%s" % (n, "" if n == 1 else "s"))
-        if ident is None or ident:
-            col = k % cols
-            flips = cloth_flip_bits(
-                obj, [v if ident is None else ident.get(j, 0) for j, v in enumerate(vertex)], nth)
-            n = sum(ident is None or offsets[km] + j in ident
-                    for km, j, _want in cloth_flip_moves(cl, offsets, flips, col)[0])
-            if isinstance(on_first, list):
-                # The import stamps no flip of this object into the first one's attribute.
-                n += sum(data[own_at + j] == col and bool(on_first[offsets[km] + j])
-                         for km, ((own_at, _p34, _p38), nv) in cl["meshes"].items()
-                         for j in range(nv))
-            if n:
-                lost.append("%d vertex normal flip%s" % (n, "" if n == 1 else "s"))
-            pins = cloth_pin_set(obj, pv_b, npart, nth)
-            if pins is not None and (ident is None and pins[1] or pins[0] != {
-                    q for q in range(nfix) if ident is None or q < len(pv) and pv[q] in ident}):
-                lost.append("the pin set")
-        if moved or lost:
-            out.append((at, len(springs), moved, lost))
-    return out
-
-
 def cloth_edits(m, source, d, rebuilt=None, kept=()):
     """What each cloth-bound model's scene says that its donor bytes do not.
 
-    One entry per model carrying cloth: which of the three authored numbers moved, how many
-    particles sit somewhere else than the file compiled them at, and the reason the object
-    cannot be spoken for at all. Split from the write so the same comparison reports the
-    narrowing when the write is off -- a cloth object left describing the geometry it was
-    compiled against simulates the old garment, and nothing on screen says so.
+    One entry per cloth object in row 0 of each model, "index" being its place there: which of
+    the three authored numbers moved, how many particles sit somewhere else than the file
+    compiled them at, and the reason the object cannot be spoken for at all. Where that reason
+    is the whole model's, the model has one entry. Split from the write so the same comparison
+    reports the narrowing when the write is off -- a cloth object left describing the geometry
+    it was compiled against simulates the old garment, and nothing on screen says so.
 
     `rebuilt` is {(bodypart, model): `edits["cloth_map"]`} for every model this export's
     geometry rebuild wrote, whose cloth object names the written numbering. A model in `kept`
@@ -11945,121 +11886,119 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
              "why": None, "scale": None, "sigma": None, "slack": None, "moved": 0,
              "springs": 0, "flattens": False, "sigma_edges": 0,
              "flips": [], "flips_other": [], "pins": None, "pins_why": None,
-             "repin": False, "scene": None, "nth": 0, "rebuilt": (bi, mi) in (rebuilt or {}),
-             "kept": (bi, mi) in kept, "unmatched": False, "unpinned": 0, "later": []}
-        out.append(e)
+             "repin": False, "scene": None, "nth": 0, "index": 0,
+             "rebuilt": (bi, mi) in (rebuilt or {}), "kept": (bi, mi) in kept,
+             "unmatched": False, "unpinned": 0}
+        slots, ident = _cloth_slots(cl), None
         if obj is None:
             e["why"] = "no mesh object in the scene belongs to this model"
-            continue
-        slot = _cloth_slot(cl)
-        if slot is None:
+        elif not slots:
             e["why"] = "the file's cloth table names no object in row 0"
-            continue
-        if not obj.get("vtmb_cloth", 1):
+        elif not obj.get("vtmb_cloth", 1):
             # `remove_cloth` takes it out where Cloth from the scene is on, so this is
             # reached only with that option off.
             e["why"] = ("the Cloth box is off and Cloth from the scene is off, so the "
                         "file's cloth object stays")
-            continue
-        slot_k, at = slot
-        nth = e["nth"] = scratch_mod.numbers_of_file_cloths(obj, len(_num_particles(cl)))[0]
-        named = {key: obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth))
-                 for key in ("preset", "scale", "slack", "sigma", "pin_group")}
-        scale_f, npart, nfix, ns0, _spoff, pv, springs = _cloth_header(cl["data"], at)
-        if not springs or not pv:
-            e["why"] = "the file's cloth object carries no springs or no particle map"
-            continue
-        me = obj.data
-        ident = None
-        if e["kept"]:
-            scene, ident = kept_cloth_scene(m, mo, obj,
-                                            obj.as_pointer() not in _ignored_stale_objects)
+        elif e["kept"]:
+            e["scene"], ident = kept_cloth_scene(
+                m, mo, obj, obj.as_pointer() not in _ignored_stale_objects)
         else:
-            scene = cloth_scene(m, mo, me, (rebuilt or {}).get((bi, mi)))
-        if scene is None:
-            e["why"] = ("the scene holds %d vertices where the file's model has %d and no "
-                        "geometry rebuild wrote this model, so nothing says which scene "
-                        "vertex a particle anchors on" % (len(me.vertices), mo.numvertices))
+            e["scene"] = cloth_scene(m, mo, obj.data, (rebuilt or {}).get((bi, mi)))
+            if e["scene"] is None:
+                e["why"] = ("the scene holds %d vertices where the file's model has %d and no "
+                            "geometry rebuild wrote this model, so nothing says which scene "
+                            "vertex a particle anchors on"
+                            % (len(obj.data.vertices), mo.numvertices))
+        if e["scene"] is None:
+            out.append(e)
             continue
-        vertex, rest, rest_b, offsets = e["scene"] = scene
-        if any(v >= len(vertex) for v in pv):
-            e["why"] = ("the file's cloth object names a vertex past the %d this model "
-                        "writes" % len(vertex))
-            continue
-        pv_b = [vertex[v] for v in pv]
-        was = [rest[v] for v in pv]
-        r = cloth_mod.recover(scale_f, springs, ns0, was)
-        preset = str(named["preset"] or "") or None
-        if preset is not None and preset not in cloth_mod.PRESETS:
-            e["why"] = ("the object names cloth preset %r, which is not one of the 17"
-                        % preset)
-            continue
-        p = cloth_mod.PRESETS[preset] if preset else None
-        # The panel's own number first, then the preset it names, then the panel's fallbacks:
-        # the import stamps numbers or a preset with the box. A preset's `sigma` is a mean over
-        # a whole garment's objects and is not this object's number, so it is never a source here.
-        want_scale, want_slack = named["scale"], named["slack"]
-        if p or "vtmb_cloth" in obj:
-            _sigma, want_slack, want_scale = cloth_mod.resolve(preset, None, want_slack,
-                                                               want_scale)
-        want_sigma = named["sigma"]
-        if want_scale is not None and abs(float(want_scale) - scale_f) > CLOTH_TOL:
-            e["scale"] = (scale_f, float(want_scale))
-        if want_slack is not None and r.slack is not None \
-                and abs(float(want_slack) - r.slack) > CLOTH_TOL:
-            e["slack"] = (r.slack, float(want_slack))
-        if want_sigma is not None and r.sigma is not None \
-                and abs(float(want_sigma) - r.sigma) > CLOTH_TOL:
-            e["sigma"] = (r.sigma, float(want_sigma))
-            # 39 of the corpus's 150 objects carry a sigma that varies spring by spring and
-            # the panel holds one number, so writing it replaces the variation.
-            e["flattens"] = not r.uniform
-        # The mesh's own per-edge sigma, which is what stops a re-export flattening the 28
-        # of 59 shipped row-0 objects that vary it. A whole-object number set in the panel
-        # wins over it and is what `flattens` reports.
-        if want_sigma is None:
-            e["sigma_edges"] = sum(
-                1 for q, v in cloth_sigma_edges(
-                    obj, pv_b, springs, ns0, rest_b, nth).items()
-                if abs(v - (springs[q][2] - springs[q][3]) / 2.0) > CLOTH_TOL)
-        if e["kept"]:
-            flips = (cloth_flip_bits(obj, [ident.get(v, 0) for v in range(len(vertex))], nth)
-                     if ident else None)
-            e["flips"] = [x for x in cloth_flip_moves(cl, offsets, flips,
-                                                      slot_k % cl["cols"])[0]
-                          if offsets[x[0]] + x[1] in ident]
-            pins = cloth_pin_set(obj, pv_b, npart, nth)
-            e["repin"] = pins is not None and pins[0] != {q for q in range(nfix)
-                                                          if q < len(pv) and pv[q] in ident}
-            e["why"] = "the model is written as the file has it"
-            pin_group = str(named["pin_group"]
-                            or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth))
-            e["unmatched"] = not ident and (
-                obj.vertex_groups.get(pin_group) is not None
-                or any(me.attributes.get(cloth_mod.nth_cloth_name(a, nth)) is not None
-                       for a in ("vtmb_cloth_sigma", "vtmb_cloth_flip")))
-            e["later"] = _changes_to_later_cloths(obj, cl, scene, ident)
-            if not (e["scale"] or e["slack"] or e["sigma"] or e["sigma_edges"] or e["flips"]
-                    or e["repin"] or e["unmatched"] or e["later"]):
-                out.pop()
-            continue
-        e["moved"] = sum(1 for v, w in zip(pv_b, was)
-                         if _d2(tuple(me.vertices[v].co), w) > CLOTH_MIN_D2)
-        e["springs"] = len(springs)
-        e["later"] = _changes_to_later_cloths(obj, cl, scene)
-        for _at, n, moved, _lost in e["later"]:
-            if moved:
-                e["moved"] += moved
-                e["springs"] += n
-        # The scene's flip and the scene's pin set, which are what the panel draws and what
-        # the donor path read nowhere until now, both read through the written numbering.
-        e["flips"], e["flips_other"] = cloth_flip_moves(
-            cl, offsets, cloth_flip_bits(obj, list(vertex), nth), slot_k % cl["cols"])
-        e["pins"] = cloth_pin_set(obj, pv_b, npart, nth)
-        if e["pins"] is not None and e["pins"][0] != set(range(nfix)):
-            e["pins_why"] = cloth_pin_why(obj, cl, e["pins"][0], npart)
-            e["repin"] = e["pins_why"] is None
+        numbers = scratch_mod.numbers_of_file_cloths(obj, len(slots))
+        for index, (nth, slot) in enumerate(zip(numbers, slots)):
+            out += _edits_of_cloth({**e, "index": index, "nth": nth}, obj, cl, slot, ident)
     return out
+
+
+def _edits_of_cloth(e, obj, cl, slot, ident):
+    """[`e`, `cloth_edits`' entry of the cloth object at `slot`, with what the scene says of it],
+    or [] for one in a kept model that the scene has no edit of. `ident` is
+    `kept_cloth_scene`'s."""
+    from . import blender_scratch as scratch_mod
+    me, nth, (slot_k, at) = obj.data, e["nth"], slot
+    vertex, rest, rest_b, offsets = e["scene"]
+    named = {key: obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth))
+             for key in ("preset", "scale", "slack", "sigma", "pin_group")}
+    scale_f, npart, nfix, ns0, _spoff, pv, springs = _cloth_header(cl["data"], at)
+    if not springs or not pv:
+        e["why"] = "the file's cloth object carries no springs or no particle map"
+        return [e]
+    if any(v >= len(vertex) for v in pv):
+        e["why"] = ("the file's cloth object names a vertex past the %d this model "
+                    "writes" % len(vertex))
+        return [e]
+    pv_b = [vertex[v] for v in pv]
+    was = [rest[v] for v in pv]
+    r = cloth_mod.recover(scale_f, springs, ns0, was)
+    preset = str(named["preset"] or "") or None
+    if preset is not None and preset not in cloth_mod.PRESETS:
+        e["why"] = "the object names cloth preset %r, which is not one of the 17" % preset
+        return [e]
+    # The panel's own number first, then the preset it names, then the panel's fallbacks:
+    # the import stamps numbers or a preset with the box. A preset's `sigma` is a mean over
+    # a whole garment's objects and is not this object's number, so it is never a source here.
+    # Older imports stamped a model's first cloth alone, and the others keep the file's.
+    want_scale, want_slack = named["scale"], named["slack"]
+    if preset or ("vtmb_cloth" in obj if not e["index"] else
+                  any(x is not None for x in named.values())):
+        _sigma, want_slack, want_scale = cloth_mod.resolve(preset, None, want_slack, want_scale)
+    want_sigma = named["sigma"]
+    if want_scale is not None and abs(float(want_scale) - scale_f) > CLOTH_TOL:
+        e["scale"] = (scale_f, float(want_scale))
+    if want_slack is not None and r.slack is not None \
+            and abs(float(want_slack) - r.slack) > CLOTH_TOL:
+        e["slack"] = (r.slack, float(want_slack))
+    if want_sigma is not None and r.sigma is not None \
+            and abs(float(want_sigma) - r.sigma) > CLOTH_TOL:
+        e["sigma"] = (r.sigma, float(want_sigma))
+        # 39 of the corpus's 150 objects carry a sigma that varies spring by spring and
+        # the panel holds one number, so writing it replaces the variation.
+        e["flattens"] = not r.uniform
+    # The mesh's own per-edge sigma, which is what stops a re-export flattening the 28
+    # of 59 shipped row-0 objects that vary it. A whole-object number set in the panel
+    # wins over it and is what `flattens` reports.
+    if want_sigma is None:
+        e["sigma_edges"] = sum(
+            1 for q, v in cloth_sigma_edges(obj, pv_b, springs, ns0, rest_b, nth).items()
+            if abs(v - (springs[q][2] - springs[q][3]) / 2.0) > CLOTH_TOL)
+    if e["kept"]:
+        flips = (cloth_flip_bits(obj, [ident.get(v, 0) for v in range(len(vertex))], nth)
+                 if ident else None)
+        e["flips"] = [x for x in cloth_flip_moves(cl, offsets, flips, slot_k % cl["cols"])[0]
+                      if offsets[x[0]] + x[1] in ident]
+        pins = cloth_pin_set(obj, pv_b, npart, nth)
+        e["repin"] = pins is not None and pins[0] != {q for q in range(nfix)
+                                                      if q < len(pv) and pv[q] in ident}
+        e["why"] = "the model is written as the file has it"
+        pin_group = str(named["pin_group"]
+                        or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth))
+        # That holds for the model, so its first cloth alone says it.
+        e["unmatched"] = not ident and not e["index"] and (
+            obj.vertex_groups.get(pin_group) is not None
+            or any(me.attributes.get(cloth_mod.nth_cloth_name(a, nth)) is not None
+                   for a in ("vtmb_cloth_sigma", "vtmb_cloth_flip")))
+        return [e] if (e["scale"] or e["slack"] or e["sigma"] or e["sigma_edges"] or e["flips"]
+                       or e["repin"] or e["unmatched"]) else []
+    e["moved"] = sum(1 for v, w in zip(pv_b, was)
+                     if _d2(tuple(me.vertices[v].co), w) > CLOTH_MIN_D2)
+    e["springs"] = len(springs)
+    # The scene's flip and the scene's pin set, which are what the panel draws and what
+    # the donor path read nowhere until now, both read through the written numbering.
+    e["flips"], e["flips_other"] = cloth_flip_moves(
+        cl, offsets, cloth_flip_bits(obj, list(vertex), nth), slot_k % cl["cols"])
+    e["pins"] = cloth_pin_set(obj, pv_b, npart, nth)
+    if e["pins"] is not None and e["pins"][0] != set(range(nfix)):
+        e["pins_why"] = cloth_pin_why(cl, e["pins"][0], npart)
+        e["repin"] = e["pins_why"] is None
+    return [e]
 
 
 def cloth_refit(moved, a, b, d2_was, d2_now):
@@ -12078,7 +12017,7 @@ def cloth_refit(moved, a, b, d2_was, d2_now):
 
 
 def apply_cloth(d, m, source, edits=None):
-    """Each model's row-0 cloth object rewritten in place from the scene.
+    """Each model's row-0 cloth objects rewritten in place from the scene.
 
     `scale` at +0x00, each spring's `w0`/`w1` from the panel's sigma with the file's own
     mass split kept, and `rest2` refitted on the springs whose own particles the scene
@@ -12097,6 +12036,7 @@ def apply_cloth(d, m, source, edits=None):
     out = {"models": 0, "springs": 0, "scale": 0, "sigma": 0, "slack": 0, "refitted": 0,
            "sigma_edges": 0, "flattened": [], "flips": 0, "repinned": 0, "pinned": 0,
            "redeal": set()}
+    models = set()
     for e in edits:
         if e["why"] is not None:
             continue
@@ -12105,7 +12045,7 @@ def apply_cloth(d, m, source, edits=None):
             continue
         bi, mi = e["key"]
         cl = d.bodyparts[bi].kids[mi].extra["cloth"]
-        _k, at = _cloth_slot(cl)
+        _k, at = _cloth_slots(cl)[e["index"]]
         data = bytearray(cl["data"])
         _scale_f, _npart, _nfixed, ns0, spoff, pv, springs = _cloth_header(data, at)
         me = found[(bi, mi)].data
@@ -12145,18 +12085,6 @@ def apply_cloth(d, m, source, edits=None):
                     out["refitted"] += 1
             struct.pack_into("<2H3f", data, at + spoff + q * 16, a, b, w0, w1, rest2)
             out["springs"] += 1
-        for at in [x[0] for x in e["later"] if x[2]]:
-            _s, _n, _f, _ns0, spoff, pv, springs = _cloth_header(data, at)
-            now, was = [tuple(me.vertices[vertex[v]].co) for v in pv], [rest[v] for v in pv]
-            moved = {p for p, (nw, wz) in enumerate(zip(now, was))
-                     if _d2(nw, wz) > CLOTH_MIN_D2}
-            for q, (a, b, _w0, _w1, rest2) in enumerate(springs):
-                if max(a, b) < len(now):
-                    d2_was, d2_now = _d2(was[a], was[b]), _d2(now[a], now[b])
-                    if cloth_refit(moved, a, b, d2_was, d2_now):
-                        struct.pack_into("<f", data, at + spoff + q * 16 + 12, (
-                            rest2 / d2_was if CLOTH_KEEP_RATIO else 1.0) * d2_now)
-                        out["refitted"] += 1
         for k, j, want in e["flips"]:
             (_own_at, p34_at, _p38_at), _n = cl["meshes"][k]
             raw = struct.unpack_from("<H", data, p34_at + j * 2)[0]
@@ -12175,7 +12103,8 @@ def apply_cloth(d, m, source, edits=None):
                 out["pinned"] += got[0]
                 e["unpinned"] = sum(got[1].values())
                 out["redeal"].update(got[1], got[2])
-        out["models"] += 1
+        models.add(e["key"])
+        out["models"] = len(models)
         out["sigma"] += 1 if sigma is not None else 0
         out["slack"] += 1 if slack is not None else 0
         if e["flattens"]:
@@ -12183,14 +12112,14 @@ def apply_cloth(d, m, source, edits=None):
     return out
 
 
-def cloth_at_freed_pins(obj, co, keep, npin, scene, rec, bound, flips):
+def cloth_at_freed_pins(obj, co, keep, npin, scene, rec, bound, flips, on_others):
     """What the scene's mesh adds to the cloth object `co` where its pin group lost particles:
     (`keep` without the freed ones on no cloth face, `added` for `cloth.rebuild`).
 
     As on the shipped models, the cloth binds each vertex at a free particle's place, and its
     faces are those with each corner on a particle that is free or shares a face with a free
-    one. `keep` holds its `npin` pins first, `rec` is the model's record, and `bound` and
-    `flips` are `cloth_repin`'s.
+    one. `keep` holds its `npin` pins first, `rec` is the model's record, `bound` and `flips`
+    are `cloth_repin`'s, and `on_others` has the (mesh, vertex) that its other cloths bind.
     """
     me, (vertex, _rest, _rest_b, offsets) = obj.data, scene
     place = cloth_mod.joined_places([tuple(v.co) for v in me.vertices])
@@ -12199,14 +12128,15 @@ def cloth_at_freed_pins(obj, co, keep, npin, scene, rec, bound, flips):
     free_at = _find_by_position({place[vertex[co["pv"][q]]]: q for q in keep[npin:]})
     pin_at = _find_by_position({place[vertex[co["pv"][q]]]: q for q in keep[:npin]})
     written = [(k, j, vertex[offsets[k] + j]) for k, x in enumerate(rec.kids)
-               for j in range(struct.unpack_from("<i", x.raw, 0x08)[0])]
+               for j in range(struct.unpack_from("<i", x.raw, 0x08)[0]) if (k, j) not in on_others]
     stands_on.update((vi, free_at(place[vi])) for _k, _j, vi in written if vi not in stands_on)
+    others = {vertex[offsets[k] + j] for k, j in on_others}
     me.calc_loop_triangles()
     for t in me.loop_triangles:
         # A pin that had no free neighbour in the file can have unbound copies.
         if free.intersection(stands_on.get(vi) for vi in t.vertices):
             stands_on.update((vi, pin_at(place[vi])) for vi in t.vertices
-                             if stands_on.get(vi) is None)
+                             if stands_on.get(vi) is None and vi not in others)
     on_front = {} if isinstance(flips, bool) else {
         vertex[offsets[k] + j]: 1 if flip else -1 for k, j, _q, flip, _n in bound}
     tris = []
@@ -12246,7 +12176,8 @@ def cloth_at_freed_pins(obj, co, keep, npin, scene, rec, bound, flips):
 
 
 def cloth_repin(d, m, obj, e):
-    """The model's row-0 cloth object regenerated around the pin set the scene names.
+    """The row-0 cloth object of the edit `e` regenerated around the pin set the scene names,
+    with the model's other cloths as they are.
 
     The pinned set is spelled by the particle ORDER alone -- [0, numfixed) is pinned -- and
     `k0 = r0^2 / (r0^2 + r1^2)` for `r` the ring index from it, so every spring endpoint,
@@ -12261,7 +12192,8 @@ def cloth_repin(d, m, obj, e):
     """
     bi, mi = e["key"]
     cl = d.bodyparts[bi].kids[mi].extra["cloth"]
-    _k, at = _cloth_slot(cl)
+    slots = _cloth_slots(cl)
+    slot_k, at = slots[e["index"]]
     data = cl["data"]
     co = cloth_mod.unpack_object(data, at)
     npart = co[0x04]
@@ -12271,24 +12203,30 @@ def cloth_repin(d, m, obj, e):
     me = obj.data
     vertex, _rest, rest_b, offsets = e["scene"]
     flips = cloth_flip_bits(obj, list(vertex), e["nth"])
-    bound = []
+    # {slot: {mesh: `cloth.region`'s entry per vertex}} of the other cloths.
+    bound, of_others = [], {k: {} for k, _at in slots if k != slot_k}
     for k in sorted(cl["meshes"]):
         (own_at, p34_at, p38_at), n = cl["meshes"][k]
         off = offsets[k] if k < len(offsets) else 0
         for j in range(n):
             if data[own_at + j] == 0xff:
                 continue
-            raw = struct.unpack_from("<H", data, p34_at + j * 2)[0]
+            raw, normal = (struct.unpack_from("<H", data, x + j * 2)[0] for x in (p34_at, p38_at))
+            if data[own_at + j] != slot_k:
+                of_others[data[own_at + j]].setdefault(k, [None] * n)[j] = (
+                    raw & 0x7fff, bool(raw & 0x8000), normal)
+                continue
             flip = flips[off + j] if isinstance(flips, list) else flips
             if flip is None:
                 flip = bool(raw & 0x8000)
-            bound.append((k, j, raw & 0x7fff, flip,
-                          struct.unpack_from("<H", data, p38_at + j * 2)[0]))
+            bound.append((k, j, raw & 0x7fff, flip, normal))
+    on_others = {(k, j) for binds in of_others.values() for k, ent in binds.items()
+                 for j, x in enumerate(ent) if x is not None}
     counts = [struct.unpack_from("<i", x.raw, 0x08)[0] for x in d.bodyparts[bi].kids[mi].kids]
     added, sigmas = None, {}
     if any(q not in pinned for q in range(co[0x08])):
         keep, added = cloth_at_freed_pins(obj, co, keep, len(pinned), e["scene"],
-                                          d.bodyparts[bi].kids[mi], bound, flips)
+                                          d.bodyparts[bi].kids[mi], bound, flips, on_others)
         if obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_sigma", e["nth"])) is None:
             pairs = sorted(cloth_mod.tri_edges(added["faces"]))
             on_edges = cloth_sigma_edges(obj, [vertex[co["pv"][q]] for q in keep], pairs,
@@ -12308,14 +12246,23 @@ def cloth_repin(d, m, obj, e):
         n = sum(1 for b in bound if b[0] == k) + new.count(k) - len(bind.get(k, {}))
         if n:
             unpinned[(bi, mi, k)] = n
-            if k not in bind:
-                continue
+        if k not in bind and (n or of_others):
+            continue
         ent = [None] * counts[k]
         for v, rec in bind.get(k, {}).items():
             ent[v] = rec
         full[k] = ent
-    d.bodyparts[bi].kids[mi].extra["cloth"] = cloth_mod.region(
-        cloth_mod.pack(c), c.numparticles, full)
+    regions = []
+    for k, start in slots:
+        if k == slot_k:
+            regions.append(cloth_mod.region(cloth_mod.pack(c), c.numparticles, full))
+            continue
+        blob = bytearray(data[start:build_mod._object_end(data, start)])
+        # Those two blocks of a seam bind it to a row that a region hasn't got.
+        struct.pack_into("<2i", blob, 0x54, 0, 0)
+        regions.append(cloth_mod.region(
+            bytes(blob), struct.unpack_from("<i", blob, 0x04)[0], of_others[k]))
+    d.bodyparts[bi].kids[mi].extra["cloth"] = functools.reduce(cloth_mod.with_column, regions)
     return len(pinned), unpinned, {(bi, mi, k) for k in new}
 
 

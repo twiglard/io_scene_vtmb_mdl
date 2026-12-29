@@ -3758,6 +3758,8 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
         _report_flexed_cloth(self, r)
         cl = r.get("cloth")
         for e in r.get("cloth_edits") or []:
+            name = (e["object"] or e["model"]) + (
+                ", cloth %d" % (e["index"] + 1) if e["index"] else "")
             moved = [w for w in ("sigma" if e["sigma"] else None,
                                  "slack" if e["slack"] else None,
                                  "gravity" if e["scale"] else None) if w]
@@ -3776,19 +3778,13 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 self.report({"WARNING"},
                             "%s: the pin group names a different set of particles than "
                             "the file pins, and %s -- the file's own pins stay"
-                            % (e["object"] or e["model"], e["pins_why"]))
+                            % (name, e["pins_why"]))
             if e["pins"] is not None and e["pins"][1]:
                 self.report({"WARNING"},
                             "%s: %d vertex(es) of the pin group anchor no cloth particle "
                             "and are ignored -- %s"
-                            % (e["object"] or e["model"], len(e["pins"][1]),
+                            % (name, len(e["pins"][1]),
                                blender_export.listed(str(v) for v in e["pins"][1])))
-            for lost in [x[3] for x in e["later"] if x[3]]:
-                self.report({"WARNING"},
-                            "%s: the scene changed %s of a cloth object of this model after "
-                            "its first, and an export with a donor writes only the first "
-                            "one's, so the file's own stay"
-                            % (e["object"], " and ".join(lost)))
             if e["unmatched"]:
                 self.report({"WARNING"},
                             "%s: the model is written as the file has it, and no scene vertex "
@@ -3800,7 +3796,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             if e["why"] is not None:
                 self.report({"WARNING"},
                             "%s: %s, so %s"
-                            % (e["object"] or e["model"], e["why"],
+                            % (name, e["why"],
                                ("%s stayed as the file had it" % " and ".join(moved))
                                if moved else
                                "the file keeps the cloth object the geometry rebuild "
@@ -3814,10 +3810,10 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                 self.report({"WARNING"},
                             "%s: %s and Cloth from the scene is off, so the file keeps the "
                             "cloth object it shipped with"
-                            % (e["object"], " and ".join(moved)))
+                            % (name, " and ".join(moved)))
             else:
                 self.report({"INFO"}, "%s: cloth refitted -- %s, over %d springs"
-                            % (e["object"], " and ".join(moved), e["springs"]))
+                            % (name, " and ".join(moved), e["springs"]))
         if (cl or {}).get("repinned"):
             self.report({"WARNING"},
                         "%d cloth object(s) were regenerated around the pin set the scene "
