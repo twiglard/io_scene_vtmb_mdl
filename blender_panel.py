@@ -2867,14 +2867,16 @@ class VTMB_PT_flex_preview(bpy.types.Panel):
 FLEX_AUTHORED = "vtmb_flex_authored"
 
 
-def _key_stamp(obj, k):
+def _key_stamp(obj, k, renamed=None):
     """(flexdesc, window, in the file) for shape key k, off the stamps by key name.
 
     A key `vtmb.set_key_window` stamped is listed in `vtmb_flex_authored` and is not the
-    file's, though both exports read its stamp the same way."""
+    file's, though both exports read its stamp the same way. `renamed` is
+    `blender_export.renamed_authored_keys`'s for `obj`, where the caller has it."""
     name = obj.data.shape_keys.key_blocks[k].name
     # The next export moves the stamp, which drawing a panel can't.
-    renamed = blender_export.renamed_authored_keys(obj)
+    if renamed is None:
+        renamed = blender_export.renamed_authored_keys(obj)
     if name in renamed:
         return (*renamed[name][1:], False)
     names = list(obj.get("vtmb_flex_names") or [])
@@ -2916,7 +2918,8 @@ def draw_shape_key(lay, obj):
         lay.label(text="imported before 2026-10-15, so nothing says which flex this key is; "
                        "re-import the model", icon="ERROR")
         return
-    fd, t, filed = _key_stamp(obj, k)
+    renamed = blender_export.renamed_authored_keys(obj)
+    fd, t, filed = _key_stamp(obj, k, renamed)
     win = "(%s)" % ", ".join("%g" % c for c in t)
     col = lay.column(align=True)
     if filed:
@@ -2925,8 +2928,9 @@ def draw_shape_key(lay, obj):
         col.label(text="not in the file: written as flex %s, window %s" % (fd, win))
         col.label(text="an export from a donor writes it only with Shape keys as flexes on")
         col.operator("vtmb.set_key_window", text="Set flex and window", icon="PREFERENCES")
-    steps = sorted((_key_stamp(obj, j)[1], key.key_blocks[j].name)
-                   for j in range(1, len(key.key_blocks)) if _key_stamp(obj, j)[0] == fd)
+    stamps = [_key_stamp(obj, j, renamed) for j in range(1, len(key.key_blocks))]
+    steps = sorted((stamp[1], kb.name) for kb, stamp in zip(key.key_blocks[1:], stamps)
+                   if stamp[0] == fd)
     at = steps.index((t, key.key_blocks[k].name)) + 1
     col.label(text="step %d of %d of flex %s along its weight" % (at, len(steps), fd))
     arm_obj = owning_armature(obj)
@@ -2942,7 +2946,8 @@ def key_window_refused(obj, k, fd, t):
     """Why shape key k cannot be stamped flex `fd` at window `t`, or None."""
     if blender_export.prestamp_flexes(obj):
         return blender_export._summed_keys(obj.name)
-    if _key_stamp(obj, k)[2]:
+    renamed = blender_export.renamed_authored_keys(obj)
+    if _key_stamp(obj, k, renamed)[2]:
         return ("key %r is the file's own; a new window would drop the file's record. Copy "
                 "the key and give the copy its window" % obj.data.shape_keys.key_blocks[k].name)
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", fd):
@@ -2954,7 +2959,7 @@ def key_window_refused(obj, k, fd, t):
                 "first and at or over the last" % win)
     t = build_mod.flex_target_key(t)
     for j in range(1, len(obj.data.shape_keys.key_blocks)):
-        fj, tj, _filed = _key_stamp(obj, j)
+        fj, tj, _filed = _key_stamp(obj, j, renamed)
         if j != k and (fj, build_mod.flex_target_key(tj)) == (fd, t):
             return ("key %r is already flex %s at that window, and two keys on one window "
                     "would come back as one" % (obj.data.shape_keys.key_blocks[j].name, fd))
