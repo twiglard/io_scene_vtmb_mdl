@@ -203,8 +203,6 @@ the vertex count of such a mesh changes, it is written in the full layout, which
 - Pose parameters can't be added. A sequence can use any the model has.
 - Auto-layers, transition nodes, melee ranges, knockbacks and hit volumes of a sequence are shown
   and written, but have no buttons to edit them.
-- The *VTMB cloth* panel shows the first cloth of an object. A second one from an imported file is
-  written too; separate it into an object of its own to change its settings in the panel.
 - A bump map has no visible effect on cloth made with the addon.
 - When exporting onto an existing file, a bone can't become the child of a bone that comes later
   in that file's bone order. The export asks, and the bone keeps its old parent.
