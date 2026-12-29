@@ -13679,17 +13679,26 @@ def _numbers_of_deleted_volume_models(m, arm_obj):
 
 def _models_written_anew(m, arm_obj):
     """{mesh object: flat index of its model in `m`, which an export without a donor wrote over
-    the armature's own file}, paired by name as `ask_about_models_written_anew` has it."""
+    the armature's own file}: by the number that export gave each mesh, else by name as
+    `ask_about_models_written_anew` has it."""
     from . import blender_panel
     at = collections.defaultdict(list)
-    for gi, mo in enumerate(mo for bp in m.bodyparts for mo in bp.models):
-        at[mo.name].append(gi)
+    names = [mo.name for bp in m.bodyparts for mo in bp.models]
+    # An export by an older addon left the armature's list of models as it was.
+    has_numbers_of_file = names == [
+        str(x) for bp in arm_obj.get("vtmb_bodyparts") or () for x in bp["models"]]
+    for gi, name in enumerate(names):
+        at[name].append(gi)
     objs = [o for o in bpy.data.objects if o.type == "MESH" and o.users_scene
             and blender_panel.owning_armature(o) == arm_obj]
     out = {}
-    for o in sorted(objs, key=lambda o: (o.get("vtmb_index", len(objs)), o.name)):
+    for o in sorted(objs, key=lambda o: (o.get("vtmb_index", len(names) + len(objs)), o.name)):
         left = at[str(o.get("vtmb_model") or o.name + ".smd")]
-        if left:
+        if has_numbers_of_file and o.get("vtmb_index") is not None:
+            if o["vtmb_index"] in left:
+                left.remove(o["vtmb_index"])
+                out[o] = o["vtmb_index"]
+        elif left:
             out[o] = left.pop(0)
     return out
 
