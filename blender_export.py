@@ -2730,6 +2730,9 @@ _EDITABLE_STAMPS = frozenset(_STAMPS_OF_ARMATURE[:-2] + (
     "vtmb_bodypart", "vtmb_cloth", "vtmb_eyeball_iris", "vtmb_eyeball_glint",
     "vtmb_eyeball_lidflexes", "vtmb_eyeball_uppertarget", "vtmb_eyeball_lowertarget",
     "vtmb_phy_left_out", "vtmb_phy_piece"))
+# Lists that belong together, so a copy's count only while the scene's are all as they were then.
+_FLEX_STAMPS = ("vtmb_flex_names", "vtmb_flex_descs", "vtmb_flex_targets", "vtmb_flex_authored",
+                "vtmb_flex_authored_checksums", "vtmb_flex_key_order")
 # {attribute type: (its `foreach_get` field, array type, numbers per element)}
 _ATTRIBUTE_FIELDS = {"INT": ("value", "i", 1), "FLOAT": ("value", "f", 1),
                      "BOOLEAN": ("value", "b", 1), "INT16_2D": ("value", "h", 2),
@@ -2811,6 +2814,8 @@ def _keep_stamps_of_copy(arm_obj, before, after, name, written):
         rows[x] = {"set": changed, "gone": gone,
                    "was": {k: was[k] for k in (*changed, *gone)
                            if k in _EDITABLE_STAMPS and k in was}}
+        if any(k in changed or k in gone for k in _FLEX_STAMPS):
+            rows[x]["flexes_were"] = {k: was[k] for k in _FLEX_STAMPS if k in was}
     for me, now in after[1].items():
         was = before[1][me]
         rows[me]["attributes"] = [k for k, v in now.items() if was.get(k) != v]
@@ -2877,8 +2882,14 @@ def _show_stamps_of_copy(arm_obj, objs, name):
             att.name: _read_attribute(att) for att in x.attributes
             if att.name.startswith("vtmb_") and "@" not in att.name
             and att.data_type in _ATTRIBUTE_FIELDS}
+        # A copy that 0.2.52 wrote has no such entry.
+        flexes_were = row.get("flexes_were")
+        are_flexes_as_they_were = flexes_were is None or flexes_were == {
+            k: _plain(x[k]) for k in _FLEX_STAMPS if k in x}
 
         def is_as_it_was(k):
+            if k in _FLEX_STAMPS:
+                return are_flexes_as_they_were
             # This one says who unticked the box, so it goes where the box does.
             k = "vtmb_cloth" if k == CLOTH_UNTICKED_KEY else k
             return k not in _EDITABLE_STAMPS or (
