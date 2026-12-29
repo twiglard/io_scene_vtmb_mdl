@@ -794,11 +794,27 @@ def _cloth_preset_items(self, context):
 
 SHOWN_CLOTH_KEY = "vtmb_shown_cloth"
 _SHOWN_CLOTH_ITEMS = []         # as `_PRESET_ITEMS`
+# (`_cloth_numbers_key`'s, the numbers of the cloths) of the object the panel was last drawn for.
+_drawn_cloth_numbers = [None, None]
+
+
+def _cloth_numbers_key(obj):
+    me = obj.data
+    return (obj.as_pointer(), me.as_pointer(), obj.mode, len(me.vertices), len(me.attributes),
+            len(obj.vertex_groups), len(obj.keys()))
+
+
+def _numbers_of_cloths(obj):
+    """`blender_scratch.numbers_of_cloths`, which reads every vertex, as the last draw has it.
+    Blender reads the panel's properties after the draw too."""
+    if _drawn_cloth_numbers[0] == _cloth_numbers_key(obj):
+        return _drawn_cloth_numbers[1]
+    return blender_scratch.numbers_of_cloths(obj)
 
 
 def _shown_cloth(obj):
     """The `nth` of `cloth.nth_cloth_name` of the cloth the panel shows of `obj`."""
-    numbers = blender_scratch.numbers_of_cloths(obj)
+    numbers = _numbers_of_cloths(obj)
     nth = obj.get(SHOWN_CLOTH_KEY)
     return nth if nth in numbers else numbers[0]
 
@@ -809,14 +825,14 @@ def _shown_cloth_items(self, context):
         (str(nth), "Cloth %d" % (i + 1), "The cloth whose pins are in the vertex group %r" % str(
             self.get(named("vtmb_cloth_pin_group", nth))
             or named(blender_scratch.PIN_GROUP, nth)), nth)
-        for i, nth in enumerate(blender_scratch.numbers_of_cloths(self))]
+        for i, nth in enumerate(_numbers_of_cloths(self))]
     return _SHOWN_CLOTH_ITEMS
 
 
 def _vertices_of_shown_cloth(obj):
     """The vertices of the cloth the panel shows of `obj`, or None where that has one cloth. One
     made in Blender has those that the import put on no other."""
-    numbers = blender_scratch.numbers_of_cloths(obj)
+    numbers = _numbers_of_cloths(obj)
     if len(numbers) == 1:
         return None
     named = blender_scratch.cloth_mod.nth_cloth_name
@@ -915,7 +931,7 @@ def cloth_sigmas(obj):
         return None
     buf = [0.0] * len(me.edges)
     att.data.foreach_get("value", buf)
-    if len(blender_scratch.numbers_of_cloths(obj)) > 1:
+    if len(_numbers_of_cloths(obj)) > 1:
         # The edges of the others have no value under this one's name.
         buf = [x for x in buf if x != blender_scratch.cloth_mod.SIGMA_UNSET]
     return (min(buf), max(buf), len(buf)) if buf else None
@@ -966,7 +982,8 @@ def draw_cloth(lay, obj):
         lay.label(text="no cloth written; an imported model's cloth object is removed")
     if not obj.get(CLOTH):
         return
-    if len(blender_scratch.numbers_of_cloths(obj)) > 1:
+    _drawn_cloth_numbers[:] = _cloth_numbers_key(obj), blender_scratch.numbers_of_cloths(obj)
+    if len(_drawn_cloth_numbers[1]) > 1:
         lay.prop(obj, "vtmb_cloth_shown")
     lay.prop(obj, "vtmb_cloth_preset_name")
     lay.prop_search(obj, "vtmb_cloth_pin_text", obj, "vertex_groups")
