@@ -3015,16 +3015,25 @@ def _flipped_corners(me):
     return [p.loop_start + (-i % p.loop_total) for p in me.polygons for i in range(p.loop_total)]
 
 
-def _normals_to_set_again(me, shown=()):
+def _vertices_not_of_file(obj, me):
+    """The vertices of `me` that the export of `obj` writes after the file's own, whether an
+    export has marked them as added yet or not. Empty where nothing tells."""
+    from . import blender_scratch as scratch_mod
+    ident = scratch_mod.identity_map(obj, me)
+    return set() if ident is None else set(range(len(me.vertices))).difference(ident.values())
+
+
+def _normals_to_set_again(me, shown=(), added=()):
     """`_corner_normals`, with the stashed normal at each corner of the vertices `shown`, which
     `_show_normals` set, and the import's own at each other corner within the rounding of
     custom normals of it, since setting a normal again rounds it a second time. A dead corner
     gets the normal of another corner of its vertex, else the import's. A vertex an edit added
-    keeps Blender's, since its stash is what the last export wrote, rounded once more each time."""
+    keeps Blender's, since its stash is what the last export wrote, rounded once more each time.
+    `added` has those that no export has marked yet."""
     from . import blender_scratch as scratch_mod
     nor, dead = _corner_normals(me), _dead_loops(me)
     stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
-    added = scratch_mod.unstamped_vertices(me) | scratch_mod._marked_added(me)
+    added = scratch_mod.unstamped_vertices(me) | scratch_mod._marked_added(me) | set(added)
     if stash:
         stash = [() if vi in added else n for vi, n in enumerate(stash)]
     corner_verts, live = [loop.vertex_index for loop in me.loops], {}
@@ -3042,16 +3051,16 @@ def _normals_to_set_again(me, shown=()):
     return nor
 
 
-def _transform_mesh(me, rel, shown=()):
+def _transform_mesh(me, rel, shown=(), added=()):
     """`me` through `rel`, shaded as the viewport shades an object moved by `rel`. A mirror
     winds each face the other way so it still faces out. Blender keeps custom normals relative
     to the faces, which a mirror or a non-uniform scale bends. Any other move rounds the
     positions, which can turn a face of almost no area by any angle. So the normals are set
-    again after every move. `shown` is `_normals_to_set_again`'s."""
+    again after every move. `shown` and `added` are `_normals_to_set_again`'s."""
     mirrored = rel.determinant() < 0
     turned = None
     if me.has_custom_normals:
-        turned = _turned_normals(rel, _normals_to_set_again(me, shown))
+        turned = _turned_normals(rel, _normals_to_set_again(me, shown, added))
     me.transform(rel, shape_keys=True)
     if mirrored:
         me.flip_normals()
@@ -3657,7 +3666,7 @@ def placed(objs, arm_obj, fields=("positions", "normals"), m=None, scale=1.0):
             home = list(home) if home is not None else None
             turned = moved = None
             _transform_mesh(me, rel, _normals_by_object[obj.as_pointer()]
-                            if "normals" in fields else ())
+                            if "normals" in fields else (), _vertices_not_of_file(obj, me))
             if nor is not None:
                 turned = _turned_normals(rel, nor)
                 att.data.foreach_set("vector", turned)
@@ -3713,7 +3722,7 @@ def _mesh_at_file_placement(obj, held):
             _show_normals(me, normals)
         if held is not None:
             rel = mathutils.Matrix([held[i:i + 4] for i in range(0, 16, 4)])
-            _transform_mesh(me, rel, normals or ())
+            _transform_mesh(me, rel, normals or (), _vertices_not_of_file(obj, me))
             stash = _stashed(me, NORMAL_ATTR, len(me.vertices), width=3, field="vector")
             if stash:
                 me.attributes[NORMAL_ATTR].data.foreach_set(
