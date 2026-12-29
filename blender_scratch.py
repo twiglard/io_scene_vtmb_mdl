@@ -3300,6 +3300,7 @@ def export_scene(context, arm_obj, mesh_objs, actions, path, checksum, before_wr
         if face["owners"]:
             renumber_models(d, arm_obj, face)
         for _bi, _mi, obj in face["owners"]:
+            export_mod.stamp_sigma_on_edges(obj)
             export_mod.stamp_settings_without_cloth(obj)
         restamp_actions(d, arm_obj, path, data)
         export_mod.adopt_objects(arm_obj, [obj for _bi, _mi, obj in face["owners"]])

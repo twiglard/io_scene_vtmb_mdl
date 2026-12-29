@@ -4126,7 +4126,7 @@ def tag_check_stamps(verts):
 
 def stamp_written(data, m, source, numbering, drops, cells, fields, appended, scale=1.0,
                   placed=(), emptied=(), kept_models=(), ownerless=(), with_file_normals=(),
-                  cloths_made=(), is_cloth_written=True):
+                  cloths_made=(), is_cloth_written=True, is_written_elsewhere=False):
     """Each object of `source` stamped as an import of `data`, written over it, would be.
     `numbering` is `split_mesh`'s (origins, carry) per rebuilt model, an origin None for a
     vertex the scene has not got, with (slot, skinref) for each new mesh. `emptied` holds the
@@ -4134,7 +4134,8 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
     as the file had them. `ownerless` names `ownerless_models`' objects, which a later export
     writes once they are parented back. `with_file_normals` holds the models of `cells` written
     with the file's normals though `fields` has them. `cloths_made` is `add_scene_cloth`'s.
-    `is_cloth_written` is false for an export with "Cloth from the scene" off.
+    `is_cloth_written` is false for an export with "Cloth from the scene" off, and
+    `is_written_elsewhere` true for one to a copy, after which the scene keeps its own stamps.
     [(object, why not)]."""
     w = mdl_mod.Mdl(source, data)
     written = {(bi, mi): mo for bi, mi, _bp, mo in mesh_mod.models_of(w)}
@@ -4185,6 +4186,8 @@ def stamp_written(data, m, source, numbering, drops, cells, fields, appended, sc
             stamped.append(obj)
             for key in [k for k in obj.keys() if k.startswith(SETTINGS_MODEL_KEY)]:
                 del obj[key]
+            if is_cloth_written and not is_written_elsewhere:
+                stamp_sigma_on_edges(obj)
             stamp_settings_without_cloth(obj)
             obj.pop(OWN_FLEX_KEYS_KEY, None)
             obj[DIGEST_KEY] = digest
@@ -11572,20 +11575,21 @@ def _settings_of_cloth(obj, nth):
 
 def _settings_in_file(me, c, verts, nth, vertices):
     """{key: value} of the Cloth settings of `c`, a cloth of a file, for the `nth` cloth of an
-    object with the mesh `me`, where `c` is on `vertices`. One sigma for the whole cloth is among
-    them only where no edge between `vertices` has it."""
+    object with the mesh `me`, where `c` is on `vertices`. The sigma is among them only where no
+    edge between `vertices` has one, as on a garment made in Blender, and the preset has
+    another."""
     from . import blender_import
     out = {}
     r = blender_import.stamp_cloth_settings(out, c, verts, nth)
     sigma, bend_sigma = (cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth)
                          for key in ("sigma", "bend_sigma"))
-    if r.uniform and bend_sigma in out:
-        att = me.attributes.get(sigma)
-        on_edges = zip(me.edges, att.data) if att is not None and att.domain == "EDGE" else ()
-        # An export with a Sigma set in the panel leaves the edges the values they had before.
-        if not any(abs(x.value - r.sigma) <= CLOTH_TOL and all(vi in vertices for vi in e.vertices)
-                   for e, x in on_edges):
-            out[sigma] = out.pop(bend_sigma)
+    att = me.attributes.get(sigma)
+    on_edges = zip(me.edges, att.data) if att is not None and att.domain == "EDGE" else ()
+    if r.uniform and not any(x.value != cloth_mod.SIGMA_UNSET
+                             and all(vi in vertices for vi in e.vertices) for e, x in on_edges):
+        out.pop(bend_sigma, None)
+        if abs(cloth_mod.resolve(r.preset)[0] - r.sigma) > CLOTH_TOL:
+            out[sigma] = r.sigma
     return out
 
 
@@ -11604,6 +11608,30 @@ def _cloth_numbers_on(obj, nth):
     names."""
     return {key: obj[cloth_mod.nth_cloth_name(key, nth)] for key in CLOTH_NUMBER_KEYS
             if cloth_mod.nth_cloth_name(key, nth) in obj}
+
+
+def stamp_sigma_on_edges(obj):
+    """Puts each Sigma set on `obj`, once its file has it, on the edges of that cloth, as an import
+    of the file would. A join keeps the edges' and drops the object's."""
+    me = _scene_mesh(obj)
+    for nth in itertools.count():
+        if (me.library is not None
+                or cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth) not in me.attributes):
+            break
+        sigma, bend_sigma = (cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth)
+                             for key in ("sigma", "bend_sigma"))
+        value, att = obj.get(sigma), me.attributes.get(sigma)
+        if (value is None or att is None or att.domain != "EDGE"
+                or any(o.get(sigma) != value for o in _mesh_sharers(obj))):
+            continue
+        values = [0.0] * len(me.edges)
+        att.data.foreach_get("value", values)
+        att.data.foreach_set("value", [
+            x if x == cloth_mod.SIGMA_UNSET else value for x in values])
+        if abs(value - 1.0) > CLOTH_TOL:
+            obj[bend_sigma] = value
+        else:
+            obj.pop(bend_sigma, None)
 
 
 def stamp_settings_without_cloth(obj):
@@ -18910,7 +18938,8 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,
                                           mesh_fields, appended, scale, placed,
                                           faceless_emptied, kept_models - faceless_emptied,
-                                          ownerless, past_limit, cloth_added, write_cloth)
+                                          ownerless, past_limit, cloth_added, write_cloth,
+                                          is_written_elsewhere)
         if not anim_only:
             scene["eyes_unstamped"] = restamp_eyeballs(
                 m, arm_obj, source, face, appended if is_own else (), eyes["at"])
