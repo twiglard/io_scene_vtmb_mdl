@@ -761,6 +761,18 @@ CLOTH_NUMBERS = (
 CLOTH_CAP = 8192                # counting group members is O(verts) and draw() runs per redraw
 
 
+def _marks_changed_cloth(setter):
+    """`setter`, a property's, followed by `mark_changed_cloth` where the mesh can be written."""
+    def set_and_mark(obj, value):
+        setter(obj, value)
+        if obj.type == "MESH" and obj.library is None and obj.data.library is None:
+            on_it = _vertices_of_shown_cloth(obj)
+            # In Edit Mode it can't tell one of several cloths from the others.
+            if on_it is None or obj.mode != "EDIT":
+                blender_export.mark_changed_cloth(obj, _shown_cloth(obj), on_it)
+    return set_and_mark
+
+
 def _cloth_get(obj, key):
     return bool(obj.get(key))
 
@@ -5685,7 +5697,7 @@ def register_props():
                                   "Unticked on a model imported with cloth, the export "
                                   "removes that model's cloth object from the file",
         get=lambda self: _cloth_get(self, CLOTH),
-        set=_cloth_on_set)
+        set=_marks_changed_cloth(_cloth_on_set))
     bpy.types.Object.vtmb_cloth_flip_on = bpy.props.BoolProperty(
         name="Flip normals", description="Bit 15 of every particle index, which flips the "
                                          "cloth normal the solver hands the draw path. On "
@@ -5693,7 +5705,7 @@ def register_props():
                                          "sheets. A two-sided sheet has it on one side "
                                          "whatever this says",
         get=blender_scratch.is_flip_normals_on,
-        set=lambda self, v: self.__setitem__("vtmb_cloth_flip", int(v)))
+        set=_marks_changed_cloth(lambda self, v: self.__setitem__("vtmb_cloth_flip", int(v))))
     bpy.types.Object.vtmb_cloth_shown = bpy.props.EnumProperty(
         name="Show", items=_shown_cloth_items,
         description="Which of this mesh's cloths the settings below belong to. Each is written "
@@ -5705,7 +5717,7 @@ def register_props():
         description="One of the 17 (scale, s) pairs the shipped objects use. It supplies "
                     "whichever of the three numbers is not overridden below",
         get=lambda self: _preset_get(self),
-        set=lambda self, v: _preset_set(self, v))
+        set=_marks_changed_cloth(_preset_set))
     bpy.types.Object.vtmb_cloth_pin_text = bpy.props.StringProperty(
         name="Pin group", description="The vertex group that holds the cloth to its bones. A "
                                       "pin can have several vertices, up to 0.1 units "
@@ -5713,18 +5725,19 @@ def register_props():
                                       "at any weight. To free it, take them all out: select "
                                       "them with Box Select and X-Ray on",
         get=_cloth_pin_group,
-        set=_cloth_pin_group_set)
+        set=_marks_changed_cloth(_cloth_pin_group_set))
     for _k, _label, _lo, _hi, _desc in CLOTH_NUMBERS:
         setattr(bpy.types.Object, "vtmb_cloth_%s_on" % _k, bpy.props.BoolProperty(
             name=_label, description="Override the preset's %s" % _k,
             get=(lambda k: lambda self: _cloth_name(self, "vtmb_cloth_%s" % k) in self)(_k),
-            set=(lambda k: lambda self, v: _cloth_num_on(self, k, v))(_k)))
+            set=_marks_changed_cloth(
+                (lambda k: lambda self, v: _cloth_num_on(self, k, v))(_k))))
         setattr(bpy.types.Object, "vtmb_cloth_%s_num" % _k, bpy.props.FloatProperty(
             name=_label, description=_desc, min=_lo, max=_hi,
             get=(lambda k: lambda self: float(
                 self.get(_cloth_name(self, "vtmb_cloth_%s" % k)) or 0.0))(_k),
-            set=(lambda k: lambda self, v: self.__setitem__(
-                _cloth_name(self, "vtmb_cloth_%s" % k), float(v)))(_k)))
+            set=_marks_changed_cloth((lambda k: lambda self, v: self.__setitem__(
+                _cloth_name(self, "vtmb_cloth_%s" % k), float(v)))(_k))))
     bpy.types.Object.vtmb_mouth_bone = bpy.props.StringProperty(
         name="Bone", description="The bone the mouth's forward vector turns with",
         get=_mouth_get("bone"), set=_mouth_set("bone"))

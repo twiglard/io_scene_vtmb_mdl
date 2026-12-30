@@ -126,7 +126,7 @@ both a pinned and a free vertex to move as cloth.
   drops the cloth settings of the object you join in. The export then gives that garment the ones
   its file has, and warns where they differ from those of the object it is joined to. Settings that
   you changed after the last export over that file are lost in the join, so export before it, or
-  set them again after it. Once an export without a donor has written over the file, a garment
+  set them again after it. The export warns while they are lost. Once an export without a donor has written over the file, a garment
   joined back to its body gets the settings that the body still has, and the export warns about
   that.
 - A mesh can have up to 8 cloths, each with its own settings and pin group. A joined garment with

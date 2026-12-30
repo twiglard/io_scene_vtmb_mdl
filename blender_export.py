@@ -33,6 +33,7 @@ import unicodedata
 import uuid
 import zlib
 
+import bmesh
 import bpy
 import mathutils
 
@@ -144,6 +145,9 @@ CLOTH_SETTING_KEYS = (*CLOTH_NUMBER_KEYS, "vtmb_cloth_pin_group", MARKED_GROUP_K
 # True on each vertex of a cloth whose Cloth box the user had unticked when it was exported. A
 # join keeps it, while the joined object's own box is lost.
 BOX_OFF_ATTR = "vtmb_cloth_box_off"
+# `cloth_settings_checksum` after the user changed a cloth in the panel, on the object and on the
+# cloth's vertices. A join keeps only the vertices' one.
+CHANGED_CLOTH_KEY = "vtmb_cloth_settings_checksum"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
 # export wrote elsewhere since the file the armature came from was last written.
 COPIES_KEY = "vtmb_copies"
@@ -11824,6 +11828,54 @@ def _keep_own_cloths_of_garments():
                 # A copy of the file numbers its models otherwise.
                 obj[cloth_mod.nth_cloth_name(SETTINGS_MODEL_KEY, nth)] = numbers[vi]
     _garments_made_cloths.clear()
+
+
+def cloth_settings_checksum(obj, nth):
+    """A nonzero number for the settings that the panel has of the `nth` cloth of `obj`."""
+    from . import blender_scratch as scratch_mod
+    group = str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
+                or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth))
+    return zlib.crc32(repr((
+        bool(obj.get("vtmb_cloth")), scratch_mod.is_flip_normals_on(obj), group,
+        [obj.get(cloth_mod.nth_cloth_name(key, nth)) for key in CLOTH_NUMBER_KEYS],
+    )).encode()) & 0x7fffffff or 1
+
+
+def mark_changed_cloth(obj, nth, vertices=None):
+    """Puts `cloth_settings_checksum` on `obj` and on `vertices`, or on the whole mesh."""
+    me, checksum = obj.data, cloth_settings_checksum(obj, nth)
+    obj[cloth_mod.nth_cloth_name(CHANGED_CLOTH_KEY, nth)] = checksum
+    if CHANGED_CLOTH_KEY not in me.attributes:
+        me.attributes.new(CHANGED_CLOTH_KEY, "INT", "POINT")
+    if vertices is not None:
+        _set_points(me, CHANGED_CLOTH_KEY, "value", 1, dict.fromkeys(vertices, 0), [[checksum]])
+    elif me.is_editmode:
+        verts = bmesh.from_edit_mesh(me).verts
+        layer = verts.layers.int[CHANGED_CLOTH_KEY]
+        for v in verts:
+            v[layer] = checksum
+    else:
+        me.attributes[CHANGED_CLOTH_KEY].data.foreach_set("value", [checksum] * len(me.vertices))
+
+
+def has_lost_cloth_settings(obj):
+    """Whether the user changed the settings of a garment to others than its cloth on `obj` has,
+    and then joined it to `obj`."""
+    from . import blender_scratch as scratch_mod
+    checksums = scratch_mod._point_ints(obj.data, CHANGED_CLOTH_KEY)
+    if not checksums or not any(checksums) or not obj.get("vtmb_cloth") or _mesh_sharers(obj):
+        return False
+    for nth in scratch_mod.numbers_of_cloths(obj):
+        stamps = scratch_mod._point_ints(
+            obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+        on_cloth = range(len(checksums)) if stamps is None else {
+            vi for vi, stamp in enumerate(stamps) if stamp
+        } | scratch_mod.vertices_on_unstamped_cloth(obj, nth)
+        if not {checksums[vi] for vi in on_cloth} <= {
+                0, obj.get(cloth_mod.nth_cloth_name(CHANGED_CLOTH_KEY, nth)),
+                cloth_settings_checksum(obj, nth)}:
+            return True
+    return False
 
 
 def give_joined_garments_own_cloths(objs, m=None):
