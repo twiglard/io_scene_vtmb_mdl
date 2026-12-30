@@ -109,6 +109,9 @@ as a VTMB model* is pressed on your own armature:
 - **Dope Sheet sidebar, VTMB tab**: root motion, frame rate, looping and activity; adding,
   renaming, moving and removing sequences; blend grids; events, which are markers of the action.
 
+Eyelids joined into a mesh from another model's head bring that model's *Upper aim* and *Lower aim*
+to the eyeballs that were kept. The export says so, and leaves the numbers you typed as they are.
+
 ### Cloth
 
 *VTMB cloth*, in the *Object properties* of a mesh, has the *Cloth* box, a preset with its numbers,

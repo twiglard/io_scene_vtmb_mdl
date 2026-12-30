@@ -226,6 +226,12 @@ def _lid_targets_text(name, has_lids):
             "210 shipped records with no lid flexes" % name)
 
 
+def _report_lid_targets_of_joined_head(op, rows):
+    for name, model in rows:
+        op.report({"INFO"}, "%s: its eyelids are those of model %r now, so that model's Upper aim "
+                            "and Lower aim are written" % (name, model))
+
+
 def _record_only_text(names):
     return ("no .vmt or .tth written for %d name%s only an eyeball record carries: %s. "
             "StudioRender reads neither the iris nor the glint index, and 552 of the 594 "
@@ -3068,6 +3074,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
             blender_panel.move_stamps_to_renamed_keys(self, blender_export.owned_meshes(obj))
             # Before the numbers change that tell which model a vertex was joined from.
             blender_export.attach_joined_flex_keys(obj, blender_export.owned_meshes(obj), m)
+            _report_lid_targets_of_joined_head(
+                self, blender_export.give_eyes_lid_targets_of_joined_head(
+                    obj, blender_export.owned_meshes(obj), m))
             # Before `tick_boxes_of_joined_cloth`, which marks every vertex where the box is unset.
             with_cloth = blender_export.take_over_joined_models(m, src)
             objs = [*blender_export.mesh_objects(m, src).values(),
@@ -4906,6 +4915,8 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             stamps.enter_context(blender_export.put_stamps_back_unless_written(obj))
             blender_panel.move_stamps_to_renamed_keys(self, meshes)
             blender_export.attach_joined_flex_keys(obj, meshes)
+            _report_lid_targets_of_joined_head(
+                self, blender_export.give_eyes_lid_targets_of_joined_head(obj, meshes))
             blender_export.stamp_missing_model_numbers(obj, meshes)
             blender_export.leave_one_number_per_cloth_vertex(meshes)
             _report_settings_of_joined_cloth(

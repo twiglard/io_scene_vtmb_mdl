@@ -1125,6 +1125,7 @@ def _eyeball_empty(m, e, model, arm_obj, name, scale, dbs):
     obj["vtmb_eyeball_glint"] = e.glint_name or ""
     obj["vtmb_eyeball_uppertarget"] = list(e.uppertarget)
     obj["vtmb_eyeball_lowertarget"] = list(e.lowertarget)
+    obj[export_mod.IMPORTED_LID_TARGETS_KEY] = [*e.uppertarget, *e.lowertarget]
     # All eight zero is the only shipped way of saying "no lid flexes"; the right eye's
     # own upperlidflexdesc is a genuine 0, so a lone 0 is not absence.
     obj["vtmb_eyeball_lidflexes"] = ["" if x is None else x
