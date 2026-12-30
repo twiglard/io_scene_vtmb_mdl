@@ -54,6 +54,9 @@ this one to edit a shipped model.
 - *Write .vmt for new materials* and *Write .tth/.ttz for new materials* write the files a new
   material needs. A material or texture file that no export of the scene wrote is never
   overwritten.
+- Blender drops the alpha channel of an imported texture, which holds its specular mask, at
+  *Image > Pack* and *Image > Save*. The `.tth` gets the channel of the texture the import read,
+  unless *Image > Save* overwrote that file, which the export says.
 - The `.dx80.vtx` and, where the model has collision, the `.phy` are written beside the `.mdl`.
   The `.dx7_2bone.vtx`, which the game opens only under `-dxlevel 70`, is remade when the edit
   requires it or when you tick *Also rewrite .dx7_2bone.vtx*.

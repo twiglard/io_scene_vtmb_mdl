@@ -534,6 +534,22 @@ def _tth_image(content, rel, name):
     return _packed_image(name, tth_mod.to_tga(w, h, rgba), ".tga", source)
 
 
+def _stamp_alpha_source(img, path):
+    """Keeps in `img` the path of the loose file it was read from, when that has an alpha
+    channel. Image > Save writes 1 over the channel of an image that ignores it."""
+    import numpy as np
+
+    if img.channels != 4 or img.alpha_mode == "NONE":
+        return
+    try:
+        a = np.empty(len(img.pixels), dtype=np.float32)
+        img.pixels.foreach_get(a)
+    except (RuntimeError, ValueError):
+        return
+    if (a[3::4] != 1.0).any():
+        img["vtmb_alpha_source"] = path
+
+
 def _image(content, rel):
     """An image datablock for an extensionless materials/ path, or None."""
     name = rel.rsplit("/", 1)[-1]
@@ -541,6 +557,8 @@ def _image(content, rel):
     if path is not None:
         img = _load_file(path) if blob is None else _packed_image(name, blob, ".tga", path)
         if img is not None:
+            if blob is None:
+                _stamp_alpha_source(img, path)
             return img
     return _tth_image(content, rel, name)
 

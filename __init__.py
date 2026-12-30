@@ -38,6 +38,7 @@ import importlib
 import json
 import os
 import struct
+import tempfile
 import traceback
 import zlib
 
@@ -604,16 +605,39 @@ def _alpha_in_file(img):
         bpy.data.images.remove(same)
 
 
+def _alpha_of_tga(data):
+    """`_alpha_in_file` of the `.tga` whose bytes are `data`, or None."""
+    with tempfile.TemporaryDirectory(prefix="vtmb_tex_") as d:
+        path = os.path.join(d, "alpha.tga")
+        with open(path, "wb") as f:
+            f.write(data)
+        try:
+            img = bpy.data.images.load(path)
+        except RuntimeError:
+            return None
+        try:
+            return _alpha_in_file(img) if img.size[0] and img.size[1] else None
+        finally:
+            bpy.data.images.remove(img)
+
+
 def _alpha_of_import(img, content):
-    """`_alpha_in_file` of the `.tth` that the import read `img` from, or None."""
+    """`_alpha_in_file` of the `.tth` or `.tga` that the import read `img` from, or None."""
     import numpy as np
 
-    source = img.get("vtmb_source") or ""
-    if content is None or not source.endswith(".tth"):
-        return None
+    source = (img.get("vtmb_alpha_source") or img.get("vtmb_source")
+              or bpy.path.abspath(img.filepath))
 
     def read(path):
-        return content.read(path.split("!", 1)[1]) if "!" in path else _bytes_at(path)
+        if "!" not in path:
+            return _bytes_at(path)
+        return content.read(path.split("!", 1)[1]) if content is not None else None
+
+    if source.lower().endswith(".tga"):
+        data = read(source)
+        return _alpha_of_tga(data) if data else None
+    if content is None or not source.endswith(".tth"):
+        return None
 
     try:
         t = tth.Tth(read(source))
@@ -631,12 +655,19 @@ def _dropped_alpha(img, content):
     Save write that into the file. The texture the import read still has the channel."""
     size, note = tuple(img.size), ""
     w, h, alpha = _alpha_in_file(img)
-    if (alpha == 1.0).all() and _is_repainted(img):
+    # A loose file's image has no `vtmb_packed_md5`, and is packed only once the user did that.
+    is_packed_since = bool(img.packed_file) and "vtmb_packed_md5" not in img
+    source = img.get("vtmb_alpha_source")
+    if (alpha == 1.0).all() and (source or is_packed_since or _is_repainted(img)):
         got = _alpha_of_import(img, content)
         if got is None:
             return None, "is opaque, and the texture it was imported from can't be read"
         w, h, alpha = got
         note = "has the alpha of the texture it was imported from"
+        if source and (alpha == 1.0).all():
+            return None, ("is opaque, since %s has lost the alpha channel it had at the import: "
+                          "put the original file back to have it written"
+                          % source.replace("\\", "/"))
     if (alpha == 1.0).all():
         return None, ""
     if (w, h) != size:
