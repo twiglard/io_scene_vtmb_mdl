@@ -761,16 +761,60 @@ CLOTH_NUMBERS = (
 CLOTH_CAP = 8192                # counting group members is O(verts) and draw() runs per redraw
 
 
-def _marks_changed_cloth(setter):
-    """`setter`, a property's, followed by `mark_changed_cloth` where the mesh can be written."""
-    def set_and_mark(obj, value):
+def _record_cloth_settings(setter, is_box=False):
+    """`setter`, a property's, that also records the settings it changed on the vertices of the
+    cloth. The settings that a garment brought into a join stay when only the Cloth box is
+    clicked, and those of a joined garment's file stay always."""
+    @functools.wraps(setter)
+    def set_and_record(obj, value):
         setter(obj, value)
         if obj.type == "MESH" and obj.library is None and obj.data.library is None:
-            on_it = _vertices_of_shown_cloth(obj)
-            # In Edit Mode it can't tell one of several cloths from the others.
-            if on_it is None or obj.mode != "EDIT":
-                blender_export.mark_changed_cloth(obj, _shown_cloth(obj), on_it)
-    return set_and_mark
+            if is_box:
+                _put_cloth_records(obj, _numbers_of_cloths(obj), True)
+            else:
+                _put_cloth_records(obj, [_shown_cloth(obj)], False)
+    return set_and_record
+
+
+def _put_cloth_records(obj, numbers, is_kept_on_joined):
+    """Records the settings of the cloths `numbers` of `obj` on their vertices, but not on those of
+    a joined garment that has its file's settings, nor with `is_kept_on_joined` on one that has
+    a record of its own."""
+    me = obj.data
+    models = blender_export.values_in_any_mode(me, blender_export.MODEL_ATTR)
+    kept = (set().union(*blender_export.joined_cloth_records(obj).values()) if is_kept_on_joined
+            else set())
+    for nth in numbers:
+        own = 0, me.get(blender_export.MODEL_ATTR), blender_export._model_of_settings(obj, nth)
+        others = {vi for vi, number in enumerate(models) if number not in own}
+        blender_export.put_cloth_record(obj, nth, _vertices_of_cloth(obj, nth), kept | (
+            others and others - blender_export._recorded_vertices(obj)))
+
+
+@bpy.app.handlers.persistent
+def record_cloth_settings_after_load(*_args):
+    """Records the settings that an earlier version of the add-on left on objects alone. An
+    imported object without a pin group lacks settings, which the export takes from the file."""
+    named = blender_scratch.cloth_mod.nth_cloth_name
+    for obj in bpy.data.objects:
+        if (obj.type != "MESH" or CLOTH not in obj or blender_export.CLOTH_RECORDS_KEY in obj
+                or obj.library is not None or obj.data.library is not None):
+            continue
+        is_imported = "vtmb_cloth_particle" in obj.data.attributes
+        numbers = [nth for nth in blender_scratch.numbers_of_cloths(obj)
+                   if (not is_imported or named("vtmb_cloth_pin_group", nth) in obj)
+                   and not blender_export._has_settings_from_before_join(obj, nth)]
+        _put_cloth_records(obj, numbers, True)
+
+
+@bpy.app.handlers.persistent
+def record_cloth_settings_after_undo(*_args):
+    """Undo in Edit Mode takes the record off the mesh and leaves the object's settings."""
+    obj = bpy.context.view_layer.objects.active
+    names = obj.get(blender_export.CLOTH_RECORDS_KEY) if obj and obj.mode == "EDIT" else None
+    if names and names[0] not in obj.data.attributes:
+        for nth in _numbers_of_cloths(obj):
+            blender_export.put_cloth_record(obj, nth, _vertices_of_cloth(obj, nth))
 
 
 def _cloth_get(obj, key):
@@ -841,16 +885,17 @@ def _shown_cloth_items(self, context):
     return _SHOWN_CLOTH_ITEMS
 
 
-def _vertices_of_shown_cloth(obj):
-    """The vertices of the cloth the panel shows of `obj`, or None where that has one cloth. One
-    made in Blender has those that the import put on no other."""
+def _vertices_of_cloth(obj, nth):
+    """The vertices of the `nth` cloth of `obj`, or None where that has one cloth. One made in
+    Blender has those that the import put on no other."""
     numbers = _numbers_of_cloths(obj)
     if len(numbers) == 1:
         return None
     named = blender_scratch.cloth_mod.nth_cloth_name
-    on_cloth = {nth: {vi for vi, stamp in enumerate(blender_scratch._point_ints(
-        obj.data, named("vtmb_cloth_particle", nth)) or ()) if stamp} for nth in numbers}
-    return on_cloth[_shown_cloth(obj)] or set(range(len(obj.data.vertices))).difference(
+    stamps = {x: blender_export.values_in_any_mode(obj.data, named("vtmb_cloth_particle", x))
+              for x in numbers}
+    on_cloth = {x: {vi for vi, stamp in enumerate(row) if stamp} for x, row in stamps.items()}
+    return on_cloth[nth] or set(range(max(map(len, stamps.values())))).difference(
         *on_cloth.values())
 
 
@@ -925,7 +970,7 @@ def cloth_flips(obj):
         return None
     buf = [0] * len(me.vertices)
     att.data.foreach_get("value", buf)
-    on_it = _vertices_of_shown_cloth(obj)
+    on_it = _vertices_of_cloth(obj, _shown_cloth(obj))
     if on_it is not None:
         buf = [buf[vi] for vi in on_it]
     return sum(1 for v in buf if v), len(buf)
@@ -983,7 +1028,7 @@ def cloth_pins(obj):
     if _last_pin_count[0] != inputs:
         _last_pin_count[:] = inputs, blender_scratch.num_pinned_particles(obj, nth, pinned)
     n, num_taken_out = _last_pin_count[1]
-    on_it = _vertices_of_shown_cloth(obj)
+    on_it = _vertices_of_cloth(obj, nth)
     num_free = len(me.vertices) - len(pinned) if on_it is None else len(on_it - pinned)
     return n, n + num_free, num_taken_out
 
@@ -997,6 +1042,8 @@ def draw_cloth(lay, obj):
     _drawn_cloth_numbers[:] = _cloth_numbers_key(obj), blender_scratch.numbers_of_cloths(obj)
     if len(_drawn_cloth_numbers[1]) > 1:
         lay.prop(obj, "vtmb_cloth_shown")
+    if obj.data.library is not None:
+        lay.label(text="linked mesh: these settings are lost if you join it", icon="INFO")
     lay.prop(obj, "vtmb_cloth_preset_name")
     lay.prop_search(obj, "vtmb_cloth_pin_text", obj, "vertex_groups")
     flips = cloth_flips(obj)
@@ -4310,7 +4357,10 @@ HANDLERS = (("depsgraph_update_post", sync_edited_events),
             ("depsgraph_update_post", drop_new_copies_uids), ("save_pre", drop_copied_uids),
             ("save_pre", drop_unused_added_actions),
             ("save_post", restore_unused_added_actions),
-            ("save_post_fail", restore_unused_added_actions), ("load_post", renew_own_uids))
+            ("save_post_fail", restore_unused_added_actions), ("load_post", renew_own_uids),
+            ("load_post", record_cloth_settings_after_load),
+            ("undo_post", record_cloth_settings_after_undo),
+            ("redo_post", record_cloth_settings_after_undo))
 
 
 def _add_handlers():
@@ -5697,15 +5747,16 @@ def register_props():
                                   "Unticked on a model imported with cloth, the export "
                                   "removes that model's cloth object from the file",
         get=lambda self: _cloth_get(self, CLOTH),
-        set=_marks_changed_cloth(_cloth_on_set))
+        set=_record_cloth_settings(_cloth_on_set, is_box=True))
     bpy.types.Object.vtmb_cloth_flip_on = bpy.props.BoolProperty(
         name="Flip normals", description="Bit 15 of every particle index, which flips the "
                                          "cloth normal the solver hands the draw path. On "
                                          "until changed, as on the game's own one-sided "
                                          "sheets. A two-sided sheet has it on one side "
                                          "whatever this says",
-        get=blender_scratch.is_flip_normals_on,
-        set=_marks_changed_cloth(lambda self, v: self.__setitem__("vtmb_cloth_flip", int(v))))
+        get=lambda self: blender_scratch.is_flip_normals_on(self, _shown_cloth(self)),
+        set=_record_cloth_settings(lambda self, v: self.__setitem__(
+            _cloth_name(self, "vtmb_cloth_flip"), int(v))))
     bpy.types.Object.vtmb_cloth_shown = bpy.props.EnumProperty(
         name="Show", items=_shown_cloth_items,
         description="Which of this mesh's cloths the settings below belong to. Each is written "
@@ -5717,7 +5768,7 @@ def register_props():
         description="One of the 17 (scale, s) pairs the shipped objects use. It supplies "
                     "whichever of the three numbers is not overridden below",
         get=lambda self: _preset_get(self),
-        set=_marks_changed_cloth(_preset_set))
+        set=_record_cloth_settings(_preset_set))
     bpy.types.Object.vtmb_cloth_pin_text = bpy.props.StringProperty(
         name="Pin group", description="The vertex group that holds the cloth to its bones. A "
                                       "pin can have several vertices, up to 0.1 units "
@@ -5725,18 +5776,18 @@ def register_props():
                                       "at any weight. To free it, take them all out: select "
                                       "them with Box Select and X-Ray on",
         get=_cloth_pin_group,
-        set=_marks_changed_cloth(_cloth_pin_group_set))
+        set=_record_cloth_settings(_cloth_pin_group_set))
     for _k, _label, _lo, _hi, _desc in CLOTH_NUMBERS:
         setattr(bpy.types.Object, "vtmb_cloth_%s_on" % _k, bpy.props.BoolProperty(
             name=_label, description="Override the preset's %s" % _k,
             get=(lambda k: lambda self: _cloth_name(self, "vtmb_cloth_%s" % k) in self)(_k),
-            set=_marks_changed_cloth(
+            set=_record_cloth_settings(
                 (lambda k: lambda self, v: _cloth_num_on(self, k, v))(_k))))
         setattr(bpy.types.Object, "vtmb_cloth_%s_num" % _k, bpy.props.FloatProperty(
             name=_label, description=_desc, min=_lo, max=_hi,
             get=(lambda k: lambda self: float(
                 self.get(_cloth_name(self, "vtmb_cloth_%s" % k)) or 0.0))(_k),
-            set=_marks_changed_cloth((lambda k: lambda self, v: self.__setitem__(
+            set=_record_cloth_settings((lambda k: lambda self, v: self.__setitem__(
                 _cloth_name(self, "vtmb_cloth_%s" % k), float(v)))(_k))))
     bpy.types.Object.vtmb_mouth_bone = bpy.props.StringProperty(
         name="Bone", description="The bone the mouth's forward vector turns with",

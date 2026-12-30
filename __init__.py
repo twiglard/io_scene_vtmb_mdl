@@ -2287,7 +2287,8 @@ def _report_joined_garments(op, r):
             op.report({"WARNING"}, "%s: %s its Cloth settings: %s. %s. %s"
                       % (name, about, written, ". ".join(
                           unread if model is None else
-                          "The file has other ones for model %r: %s" % (model, own)
+                          "The file has other ones for model %r: %s" % (model, own) if model else
+                          "As an object of its own it had %s" % own
                           for model, own in others), remedy))
         if has_part_made_here:
             op.report({"WARNING"}, "%s: a part of its cloth isn't from the imported model, and "
@@ -2331,13 +2332,6 @@ def _report_settings_of_joined_cloth(op, rows):
                                "that object's Cloth settings, so the ones of its file are "
                                "written. If you changed any after the last export, set them on "
                                "%s too" % (name, model, name))
-
-
-def _report_lost_cloth_settings(op, objs):
-    for name in [obj.name for obj in objs if blender_export.has_lost_cloth_settings(obj)]:
-        op.report({"WARNING"}, "%s: you changed the Cloth settings of a garment before it was "
-                               "joined into it, and the join lost them. Set them again on %s"
-                               % (name, name))
 
 
 def _report_flexed_cloth(op, r):
@@ -3096,7 +3090,6 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                     + blender_export.new_model_objects(m, src, obj))
             _report_settings_of_joined_cloth(
                 self, blender_export.give_joined_garments_own_cloths(objs, m))
-            _report_lost_cloth_settings(self, objs)
             eye_vmts, eyes, drawn_materials = {}, [], set()
             # The dialog's Material dirs can make the file's list differ from the armature's.
             out_dirs = (paths.cdtexture_list(self.cdtexture) if self.cdtexture
@@ -4932,7 +4925,6 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             blender_export.tick_boxes_of_joined_cloth(meshes)
             _report_settings_of_joined_cloth(
                 self, blender_export.give_joined_garments_own_cloths(meshes))
-            _report_lost_cloth_settings(self, meshes)
             scene_actions = _scratch_actions(obj)
             with blender_export.placed(meshes, obj) as moved:
                 hull = blender_scratch.fit_hull(meshes, self.scale) if self.fit_hull else None

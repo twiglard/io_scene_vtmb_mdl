@@ -145,9 +145,13 @@ CLOTH_SETTING_KEYS = (*CLOTH_NUMBER_KEYS, "vtmb_cloth_pin_group", MARKED_GROUP_K
 # True on each vertex of a cloth whose Cloth box the user had unticked when it was exported. A
 # join keeps it, while the joined object's own box is lost.
 BOX_OFF_ATTR = "vtmb_cloth_box_off"
-# `cloth_settings_checksum` after the user changed a cloth in the panel, on the object and on the
-# cloth's vertices. A join keeps only the vertices' one.
-CHANGED_CLOTH_KEY = "vtmb_cloth_settings_checksum"
+# A boolean attribute with this and `_cloth_record`'s digits as its name is True on each vertex
+# whose cloth has these settings. A join keeps attributes and drops the object's settings.
+CLOTH_RECORD_PREFIX = "vtmb_cloth_set"
+# The attribute of a mesh that several objects with different settings use.
+RECORD_OF_SEVERAL_OBJECTS = CLOTH_RECORD_PREFIX + "_of_several_objects"
+# On an object, the names of the records that hold its own settings.
+CLOTH_RECORDS_KEY = "vtmb_cloth_records"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
 # export wrote elsewhere since the file the armature came from was last written.
 COPIES_KEY = "vtmb_copies"
@@ -2832,15 +2836,18 @@ def _keep_stamps_of_copy(arm_obj, before, after, name, written):
     rows = {}
     for x, now in after[0].items():
         was = before[0][x]
+        now.pop(CLOTH_RECORDS_KEY, None)
         changed = {k: v for k, v in now.items() if k not in was or was[k] != v}
-        gone = [k for k in was if k not in now]
+        gone = [k for k in was if k not in now and k != CLOTH_RECORDS_KEY]
         rows[x] = {"set": changed, "gone": gone,
                    "was": {k: was[k] for k in (*changed, *gone)
                            if k in _EDITABLE_STAMPS and k in was}}
         if any(k in changed or k in gone for k in _FLEX_STAMPS):
             rows[x]["flexes_were"] = {k: was[k] for k in _FLEX_STAMPS if k in was}
-    for me, now in after[1].items():
-        was = before[1][me]
+    for me, *attributes in ((me, before[1][me], now) for me, now in after[1].items()):
+        # The records are the user's and the same for every file.
+        was, now = ({k: v for k, v in x.items() if not k.startswith(CLOTH_RECORD_PREFIX)}
+                    for x in attributes)
         rows[me]["attributes"] = [k for k, v in now.items() if was.get(k) != v]
         rows[me]["attributes_gone"] = [k for k in was if k not in now]
         for k in rows[me]["attributes"]:
@@ -4517,7 +4524,8 @@ def _add_missing_cloth_settings(obj, of_file, nth, own):
         for key, value in of_file.items():
             if key not in obj and not (has_preset and key in (scale, slack)):
                 obj[key] = value
-    return all(obj.get(key) == of_file.get(key) for key in (preset, scale, slack, sigma))
+    return own.isdisjoint(_recorded_vertices(obj)) and all(
+        obj.get(key) == of_file.get(key) for key in (preset, scale, slack, sigma))
 
 
 def _stamp_as_model(m, obj, gi, own):
@@ -11779,7 +11787,7 @@ def _make_own_cloth(obj, vertices, nth, new_nth, of_model, group, pins):
 def _put_pins_of_garments_back():
     """Undoes what `_make_own_cloth` did to the vertex groups, which `_stamps` leaves out."""
     from . import blender_scratch as scratch_mod
-    for obj, _settings, moves, _sigma_args in _garments_made_cloths:
+    for obj, _settings, moves, *_rest in _garments_made_cloths:
         groups = obj.vertex_groups
         for (_vertices, _nth, new_nth, _vi), group, weights, had in reversed(moves):
             name = cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, new_nth)
@@ -11800,8 +11808,8 @@ def _settings_per_cloth(obj):
     for nth in scratch_mod.numbers_of_cloths(obj):
         stamps = scratch_mod._point_ints(
             obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth)) or ()
-        keys, model = [cloth_mod.nth_cloth_name(key, nth) for key in CLOTH_SETTING_KEYS], (
-            _model_of_settings(obj, nth))
+        keys, model = [cloth_mod.nth_cloth_name(key, nth) for key in (
+            *CLOTH_SETTING_KEYS, "vtmb_cloth_flip")], _model_of_settings(obj, nth)
         out[nth] = {key: _plain(obj[key]) for key in keys if key in obj}, next(
             (vi for vi, stamp in enumerate(stamps) if stamp and numbers[vi] == model), None)
     return out
@@ -11811,7 +11819,7 @@ def _keep_own_cloths_of_garments():
     """Moves the marks of `_garments_made_cloths` again once `_put_stamps_back` undid that, since
     their pins stay in the groups of the new cloths. The panel then shows the settings of each."""
     from . import blender_scratch as scratch_mod
-    for obj, settings, moves, sigma_args in _garments_made_cloths:
+    for obj, settings, moves, sigma_args, recorded in _garments_made_cloths:
         for args in sigma_args:
             _take_exported_sigma(obj.data, *args)
         for marks, *_pins in moves:
@@ -11819,7 +11827,7 @@ def _keep_own_cloths_of_garments():
         if "vtmb_cloth" not in obj:
             obj["vtmb_cloth"] = 1
         numbers = scratch_mod._point_ints(obj.data, MODEL_ATTR)
-        made = {marks[2] for marks, *_pins in moves}
+        made = recorded.union(marks[2] for marks, *_pins in moves)
         for nth, (values, vi) in settings.items():
             keys = [cloth_mod.nth_cloth_name(key, nth) for key in CLOTH_SETTING_KEYS]
             if (nth in made or _has_settings_from_before_join(obj, nth)
@@ -11834,52 +11842,170 @@ def _keep_own_cloths_of_garments():
     _garments_made_cloths.clear()
 
 
-def cloth_settings_checksum(obj, nth):
-    """A nonzero number for the settings that the panel has of the `nth` cloth of `obj`."""
+def _cloth_record(obj, nth):
+    """`CLOTH_RECORD_PREFIX` and the settings of the `nth` cloth of `obj` in 49 digits, as long a
+    name as Edit Mode has room for."""
     from . import blender_scratch as scratch_mod
-    group = str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
-                or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth))
-    return zlib.crc32(repr((
-        bool(obj.get("vtmb_cloth")), scratch_mod.is_flip_normals_on(obj), group,
-        [obj.get(cloth_mod.nth_cloth_name(key, nth)) for key in CLOTH_NUMBER_KEYS],
-    )).encode()) & 0x7fffffff or 1
+    preset, group, *numbers = (
+        obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_" + key, nth))
+        for key in ("preset", "pin_group", "sigma", "slack", "scale", "bend_sigma"))
+    names = preset or "", group or cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth)
+    return "%s%d%s" % (
+        CLOTH_RECORD_PREFIX,
+        bool(obj.get("vtmb_cloth")) + 2 * scratch_mod.is_flip_normals_on(obj, nth),
+        struct.pack(">2I4f", *(zlib.crc32(str(x).encode()) for x in names),
+                    *(math.nan if x is None else x for x in numbers)).hex())
 
 
-def mark_changed_cloth(obj, nth, vertices=None):
-    """Puts `cloth_settings_checksum` on `obj` and on `vertices`, or on the whole mesh."""
-    me, checksum = obj.data, cloth_settings_checksum(obj, nth)
-    obj[cloth_mod.nth_cloth_name(CHANGED_CLOTH_KEY, nth)] = checksum
-    if CHANGED_CLOTH_KEY not in me.attributes:
-        me.attributes.new(CHANGED_CLOTH_KEY, "INT", "POINT")
-    if vertices is not None:
-        _set_points(me, CHANGED_CLOTH_KEY, "value", 1, dict.fromkeys(vertices, 0), [[checksum]])
-    elif me.is_editmode:
-        verts = bmesh.from_edit_mesh(me).verts
-        layer = verts.layers.int[CHANGED_CLOTH_KEY]
-        for v in verts:
-            v[layer] = checksum
-    else:
-        me.attributes[CHANGED_CLOTH_KEY].data.foreach_set("value", [checksum] * len(me.vertices))
+def _settings_in_record(obj, record):
+    """({key: value or None} of the settings in `record`, under the first cloth's names, whether
+    the Cloth box was ticked). The pin group is None where `obj` has none of that name."""
+    at = len(CLOTH_RECORD_PREFIX)
+    flags, (preset, group, *numbers) = int(record[at]), struct.unpack(
+        ">2I4f", bytes.fromhex(record[at + 1:]))
+
+    def named(names, checksum):
+        return next((x for x in names if zlib.crc32(x.encode()) == checksum), None)
+
+    return {"vtmb_cloth_preset": named(cloth_mod.PRESETS, preset),
+            "vtmb_cloth_pin_group": named(obj.vertex_groups.keys(), group),
+            **{"vtmb_cloth_" + key: None if math.isnan(x) else x for key, x in zip(
+                ("sigma", "slack", "scale", "bend_sigma"), numbers)},
+            "vtmb_cloth_flip": flags // 2}, bool(flags % 2)
 
 
-def has_lost_cloth_settings(obj):
-    """Whether the user changed the settings of a garment to others than its cloth on `obj` has,
-    and then joined it to `obj`."""
+def values_in_any_mode(me, name):
+    """The integer or boolean attribute `name` of each vertex of `me`, or () without it. In Edit
+    Mode only `bmesh` can read it."""
     from . import blender_scratch as scratch_mod
-    checksums = scratch_mod._point_ints(obj.data, CHANGED_CLOTH_KEY)
-    if not checksums or not any(checksums) or not obj.get("vtmb_cloth") or _mesh_sharers(obj):
-        return False
-    for nth in scratch_mod.numbers_of_cloths(obj):
-        stamps = scratch_mod._point_ints(
-            obj.data, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
-        on_cloth = range(len(checksums)) if stamps is None else {
-            vi for vi, stamp in enumerate(stamps) if stamp
-        } | scratch_mod.vertices_on_unstamped_cloth(obj, nth)
-        if not {checksums[vi] for vi in on_cloth} <= {
-                0, obj.get(cloth_mod.nth_cloth_name(CHANGED_CLOTH_KEY, nth)),
-                cloth_settings_checksum(obj, nth)}:
-            return True
-    return False
+    if not me.is_editmode:
+        return scratch_mod._point_ints(me, name) or ()
+    verts = bmesh.from_edit_mesh(me).verts
+    layer = verts.layers.int.get(name) or verts.layers.bool.get(name)
+    return [v[layer] for v in verts] if layer is not None else ()
+
+
+def _cloth_records(me):
+    return [att.name for att in me.attributes if att.name.startswith(CLOTH_RECORD_PREFIX)]
+
+
+def _recorded_vertices(obj):
+    return {vi for name in _cloth_records(obj.data)
+            for vi, x in enumerate(values_in_any_mode(obj.data, name)) if x}
+
+
+def joined_cloth_records(obj):
+    """{`_cloth_record`: its vertices} of the settings of the objects joined to `obj`."""
+    out, taken = {}, set()
+    for name in sorted(set(_cloth_records(obj.data)).difference(obj.get(CLOTH_RECORDS_KEY) or ())):
+        vertices = {vi for vi, x in enumerate(values_in_any_mode(obj.data, name)) if x} - taken
+        if vertices:
+            out[name] = vertices
+            taken |= vertices
+    return out
+
+
+def put_cloth_record(obj, nth, vertices=None, left_out=()):
+    """Records the settings of the `nth` cloth of `obj` on `vertices`, or on the whole mesh, but
+    not on those in `left_out`, in place of what was recorded there."""
+    me, record = obj.data, _cloth_record(obj, nth)
+    if left_out:
+        num = len(bmesh.from_edit_mesh(me).verts if me.is_editmode else me.vertices)
+        vertices = (set(range(num)) if vertices is None else vertices) - left_out
+    sharers = _mesh_sharers(obj) if me.users > 1 else []
+    if any(_cloth_record(o, nth) != record for o in sharers):
+        record = RECORD_OF_SEVERAL_OBJECTS
+    names = _cloth_records(me)
+    if record not in names and names and vertices is None:
+        me.attributes[names[0]].name = names[0] = record
+    elif record not in names:
+        me.attributes.new(record, "BOOLEAN", "POINT")
+        names.append(record)
+    for name in names:
+        if vertices is None and name != record:
+            pass
+        elif me.is_editmode:
+            verts = bmesh.from_edit_mesh(me).verts
+            layer = verts.layers.bool[name]
+            for vi, v in enumerate(verts):
+                if vertices is None or vi in vertices:
+                    v[layer] = name == record
+        elif vertices is None:
+            me.attributes[name].data.foreach_set("value", [True] * len(me.vertices))
+        else:
+            _set_points(me, name, "value", 1, dict.fromkeys(vertices, 0), [[name == record]])
+        if name != record and (vertices is None or not any(values_in_any_mode(me, name))):
+            me.attributes.remove(me.attributes[name])
+    for o in (obj, *sharers):
+        o[CLOTH_RECORDS_KEY] = [record, *(
+            x for x in o.get(CLOTH_RECORDS_KEY) or () if x != record and x in _cloth_records(me))]
+
+
+def _give_garments_recorded_settings(obj):
+    """Gives each cloth of `obj` on which nothing but a joined garment is the settings that
+    `put_cloth_record` left on the garment, and answers the numbers of those cloths.
+    `garments_with_other_settings` names the garments on the others."""
+    from . import blender_scratch as scratch_mod
+    me, records, out = obj.data, joined_cloth_records(obj), set()
+    records.pop(RECORD_OF_SEVERAL_OBJECTS, None)
+    numbers, rigid = (scratch_mod._point_ints(me, MODEL_ATTR),
+                      scratch_mod.vertices_on_rigid_faces(me)) if records else (None, None)
+    for record, vertices in records.items():
+        settings, is_box_on = _settings_in_record(obj, record)
+        on_cloths = {nth: {vi for vi, stamp in enumerate(scratch_mod._point_ints(
+            me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth)) or ()) if stamp} - rigid
+                     | scratch_mod.vertices_on_unstamped_cloth(obj, nth)
+                     for nth in scratch_mod.numbers_of_cloths(obj)}
+        for nth, on_cloth in on_cloths.items():
+            here, others = on_cloth & vertices, on_cloth - vertices
+            if not here:
+                continue
+            if not is_box_on:
+                if not others and len(on_cloths) == 1:
+                    obj["vtmb_cloth"] = 0
+                for name in ("vtmb_cloth_particle", "vtmb_cloth_side"):
+                    _set_points(me, cloth_mod.nth_cloth_name(name, nth), "value", 1,
+                                dict.fromkeys(here if len(on_cloths) > 1 or others else (), 0),
+                                [[0]])
+                continue
+            if others and record != _cloth_record(obj, nth):
+                continue
+            if not others:
+                out.add(nth)
+                _put_settings_of_record(obj, nth, settings, here)
+                obj[cloth_mod.nth_cloth_name(SETTINGS_MODEL_KEY, nth)] = (
+                    numbers[min(here)] if numbers else 0)
+            put_cloth_record(obj, nth, vertices)
+    return out
+
+
+def _put_settings_of_record(obj, nth, settings, vertices):
+    """`settings`, `_settings_in_record`'s, on `obj` for its `nth` cloth, which `vertices` are on.
+    `_make_own_cloth` moves their pins out of the group that the settings have."""
+    from . import blender_scratch as scratch_mod
+    for key, value in settings.items():
+        is_group, key = key == "vtmb_cloth_pin_group", cloth_mod.nth_cloth_name(key, nth)
+        if is_group:
+            default = cloth_mod.nth_cloth_name(scratch_mod.PIN_GROUP, nth)
+            if value and value != (obj.get(key) or default) and not vertices.isdisjoint(
+                    _vertices_in_group(obj, value)):
+                obj[key] = value
+        elif value is not None:
+            obj[key] = value
+        else:
+            obj.pop(key, None)
+
+
+def _text_of_record(obj, record):
+    """`_cloth_settings_text` of the settings in `record`, a `_cloth_record`."""
+    settings, is_box_on = _settings_in_record(obj, record)
+    preset, group, sigma, slack, scale, bend_sigma, _flip = settings.values()
+    if not is_box_on:
+        return "the Cloth box unticked"
+    of_preset, slack, scale = cloth_mod.resolve(preset, None, slack, scale)
+    sigma = of_preset if sigma is None else sigma
+    return "%s, pin group %r" % (_cloth_settings_text(
+        preset, scale, slack, (sigma, sigma), bend_sigma), str(group or ""))
 
 
 def give_joined_garments_own_cloths(objs, m=None):
@@ -11895,13 +12021,16 @@ def give_joined_garments_own_cloths(objs, m=None):
                 or MODEL_ATTR not in me.attributes or _mesh_sharers(obj)):
             continue
         garments, moves, sigma_args = [], [], []
+        recorded = _give_garments_recorded_settings(obj)
         for nth in itertools.count():
             if cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth) not in me.attributes:
                 break
             garments += _give_garments_own_cloths(obj, nth, m, moves, sigma_args)
         rows += [(obj.name, name) for name, has_other_settings in garments if has_other_settings]
-        if garments:
-            _garments_made_cloths.append((obj, _settings_per_cloth(obj), moves, sigma_args))
+        recorded |= _give_garments_recorded_settings(obj) if garments else set()
+        if garments or recorded:
+            _garments_made_cloths.append(
+                (obj, _settings_per_cloth(obj), moves, sigma_args, recorded))
     return rows
 
 
@@ -11915,10 +12044,13 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args):
         MODEL_ATTR, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth), "vtmb_orig"))
     rigid = scratch_mod.vertices_on_rigid_faces(me)
     ignored = rigid | scratch_mod.vertices_with_averaged_tags(me).keys()
-    for vi, stamp in enumerate(stamps if numbers and stamps else ()):
-        if stamp and vi not in ignored:
-            by_model.setdefault(numbers[vi], []).append(vi)
     own = _model_of_settings(obj, nth)
+    # The panel's settings were set after the join for these, whatever model they are from.
+    vertices_with_record = _recorded_vertices(obj)
+    has_own_settings = vertices_with_record.difference(*joined_cloth_records(obj).values())
+    for vi, stamp in enumerate(stamps if numbers and stamps else ()):
+        if stamp and vi not in ignored and (numbers[vi] == own or vi not in has_own_settings):
+            by_model.setdefault(numbers[vi], []).append(vi)
     if by_model.keys() <= {own}:
         return out
     found = _models_with_cloth({own, *by_model}, m)
@@ -11947,8 +12079,9 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args):
             c = _file_cloth_of(row0, nth, stamps, tags, by_model[own])
             group_key = cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth)
             group = obj.get(group_key)
-            out.append((name, has_no_settings
-                        or _has_other_settings(c, verts, *_settings_of_cloth(obj, nth))))
+            out.append((name, vertices_with_record.isdisjoint(by_model[own]) and (
+                has_no_settings
+                or _has_other_settings(c, verts, *_settings_of_cloth(obj, nth)))))
             _give_settings_of_file(obj, nth, own, c, verts, set(by_model[own]))
             if group and not _vertices_in_group(obj, group).isdisjoint(by_model[own]):
                 obj[group_key] = group
@@ -11957,6 +12090,7 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args):
     group = str(obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth)) or default)
     parts = scratch_mod._connected_parts(me, set(range(len(me.vertices))) - rigid, False)
     of_user -= scratch_mod.unpinned_vertices_joined_by_face(obj, nth)
+    records = joined_cloth_records(obj).items()
     for number, vertices in by_model.items():
         if number == own or number not in found:
             continue
@@ -11970,7 +12104,9 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args):
             pins, name_of_pins = _vertices_in_group(obj, default), default
         name, row0, verts = found[number]
         c = _file_cloth_of(row0, nth, stamps, tags, vertices)
-        has_other_settings = _has_other_settings(c, verts, *settings)
+        record = next((x for x, vs in records if not vs.isdisjoint(vertices)), None)
+        has_other_settings = _has_other_settings(c, verts, *settings) if record is None else (
+            record != _cloth_record(obj, nth))
         if (pins.isdisjoint(garment) or garment <= pins or is_held and not has_other_settings):
             continue
         in_use, is_own = scratch_mod.numbers_of_cloths(obj), number == me.get(MODEL_ATTR)
@@ -11985,7 +12121,7 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args):
         moves.append(_make_own_cloth(
             obj, garment, nth, new_nth, vertices[0], name_of_pins, pins & garment))
         _give_settings_of_file(obj, new_nth, number, c, verts, garment)
-        out.append((name, has_other_settings))
+        out.append((name, has_other_settings and record is None))
     return out
 
 
@@ -11993,21 +12129,29 @@ def garments_with_other_settings(obj, cloths, m=None):
     """[(number of garments, settings written, [(model name, its own settings)], whether a part of
     it was made in Blender)] for each of `cloths`, `author_cloth`'s "models", with a garment
     joined to `obj` that has other settings in its file, or with such a part beside a file's cloth.
-    A model that `_models_with_cloth` finds in none is (None, None)."""
+    A model that `_models_with_cloth` finds in none is (None, None). The name is "" for the
+    settings that a garment had as an object of its own, by `joined_cloth_records`."""
     from . import blender_import
     from . import blender_scratch as scratch_mod
     me, out = obj.data, []
     numbers, tags = (scratch_mod._point_ints(me, name) for name in (MODEL_ATTR, "vtmb_orig"))
+    recorded, records = _recorded_vertices(obj), joined_cloth_records(obj)
+    unrecorded = {x for vi, x in enumerate(numbers or [0] * len(me.vertices))
+                  if vi not in recorded}
     for nth, models, preset, scale, slack, sigma, bend_sigma in cloths:
         own = _model_of_settings(obj, nth)
         # The settings of `obj` are the user's for the model it has them from.
-        joined = models - {own}
+        joined = (models - {own}) & unrecorded
         found = _models_with_cloth(joined, m)
         # A garment separated and exported without a donor keeps the number of its body's model.
         has_unread_garment = (own in models and own == (me.get(MODEL_ATTR) or 0)
                               and _has_settings_from_before_join(obj, nth))
         others = [(None, None)] * (len(joined - found.keys()) + has_unread_garment)
         stamps = scratch_mod._point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+        others += [(None, None) if record == RECORD_OF_SEVERAL_OBJECTS else
+                   ("", _text_of_record(obj, record)) for record, vertices in records.items()
+                   if stamps and any(stamps[vi] for vi in vertices)
+                   and record != _cloth_record(obj, nth)]
         for number, (name, row0, verts) in found.items():
             c = _file_cloth_of(row0, nth, stamps, tags, [
                 vi for vi, x in enumerate(numbers) if x == number and stamps[vi]])
