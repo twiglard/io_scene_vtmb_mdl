@@ -1023,12 +1023,17 @@ def vertices_on_rigid_faces(me):
     return rigid - others
 
 
+def _pin_group(obj, nth):
+    """The vertex group with the pins of the `nth` cloth of `obj`, or None."""
+    return obj.vertex_groups.get(str(
+        obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
+        or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
+
+
 def _pinned_vertices(obj, nth=0):
     """The vertices in the pin group of the `nth` cloth of `obj`. A particle is pinned when any
     of its vertices is one of them."""
-    vg = obj.vertex_groups.get(str(
-        obj.get(cloth_mod.nth_cloth_name("vtmb_cloth_pin_group", nth))
-        or cloth_mod.nth_cloth_name(PIN_GROUP, nth)))
+    vg = _pin_group(obj, nth)
     if vg is None:
         return set()
     index, groups = vg.index, map(operator.attrgetter("groups"), obj.data.vertices)
@@ -1214,13 +1219,12 @@ def numbers_of_file_cloths(obj, num, joined=None):
 
 def numbers_of_cloths(obj):
     """The `nth` of `cloth.nth_cloth_name` of each cloth of `obj`, [0] where it has none. One made
-    in Blender has no vertex that the import numbered, and has the first's names."""
+    in Blender has pins and no vertex that the import numbered."""
     me = obj.data
     if cloth_mod.nth_cloth_name("vtmb_cloth_particle", 1) not in me.attributes:
         return [0]
     names = itertools.takewhile(me.attributes.__contains__, (
         cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth) for nth in itertools.count()))
-    pins = obj.vertex_groups.get(str(obj.get("vtmb_cloth_pin_group") or PIN_GROUP))
     if obj.mode == "EDIT":
         bm = bmesh.from_edit_mesh(me)
         layers, weights = map(bm.verts.layers.int.get, names), bm.verts.layers.deform.active
@@ -1229,12 +1233,34 @@ def numbers_of_cloths(obj):
     else:
         stamps = [_point_ints(me, name) or () for name in names]
         groups = ([g.group for g in v.groups] for v in me.vertices)
-    out = [nth for nth, row in enumerate(stamps) if any(row)]
-    if 0 not in out and pins is not None and any(
-            pins.index in indices and not any(row[vi] for row in stamps if row)
-            for vi, indices in enumerate(groups)):
-        out.insert(0, 0)
-    return out or [0]
+    if all(map(any, stamps)):
+        return list(range(len(stamps)))
+    in_groups = {index for vi, indices in enumerate(groups)
+                 if not any(row[vi] for row in stamps if row) for index in indices}
+    pins = [_pin_group(obj, nth) for nth in range(len(stamps))]
+    return [nth for nth, row in enumerate(stamps) if any(row) or (
+        pins[nth] is not None and pins[nth].index in in_groups)] or [0]
+
+
+def vertices_joined_to_pins(obj, nth):
+    """The vertices that edges join to a pin of the `nth` cloth of `obj`, in any mode."""
+    me, pins = obj.data, _pin_group(obj, nth)
+    bm = bmesh.from_edit_mesh(me) if me.is_editmode else bmesh.new()
+    if not me.is_editmode:
+        bm.from_mesh(me)
+    weights = bm.verts.layers.deform.active
+    left = [v for v in bm.verts if weights is not None and pins is not None
+            and pins.index in v[weights]]
+    found = {v.index for v in left}
+    while left:
+        v = left.pop()
+        for other in [e.other_vert(v) for e in v.link_edges]:
+            if other.index not in found:
+                found.add(other.index)
+                left.append(other)
+    if not me.is_editmode:
+        bm.free()
+    return found
 
 
 def cloth_parts(obj, stamps, unstamped=()):

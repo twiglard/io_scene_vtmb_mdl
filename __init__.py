@@ -2283,6 +2283,8 @@ def _report_joined_garments(op, r):
             ("the garment joined into it gets", "The garment's own can't be read",
              "If it should keep its own, set them on %s" % name))
         about, unread, remedy = several if num_garments > 1 else one
+        if any(model == "" for model, _own in others):
+            remedy = several[2]
         if others:
             op.report({"WARNING"}, "%s: %s its Cloth settings: %s. %s. %s"
                       % (name, about, written, ". ".join(

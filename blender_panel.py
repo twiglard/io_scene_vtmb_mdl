@@ -887,16 +887,13 @@ def _shown_cloth_items(self, context):
 
 def _vertices_of_cloth(obj, nth):
     """The vertices of the `nth` cloth of `obj`, or None where that has one cloth. One made in
-    Blender has those that the import put on no other."""
-    numbers = _numbers_of_cloths(obj)
-    if len(numbers) == 1:
+    Blender has those that edges join to its pins."""
+    if len(_numbers_of_cloths(obj)) == 1:
         return None
-    named = blender_scratch.cloth_mod.nth_cloth_name
-    stamps = {x: blender_export.values_in_any_mode(obj.data, named("vtmb_cloth_particle", x))
-              for x in numbers}
-    on_cloth = {x: {vi for vi, stamp in enumerate(row) if stamp} for x, row in stamps.items()}
-    return on_cloth[nth] or set(range(max(map(len, stamps.values())))).difference(
-        *on_cloth.values())
+    stamps = blender_export.values_in_any_mode(
+        obj.data, blender_scratch.cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+    return {vi for vi, stamp in enumerate(stamps) if stamp} or (
+        blender_scratch.vertices_joined_to_pins(obj, nth))
 
 
 def _cloth_name(obj, name):

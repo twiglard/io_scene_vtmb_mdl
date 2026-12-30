@@ -141,8 +141,10 @@ both a pinned and a free vertex to move as cloth.
   written with the settings of the cloth it is in, and the export warns about it.
 - A cloth made in Blender can be joined with an imported garment. A joined part with no pin stays
   rigid, unless a face or a merged vertex connects it to the imported cloth, which the export warns
-  about. Two cloths made in Blender become one when joined, with the settings of the object you
-  join into.
+  about. Two cloths made in Blender stay two when joined, each with its own settings and pins,
+  unless their settings are the same, a face connects them, or the mesh has 8 cloths already. The
+  export warns about the last two. Joined into a mesh whose *Cloth* box you never ticked, one ticks
+  it.
 - Faces that the file draws rigidly stay rigid when you pin a vertex on them. To have them move,
   separate them from the cloth into an object of their own.
 
