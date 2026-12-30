@@ -18882,6 +18882,11 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
                 mesh["flex_refused"].append((obj.name, why))
             else:
                 mesh["flex_written"].append(obj.name)
+        for x in appended:
+            obj = x["object"]
+            if has_shape_keys(obj) and not prestamp_flexes(obj):
+                mesh["flex_gone"].extend((obj.name,) + g for g in _steps_without_key(
+                    d, {}, flexes_of_other_models(obj.data, flexed, scale), obj))
         for obj, bi, mi, origins, unit in [(*x, 1.0) for x in flexes_by_origin] + [
                 (x["object"], x["bodypart"], 0, x["origins"], scale) for x in appended]:
             if (bi, mi) not in emptied:

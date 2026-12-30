@@ -49,7 +49,8 @@ this one to edit a shipped model.
 - The file's morphs stay with the file's vertices, also when you separate a piece of a mesh or join
   it back. For a vertex you added that is no copy of one of the file's, tick *Shape keys as
   flexes*, or no morph moves it; the export warns about such vertices. With it ticked, a shape key
-  you didn't edit is still written as the file has it.
+  you didn't edit is still written as the file has it. A step of a flex whose shape key you deleted
+  is left out, and the export names it, also on a head joined into a mesh made in Blender.
 - A new mesh object on the armature is added to the model as a bodypart of its own.
 - *Write .vmt for new materials* and *Write .tth/.ttz for new materials* write the files a new
   material needs. A material or texture file that no export of the scene wrote is never
