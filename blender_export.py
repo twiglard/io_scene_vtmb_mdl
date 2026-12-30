@@ -11367,9 +11367,13 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
                             sorted(pinned & used))
     stamp_of = {p: k for k, p in at.items() if isinstance(k, int)}
     if reached:
-        # 1496 of the shipped pins stand beside no free particle, so no face has them.
+        # 1496 of the shipped pins stand beside no free particle, so no face has them. Those of a
+        # model with no free particle here are what a garment left on the body it was cut off.
+        numbers = scratch_mod._point_ints(obj.data, MODEL_ATTR) or [0] * len(obj.data.vertices)
+        moving = {numbers[vi] for vi, p in zip(vertex, of) if p in reached and p not in pinned}
+        in_moving_model = {p for vi, p in zip(vertex, of) if numbers[vi] in moving}
         reached.update((p, 0) for p in {*stamp_of, *map(at.get, joined.values())}
-                       if p in pinned)
+                       if p in pinned and p in in_moving_model)
     # By distance from the pins, as every shipped particle array is ordered.
     parts = sorted(reached or used, key=lambda p: (reached.get(p, 0), p not in stamp_of,
                                                    stamp_of.get(p, p)))

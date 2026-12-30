@@ -122,13 +122,14 @@ both a pinned and a free vertex to move as cloth.
   units apart, and holds while any of them is in the group. To free it, take them all out: select
   them with Box Select and X-Ray on. The export warns when one is left, unless you chose another pin
   group since the import or the last export over the file.
-- You can separate a garment from its body, and join it back or into another model's mesh. A join
-  drops the cloth settings of the object you join in. The export then gives that garment the ones
-  its file has, and warns where they differ from those of the object it is joined to. Settings that
-  you changed after the last export over that file are lost in the join, so export before it, or
-  set them again after it. The export warns while they are lost. Once an export without a donor has written over the file, a garment
-  joined back to its body gets the settings that the body still has, and the export warns about
-  that.
+- You can separate a garment from its body, and join it back or into another model's mesh. The
+  pinned vertices along the cut stay on the body, and another garment joined to it doesn't get them.
+  A join drops the cloth settings of the object you join in. The export then gives that garment the
+  ones its file has, and warns where they differ from those of the object it is joined to. Settings
+  that you changed after the last export over that file are lost in the join, so export before it,
+  or set them again after it. The export warns while they are lost. Once an export without a donor
+  has written over the file, a garment joined back to its body gets the settings that the body still
+  has, and the export warns about that.
 - A mesh can have up to 8 cloths, each with its own settings and pin group. A joined garment with
   other settings becomes one at the first export after the join, and *Show* then picks the cloth
   whose settings the panel has. A garment that a face joins to another, or that is one too many, is
