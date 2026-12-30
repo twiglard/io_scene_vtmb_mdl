@@ -82,7 +82,9 @@ to write a `.vmt` and `.tth` for every material.
 An imported model can be exported this way too, but it loses what the scene doesn't hold:
 procedural bones, IK chains and bone controllers. A shape key holds no normals, so the export
 computes those of every morph from the moved mesh. The vertices are numbered anew. If you write
-over the file you imported, import it again before exporting onto it.
+over the file you imported, import it again before exporting onto it. In a scene that version
+0.2.52 or older exported this way, with one of two meshes of the same name deleted, the export with
+a donor asks what to do with the deleted one's cloth capsules and spheres.
 
 ### Questions during an export
 

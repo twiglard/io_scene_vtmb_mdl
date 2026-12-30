@@ -14482,6 +14482,56 @@ def _numbers_of_deleted_volume_models(m, arm_obj):
         not models[gi].numvertices or gi < len(names) and models[gi].name != names[gi])}
 
 
+def _ask_about_volumes_of_repeated_names(m, arm_obj):
+    """The scene's numbers of the models whose cloth volumes the user answered to leave out: those
+    with no mesh object and a name that several models had, where the armature's own file `m` is
+    not the one that the scene's numbers are from. An export without a donor by an older addon
+    left them so."""
+    meshes, digest = volume_model_meshes(arm_obj)[0], mdl_digest(m.d)
+    models = [mo.name for bp in m.bodyparts for mo in bp.models]
+    names = [str(x) for bp in arm_obj.get("vtmb_bodyparts") or () for x in bp["models"]]
+    if (WRITTEN_ANEW_KEY in arm_obj or not arm_obj.get("vtmb_cloth_volumes")
+            or not same_file(arm_obj.get("vtmb_source"), m.path)
+            or all(o.get(DIGEST_KEY) == digest for o in meshes.values())):
+        return set()
+    volumes, out = collections.defaultdict(list), set()
+    for o in arm_obj.children_recursive:
+        gi = o.get("vtmb_cloth_volume_model")
+        if (gi is not None and VOLUME_MESH_KEY not in o and gi not in meshes
+                and 0 <= gi < min(len(names), len(models)) and names[gi] == models[gi]
+                and names.count(names[gi]) > 1):
+            volumes[int(gi)].append(o.name)
+    for gi, empties in sorted(volumes.items()):
+        model, one = "model %d, %r" % (gi, names[gi]), len(empties) == 1
+        if ask("cloth_volumes_of_repeated_model_name", str(gi),
+               "cloth volume %s %s %s to a deleted mesh object. %d models had its name %r, and "
+               "nothing says whether %s of the file is that one or another, since %s is not the "
+               "file that the scene's numbers are from"
+               % ("empty" if one else "empties", listed(map(repr, sorted(empties))),
+                  "belongs" if one else "belong", names.count(names[gi]), names[gi], model,
+                  os.path.basename(m.path)),
+               [("leave", "Leave it out" if one else "Leave them out",
+                 "%s has no cloth volume of the deleted object, and the rest is written as the "
+                 "scene has it" % model),
+                ("write", "Write it there" if one else "Write them there",
+                 "%s has the cloth volumes of the deleted object, and the rest is written as the "
+                 "scene has it" % model)]) == "leave":
+            out.add(gi)
+    return out
+
+
+def _volume_models_by_name(m, arm_obj):
+    """{model number in the scene: that in the armature's own file `m`} of the mesh objects whose
+    number is another model's there and whose name one model has. `m` is then not the file that
+    their numbers are from."""
+    names, digest = [mo.name for bp in m.bodyparts for mo in bp.models], mdl_digest(m.d)
+    if not same_file(arm_obj.get("vtmb_source"), m.path):
+        return {}
+    return {gi: names.index(o["vtmb_model"]) for gi, o in volume_model_meshes(arm_obj)[0].items()
+            if o.get(DIGEST_KEY) != digest and names.count(o.get("vtmb_model")) == 1
+            and names[gi:gi + 1] != [o["vtmb_model"]]}
+
+
 def _models_written_anew(m, arm_obj):
     """{mesh object: flat index of its model in `m`, which an export without a donor wrote over
     the armature's own file}: by the number that export gave each mesh, else by name as
@@ -14508,14 +14558,15 @@ def _models_written_anew(m, arm_obj):
     return out
 
 
-def cloth_volume_objects(arm_obj, appended=None, renumbered=None, deleted=()):
+def cloth_volume_objects(arm_obj, appended=None, renumbered=None, deleted=(), left_out=()):
     """({(model, capsule): {end: empty}}, {(model, sphere): empty}) off the import's stamps.
 
     The model is the flat index `vtmb_index` uses, since model names repeat and can be empty.
     A volume naming a mesh object has that object's index in `appended`,
     {object name: flat index}, or a negative number where it has none, as one of a model in
-    `deleted` has. `renumbered` is {model number in the scene: the file's}. Where several
-    empties claim one end or one sphere, asks which one is written.
+    `deleted` has. `renumbered` is {model number in the scene: the file's}. The volumes of the
+    models in `left_out` are in neither. Where several empties claim one end or one sphere, asks
+    which one is written.
     """
     cap_claims, sph_claims = {}, {}
     for obj in arm_obj.children_recursive:
@@ -14527,6 +14578,8 @@ def cloth_volume_objects(arm_obj, appended=None, renumbered=None, deleted=()):
             gi = -1 - int(gi)
             if mesh is not None:
                 gi = (appended or {}).get(mesh.name, gi)
+        elif gi in left_out:
+            continue
         elif gi in deleted:
             gi = -1 - int(gi)
         else:
@@ -14816,7 +14869,10 @@ def apply_cloth_volumes(d, m, arm_obj, scale, deleted=()):
         renumbered = {k: at[o] for k, o in meshes.items() if o in at}
     else:
         deleted = {*deleted, *gone}
-    caps, sphs = cloth_volume_objects(arm_obj, appended, renumbered, deleted)
+        renumbered = _volume_models_by_name(m, arm_obj)
+    left_out = _ask_about_volumes_of_repeated_names(m, arm_obj)
+    caps, sphs = cloth_volume_objects(arm_obj, appended, renumbered, deleted, left_out)
+    deleted = {*deleted, *left_out}
     if not arm_obj.get("vtmb_cloth_volumes"):
         return {"changed": 0, "unread": sum(len(e) for e in caps.values()) + len(sphs),
                 "two_bone": []}
