@@ -50,7 +50,8 @@ this one to edit a shipped model.
   it back. For a vertex you added that is no copy of one of the file's, tick *Shape keys as
   flexes*, or no morph moves it; the export warns about such vertices. With it ticked, a shape key
   you didn't edit is still written as the file has it. A step of a flex whose shape key you deleted
-  is left out, and the export names it, also on a head joined into a mesh made in Blender.
+  is left out, and the export names it, also on a head joined into a mesh made in Blender. The
+  export without a donor names it too, and the steps of a mesh whose shape keys you deleted all.
 - A new mesh object on the armature is added to the model as a bodypart of its own.
 - *Write .vmt for new materials* and *Write .tth/.ttz for new materials* write the files a new
   material needs. A material or texture file that no export of the scene wrote is never

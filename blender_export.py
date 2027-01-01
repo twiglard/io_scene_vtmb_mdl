@@ -149,9 +149,9 @@ BOX_OFF_ATTR = "vtmb_cloth_box_off"
 # whose cloth has these settings. A join keeps attributes and drops the object's settings.
 CLOTH_RECORD_PREFIX = "vtmb_cloth_set"
 # The attribute of a mesh that several objects with different settings use.
+RECORD_OF_SEVERAL_OBJECTS = CLOTH_RECORD_PREFIX + "_of_several_objects"
 # The record of a joined garment whose box was unticked after the join, with its file's settings.
 RECORD_OF_UNTICKED_GARMENT = CLOTH_RECORD_PREFIX + "0" * 49
-RECORD_OF_SEVERAL_OBJECTS = CLOTH_RECORD_PREFIX + "_of_several_objects"
 # On an object, the names of the records that hold its own settings.
 CLOTH_RECORDS_KEY = "vtmb_cloth_records"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
@@ -7378,7 +7378,8 @@ def _unclaimed(held, claimed, obj):
     rows = _flex_rows(stamped_flex_keys(obj))
     names = {row: name for name, row in reversed(rows.items())}
     num_keys = collections.Counter(
-        rows.get(kb.name, (kb.name,))[0] for kb in obj.data.shape_keys.key_blocks[1:])
+        rows.get(kb.name, (kb.name,))[0]
+        for kb in (obj.data.shape_keys.key_blocks[1:] if has_shape_keys(obj) else ()))
     steps, steps_of_mesh = {}, collections.defaultdict(set)
     for (fd, t), (recs, _sums) in held.items():
         steps.setdefault(fd, []).append(t)
@@ -7406,10 +7407,48 @@ def _with_records_of_others(d, held, others):
 def _steps_without_key(d, held, others, obj):
     """`_unclaimed` where every shape key of `obj` is written, over `held` and `others` as
     `_with_records_of_others` has them."""
+    return _unclaimed(_with_records_of_others(d, held, others), _flexes_of_keys(obj), obj)
+
+
+def _flexes_of_keys(obj):
+    """{(flexdesc, `mdl_build.flex_target_key`)} of the shape keys of `obj`."""
     rows = _flex_rows(stamped_flex_keys(obj))
     default = build_mod.flex_target_key(build_mod.FLEX_TARGET)
-    claimed = {rows.get(kb.name, (kb.name, default)) for kb in obj.data.shape_keys.key_blocks[1:]}
-    return _unclaimed(_with_records_of_others(d, held, others), claimed, obj)
+    return {rows.get(kb.name, (kb.name, default))
+            for kb in (obj.data.shape_keys.key_blocks[1:] if has_shape_keys(obj) else ())}
+
+
+def flex_steps_without_key(arm_obj, objs):
+    """[(object name, `_unclaimed`'s four)] of the flex steps that an export without a donor leaves
+    out since no shape key has them: those in the file of each model that `objs` have vertices of.
+    Where that file can't be read or has changed, the stamps say which steps there were, less
+    those that the armature's file no longer has."""
+    from . import blender_import
+    from . import blender_scratch as scratch_mod
+    if not stamped_flex_keys(arm_obj):
+        return []
+    objs, out, in_file = [o for o in objs if not prestamp_flexes(o)], [], None
+    numbers = {o: set(scratch_mod._point_ints(o.data, MODEL_ATTR) or ()) - {0} for o in objs}
+    models = _models_by_number(set().union(*numbers.values()))
+    try:
+        in_file = {row for bp in mdl_mod.Mdl(arm_obj.get("vtmb_source") or "").bodyparts
+                   for mo in bp.models
+                   for row in _flex_rows(blender_import.named_flex_keys(mo)).values()}
+    except (OSError, ValueError):
+        pass
+    for obj in objs:
+        held = {} if numbers[obj] & models.keys() else {
+            row: ([(0, None)], {}) for row in _flex_rows(stamped_flex_keys(obj)).values()
+            if in_file is None or row in in_file}
+        for number, at in _vertices_by_number(obj.data, models).items():
+            for k, mesh in enumerate(models[number][1].meshes):
+                for f in mesh.flexes:
+                    if any(mesh.vertexoffset + x.index in at for x in f.verts):
+                        held.setdefault((f.name or "flex_%d" % f.flexdesc,
+                                         build_mod.flex_target_key(f.target)),
+                                        ([], {}))[0].append(((number, k), None))
+        out += [(obj.name, *x) for x in _unclaimed(held, _flexes_of_keys(obj), obj)]
+    return out
 
 
 def _file_order(meshes, rank):

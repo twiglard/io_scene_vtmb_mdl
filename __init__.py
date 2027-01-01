@@ -2235,6 +2235,21 @@ def _report_undriven_flexes(op, names):
                      "it" if len(names) == 1 else "them", blender_export.listed(names)))
 
 
+def _report_flex_steps_without_key(op, gone):
+    if gone:
+        said = ["%s: %s%s" % (obj, key, "" if (key, n) == (fd, 1) else
+                              " (flexdesc %s, step %d of %d)" % (fd, k, n) if n > 1
+                              else " (flexdesc %s)" % fd)
+                for obj, key, fd, k, n in gone]
+        op.report({"WARNING"},
+                  "%d of the file's flex steps not written, because no shape key "
+                  "is named for %s any more -- deleted or renamed: %s. A renamed "
+                  "key is written as a new flex under its new name; rename it back "
+                  "to keep the file's"
+                  % (len(gone), "it" if len(gone) == 1 else "them",
+                     blender_export.listed(said)))
+
+
 def _report_lost_key_windows(op, objs):
     """Name the keys given a flex and a window in the panel that are gone, where a key has none
     set, as after a rename."""
@@ -3536,19 +3551,7 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                         "%d shape key%s unedited and written as the file had %s, normal "
                         "deltas included" % (n, "" if n == 1 else "s",
                                              "it" if n == 1 else "them"))
-        gone = mesh.get("flex_gone") or ()
-        if gone:
-            said = ["%s: %s%s" % (obj, key, "" if (key, n) == (fd, 1) else
-                                  " (flexdesc %s, step %d of %d)" % (fd, k, n) if n > 1
-                                  else " (flexdesc %s)" % fd)
-                    for obj, key, fd, k, n in gone]
-            self.report({"WARNING"},
-                        "%d of the file's flex steps not written, because no shape key "
-                        "is named for %s any more -- deleted or renamed: %s. A renamed "
-                        "key is written as a new flex under its new name; rename it back "
-                        "to keep the file's"
-                        % (len(gone), "it" if len(gone) == 1 else "them",
-                           blender_export.listed(said)))
+        _report_flex_steps_without_key(self, mesh.get("flex_gone"))
         for name, n in mesh.get("flex_unkeyed") or ():
             self.report({"INFO"},
                         "%s has no shape key, so its %d flex record%s written as the file "
@@ -4935,6 +4938,9 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
             _report_settings_of_joined_cloth(
                 self, blender_export.give_joined_garments_own_cloths(meshes))
             scene_actions = _scratch_actions(obj)
+            # An export over the source changes the file these are read from.
+            steps_without_key = () if self.no_mesh else blender_export.flex_steps_without_key(
+                obj, meshes)
             with blender_export.placed(meshes, obj) as moved:
                 hull = blender_scratch.fit_hull(meshes, self.scale) if self.fit_hull else None
                 typed = blender_scratch.scene_hull(obj, self.scale)
@@ -4982,6 +4988,7 @@ class EXPORT_OT_vtmb_mdl_scratch(_ReportsToCaller, bpy.types.Operator, ExportHel
         for mesh_obj in () if self.no_mesh else meshes:
             for text in blender_export.take_unsure_flex_texts(mesh_obj):
                 self.report({"WARNING"}, text)
+        _report_flex_steps_without_key(self, steps_without_key)
         _report_placed(self, moved)
         _report_renamed_materials(self)
         _report_object_slots(self, meshes)
