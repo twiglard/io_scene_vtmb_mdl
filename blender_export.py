@@ -158,6 +158,10 @@ RECORD_OF_UNTICKED_GARMENT = CLOTH_RECORD_PREFIX + "0" * 49
 CUT_ATTR = "vtmb_cloth_cut"
 # On an object, the names of the records that hold its own settings.
 CLOTH_RECORDS_KEY = "vtmb_cloth_records"
+# On an object with such records, its `cloth_settings` and `names_of_garments` as of the last one. A
+# script that sets a property, or an export that unticks the box, records nothing.
+RECORDED_SETTINGS_KEY = "vtmb_recorded_settings"
+RECORDED_GARMENTS_KEY = "vtmb_recorded_garments"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
 # export wrote elsewhere since the file the armature came from was last written.
 COPIES_KEY = "vtmb_copies"
@@ -2844,9 +2848,11 @@ def _keep_stamps_of_copy(arm_obj, before, after, name, written):
     rows = {}
     for x, now in after[0].items():
         was = before[0][x]
-        now.pop(CLOTH_RECORDS_KEY, None)
+        was, now = ({k: v for k, v in stamps.items()
+                     if k not in (CLOTH_RECORDS_KEY, RECORDED_SETTINGS_KEY, RECORDED_GARMENTS_KEY)}
+                    for stamps in (was, now))
         changed = {k: v for k, v in now.items() if k not in was or was[k] != v}
-        gone = [k for k in was if k not in now and k != CLOTH_RECORDS_KEY]
+        gone = [k for k in was if k not in now]
         rows[x] = {"set": changed, "gone": gone,
                    "was": {k: was[k] for k in (*changed, *gone)
                            if k in _EDITABLE_STAMPS and k in was}}
@@ -3006,14 +3012,20 @@ def forget_copies(arm_obj, names=None):
 
 
 def _objects_ready_for_stamps(arm_obj):
-    """`_stamped_objects`, once the two steps are done that change more than the stamps, which
-    `_put_stamps_back` couldn't undo."""
+    """`_stamped_objects`, once the steps are done that change more than the stamps, which
+    `_put_stamps_back` couldn't undo, or that record what the user set."""
+    from . import blender_panel
     objs = _stamped_objects(arm_obj)
     for obj in objs:
+        blender_panel.record_cloth_settings_set_by_script(obj)
         _put_own_flex_keys_back(obj)
         if obj.type == "MESH" and obj.get("vtmb_orig_co") is not None:
             _take_applied_transform(obj)
     return objs
+
+
+def is_export_running():
+    return bool(_has_written_files or _written_copy)
 
 
 @contextlib.contextmanager
@@ -3035,6 +3047,7 @@ def put_stamps_back_unless_written(arm_obj):
             _put_pins_of_garments_back()
         _garments_made_cloths.clear()
         _put_left_out_pins_back()
+        keep_records_of_cloth_settings(objs)
 
 
 @contextlib.contextmanager
@@ -3043,6 +3056,7 @@ def scene_stamps(source, arm_obj, dest):
     is a copy `arm_obj` wrote, they number that copy meanwhile. Once `dest` is written as a
     further copy, what `_export_actions` stamped for it is kept, and the scene describes the
     file it came from again."""
+    from . import blender_panel
     own = arm_obj.get("vtmb_source")
     m = None if same_file(own, source) else read_donor(source, arm_obj)
     is_copy = m is not None and is_own_copy(m)
@@ -3054,6 +3068,11 @@ def scene_stamps(source, arm_obj, dest):
     before = _stamps(arm_obj, objs)
     if is_copy:
         _show_stamps_of_copy(arm_obj, objs, _copy_name(m))
+        for obj in objs:
+            if RECORDED_GARMENTS_KEY in obj:
+                # The copy has other model numbers, and a garment may be newer than it.
+                obj[RECORDED_GARMENTS_KEY] = [str(obj.data.get(MODEL_ATTR))]
+            blender_panel.record_cloth_settings_set_by_script(obj)
     _written_copy.append(None)
     _garments_made_cloths.clear()
     try:
@@ -3074,6 +3093,7 @@ def scene_stamps(source, arm_obj, dest):
             forget_copies(arm_obj, [k for k, x in (arm_obj.get(COPIES_KEY) or {}).items()
                                     if k == name or same_file(x["path"], dest)])
             _keep_stamps_of_copy(arm_obj, before, after, name, written)
+        keep_records_of_cloth_settings(objs)
 
 
 def ignored_stale_models(m, source):
@@ -11944,6 +11964,28 @@ def _cloth_record(obj, nth):
                     *(math.nan if x is None else x for x in numbers)).hex())
 
 
+def cloth_settings(obj):
+    """{key: value} of the Cloth box and the settings of each cloth on `obj`."""
+    names = {"vtmb_cloth", "vtmb_cloth_flip", *CLOTH_SETTING_KEYS} - {MARKED_GROUP_KEY}
+    return {k: _plain(v) for k, v in obj.items() if re.sub(r"_[0-9]+$", "", k) in names}
+
+
+def names_of_garments(obj):
+    """The records and the numbers of the models by which a garment that a join brings to `obj`
+    is known."""
+    numbers = {*values_in_any_mode(obj.data, MODEL_ATTR)} - {0}
+    return [*map(str, numbers), *joined_cloth_records(obj)]
+
+
+def keep_records_of_cloth_settings(objs):
+    """Keeps the records of `objs` as they are, whatever their Cloth box and settings are now. An
+    export sets those of a joined garment too."""
+    for obj in objs:
+        if RECORDED_SETTINGS_KEY in obj:
+            obj[RECORDED_SETTINGS_KEY] = cloth_settings(obj)
+            obj[RECORDED_GARMENTS_KEY] = names_of_garments(obj)
+
+
 def _settings_in_record(obj, record):
     """({key: value or None} of the settings in `record`, under the first cloth's names, whether
     the Cloth box was ticked). The pin group is None where `obj` has none of that name."""
@@ -12026,6 +12068,7 @@ def put_cloth_record(obj, nth, vertices=None, left_out=(), record=None):
     for o in (obj, *sharers):
         o[CLOTH_RECORDS_KEY] = [record, *(
             x for x in o.get(CLOTH_RECORDS_KEY) or () if x != record and x in _cloth_records(me))]
+        o[RECORDED_SETTINGS_KEY], o[RECORDED_GARMENTS_KEY] = cloth_settings(o), names_of_garments(o)
 
 
 def _give_garments_recorded_settings(obj):
@@ -18635,6 +18678,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
     A `.vtx` with the right checksum that still cannot belong to the .mdl (`vtx_faults`) has no
     parameter: `ask_about_vtx_faults` asks, and with no answer nothing is written.
     """
+    from . import blender_panel
     from . import blender_scratch as scratch_mod
     if mismatched_vtx not in ("stop", "rewrite", "animations_only"):
         raise ValueError("mismatched_vtx=%r" % (mismatched_vtx,))
@@ -19776,6 +19820,7 @@ def _export_actions(context, arm_obj, source, dest, actions, scale=1.0,
             if (m.bodyparts[bi].models[mi].cloths and o.get("vtmb_cloth")
                     and not d.bodyparts[bi].kids[mi].extra.get("cloth")):
                 o["vtmb_cloth"], o[CLOTH_UNTICKED_KEY] = 0, 1
+                blender_panel.put_box_in_cloth_records(o)
         if mesh["new_meshes"]:
             widen_skin_table(d, arm_obj)
         mesh["unstamped"] = stamp_written(data, m, source, numbering, drops, cells,

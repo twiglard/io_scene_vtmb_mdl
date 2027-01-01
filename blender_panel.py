@@ -768,18 +768,19 @@ def _record_cloth_settings(setter, is_box=False):
     stay always."""
     @functools.wraps(setter)
     def set_and_record(obj, value):
+        record_cloth_settings_set_by_script(obj)
         setter(obj, value)
         if obj.type == "MESH" and obj.library is None and obj.data.library is None:
             blender_export.mark_as_cut_from_rigid_faces(obj)
             if is_box:
-                _put_box_in_cloth_records(obj)
+                put_box_in_cloth_records(obj)
                 _put_cloth_records(obj, _numbers_of_cloths(obj), True)
             else:
                 _put_cloth_records(obj, [_shown_cloth(obj)], False)
     return set_and_record
 
 
-def _put_box_in_cloth_records(obj):
+def put_box_in_cloth_records(obj):
     """Gives each record on the mesh of `obj` the state of its Cloth box. Where there are several,
     one with settings that no cloth of `obj` has stays as a joined garment's."""
     me, is_on = obj.data, _cloth_get(obj, CLOTH)
@@ -802,6 +803,43 @@ def _put_box_in_cloth_records(obj):
         own = [x for x in own if x in now]
     if blender_export.CLOTH_RECORDS_KEY in obj:
         obj[blender_export.CLOTH_RECORDS_KEY] = list(dict.fromkeys(own))
+
+
+def record_cloth_settings_set_by_script(obj):
+    """Records the Cloth box and settings of `obj` as the panel does where they were set without
+    it. A garment joined to `obj` since the last record keeps its own, since the script can have
+    run before the join."""
+    if (blender_export.RECORDED_SETTINGS_KEY not in obj or obj.type != "MESH"
+            or obj.library is not None or obj.data.library is not None):
+        return
+    was = blender_export._plain(obj[blender_export.RECORDED_SETTINGS_KEY])
+    now = blender_export.cloth_settings(obj)
+    if was == now:
+        return
+    blender_export.mark_as_cut_from_rigid_faces(obj)
+    numbers = _numbers_of_cloths(obj)
+    new_garments = set(blender_export.names_of_garments(obj)).difference(
+        obj[blender_export.RECORDED_GARMENTS_KEY])
+    if new_garments:
+        models = blender_export.values_in_any_mode(obj.data, blender_export.MODEL_ATTR)
+        kept = {vi for vi, number in enumerate(models) if str(number) in new_garments}.union(
+            *blender_export.joined_cloth_records(obj).values())
+        for nth in numbers:
+            blender_export.put_cloth_record(obj, nth, _vertices_of_cloth(obj, nth), kept)
+        records = {blender_export._cloth_record(obj, nth) for nth in numbers}
+        obj[blender_export.CLOTH_RECORDS_KEY] = [
+            x for x in obj[blender_export.CLOTH_RECORDS_KEY] if x in records]
+        return
+    changed = {k for k in was.keys() | now.keys() if was.get(k) != now.get(k)}
+    for nth in numbers:
+        if any(blender_scratch.cloth_mod.nth_cloth_name(name, nth) in changed for name in (
+                *blender_export.CLOTH_SETTING_KEYS, "vtmb_cloth_flip")):
+            _put_cloth_records(obj, [nth], False)
+    if CLOTH in changed:
+        put_box_in_cloth_records(obj)
+        _put_cloth_records(obj, numbers, True)
+    # Nothing was recorded where a setting is that of a cloth `obj` lacks.
+    blender_export.keep_records_of_cloth_settings([obj])
 
 
 def _vertices_joined_garments_keep(obj, nth):
@@ -840,6 +878,19 @@ def _put_cloth_records(obj, numbers, is_kept_on_joined):
         if unrecorded:
             blender_export.put_cloth_record(obj, nth, unrecorded, (),
                                             blender_export.RECORD_OF_UNTICKED_GARMENT)
+
+
+@bpy.app.handlers.persistent
+def record_cloth_settings_of_selected(_scene, depsgraph):
+    """Selecting an object to join it comes here first, and the join drops what a script set. The
+    join comes here too, so that what a script sets later is for the joined garments as well."""
+    if blender_export.is_export_running():
+        return
+    is_mesh_updated = depsgraph.id_type_updated("MESH")
+    for obj in bpy.context.view_layer.objects.selected:
+        record_cloth_settings_set_by_script(obj)
+        if is_mesh_updated and obj.mode == "OBJECT":
+            blender_export.keep_records_of_cloth_settings([obj])
 
 
 @bpy.app.handlers.persistent
@@ -4434,7 +4485,9 @@ def renew_own_uids(*_args):
 
 
 HANDLERS = (("depsgraph_update_post", sync_edited_events),
-            ("depsgraph_update_post", drop_new_copies_uids), ("save_pre", drop_copied_uids),
+            ("depsgraph_update_post", drop_new_copies_uids),
+            ("depsgraph_update_post", record_cloth_settings_of_selected),
+            ("save_pre", drop_copied_uids),
             ("save_pre", drop_unused_added_actions),
             ("save_post", restore_unused_added_actions),
             ("save_post_fail", restore_unused_added_actions), ("load_post", renew_own_uids),
