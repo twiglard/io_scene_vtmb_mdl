@@ -2330,6 +2330,13 @@ def _report_pins_with_vertex_taken_out(op, r):
 
 def _report_settings_of_joined_cloth(op, rows):
     for name, model in dict.fromkeys(rows):
+        if model is None:
+            op.report({"WARNING"}, "%s: a part of it has pins and is written rigid, since its "
+                                   "Cloth box was never ticked. It was added in Edit Mode, or "
+                                   "was an object of its own before a join. To have it "
+                                   "simulated, untick the box of %s and tick it again"
+                      % (name, name))
+            continue
         op.report({"WARNING"}, "%s: the object of model %r was joined into it, and a join drops "
                                "that object's Cloth settings, so the ones of its file are "
                                "written. If you changed any after the last export, set them on "

@@ -1242,16 +1242,18 @@ def numbers_of_cloths(obj):
         pins[nth] is not None and pins[nth].index in in_groups)] or [0]
 
 
-def vertices_joined_to_pins(obj, nth):
-    """The vertices that edges join to a pin of the `nth` cloth of `obj`, in any mode."""
+def pins_and_vertices_they_join(obj, nth, left_out=()):
+    """(the pins of the `nth` cloth of `obj` that aren't in `left_out`, those and the vertices that
+    edges join to them), in any mode."""
     me, pins = obj.data, _pin_group(obj, nth)
     bm = bmesh.from_edit_mesh(me) if me.is_editmode else bmesh.new()
     if not me.is_editmode:
         bm.from_mesh(me)
     weights = bm.verts.layers.deform.active
     left = [v for v in bm.verts if weights is not None and pins is not None
-            and pins.index in v[weights]]
+            and pins.index in v[weights] and v.index not in left_out]
     found = {v.index for v in left}
+    pinned = set(found)
     while left:
         v = left.pop()
         for other in [e.other_vert(v) for e in v.link_edges]:
@@ -1260,7 +1262,7 @@ def vertices_joined_to_pins(obj, nth):
                 left.append(other)
     if not me.is_editmode:
         bm.free()
-    return found
+    return pinned, found
 
 
 def cloth_parts(obj, stamps, unstamped=()):

@@ -130,11 +130,12 @@ both a pinned and a free vertex to move as cloth.
   A join drops the cloth settings of the object you join in. The export then gives that garment the
   ones its file has, and warns where they differ from those of the object it is joined to. Settings
   that you change in the panel stay on the garment's vertices too, so the garment has them after the
-  join, until you change them on the object it is joined to. They are lost with a linked mesh, and
-  where several objects use the garment's mesh with other settings each, which the export warns
-  about. A join made with an earlier version of the add-on has lost them too. Once an export without
-  a donor has written over the file, a garment joined back to its body gets the settings that the
-  body still has, and the export warns about that.
+  join. Settings that you change after the join go to the cloth the panel shows. That is the
+  object's own one, and with none, the garments whose pins are in its pin group. They are lost with
+  a linked mesh, and where several objects use the garment's mesh with other settings each, which
+  the export warns about. A join made with an earlier version of the add-on has lost them too. Once
+  an export without a donor has written over the file, a garment joined back to its body gets the
+  settings that the body still has, and the export warns about that.
 - A mesh can have up to 8 cloths, each with its own settings and pin group. A joined garment with
   other settings becomes one at the first export after the join, and *Show* then picks the cloth
   whose settings the panel has. A garment that a face joins to another, or that is one too many, is
@@ -143,8 +144,13 @@ both a pinned and a free vertex to move as cloth.
   rigid, unless a face or a merged vertex connects it to the imported cloth, which the export warns
   about. Two cloths made in Blender stay two when joined, each with its own settings and pins,
   unless their settings are the same, a face connects them, or the mesh has 8 cloths already. The
-  export warns about the last two. Joined into a mesh whose *Cloth* box you never ticked, one ticks
-  it.
+  export warns about the last two.
+- A join keeps what the *Cloth* box of each garment said. One with its box off is written rigid on
+  a mesh with it on, and one with its box on is simulated on a mesh with it off, whose box the
+  export then ticks. Clicking the box after the join counts for every garment on the mesh. A garment
+  that has pins and whose box you never ticked is written rigid, and the export warns about it. It
+  warns too about pinned vertices that you add in Edit Mode, until you untick the box and tick it
+  again.
 - Faces that the file draws rigidly stay rigid when you pin a vertex on them. To have them move,
   separate them from the cloth into an object of their own.
 

@@ -763,32 +763,82 @@ CLOTH_CAP = 8192                # counting group members is O(verts) and draw() 
 
 def _record_cloth_settings(setter, is_box=False):
     """`setter`, a property's, that also records the settings it changed on the vertices of the
-    cloth. The settings that a garment brought into a join stay when only the Cloth box is
-    clicked, and those of a joined garment's file stay always."""
+    cloth the panel shows. The Cloth box is that of every garment on the object, and a garment
+    that a join brought keeps its settings when it is clicked. Those of a joined garment's file
+    stay always."""
     @functools.wraps(setter)
     def set_and_record(obj, value):
         setter(obj, value)
         if obj.type == "MESH" and obj.library is None and obj.data.library is None:
             if is_box:
+                _put_box_in_cloth_records(obj)
                 _put_cloth_records(obj, _numbers_of_cloths(obj), True)
             else:
                 _put_cloth_records(obj, [_shown_cloth(obj)], False)
     return set_and_record
 
 
+def _put_box_in_cloth_records(obj):
+    """Gives each record on the mesh of `obj` the state of its Cloth box. Where there are several,
+    one with settings that no cloth of `obj` has stays as a joined garment's."""
+    me, is_on = obj.data, _cloth_get(obj, CLOTH)
+    own = list(obj.get(blender_export.CLOTH_RECORDS_KEY) or ())
+    at = len(blender_export.CLOTH_RECORD_PREFIX)
+    for name in blender_export._cloth_records(me) if me.users == 1 else ():
+        new = "%s%d%s" % (name[:at], int(name[at]) // 2 * 2 + is_on, name[at + 1:])
+        if name == blender_export.RECORD_OF_UNTICKED_GARMENT and is_on:
+            me.attributes.remove(me.attributes[name])
+            own = [x for x in own if x != name]
+        elif name not in (new, blender_export.RECORD_OF_SEVERAL_OBJECTS):
+            if new in me.attributes:
+                blender_export.put_cloth_record(obj, 0, {vi for vi, x in enumerate(
+                    blender_export.values_in_any_mode(me, name)) if x}, (), new)
+            else:
+                me.attributes[name].name = new
+            own = [new if x == name else x for x in own]
+    if len(blender_export._cloth_records(me)) > 1:
+        now = {blender_export._cloth_record(obj, nth) for nth in _numbers_of_cloths(obj)}
+        own = [x for x in own if x in now]
+    if blender_export.CLOTH_RECORDS_KEY in obj:
+        obj[blender_export.CLOTH_RECORDS_KEY] = list(dict.fromkeys(own))
+
+
+def _vertices_joined_garments_keep(obj, nth):
+    """The vertices of the garments joined to `obj` that aren't on its `nth` cloth as the panel
+    shows it: all of them where `obj` has a cloth of its own there, and otherwise those of the
+    garments that no pin or particle of that cloth is on."""
+    joined = blender_export.joined_cloth_records(obj).values()
+    if not joined:
+        return set()
+    every = set().union(*joined)
+    stamps = blender_export.values_in_any_mode(
+        obj.data, blender_scratch.cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
+    stamped = {vi for vi, stamp in enumerate(stamps) if stamp}
+    pinned = blender_scratch.pins_and_vertices_they_join(obj, nth)[0]
+    own_pins, held = blender_scratch.pins_and_vertices_they_join(obj, nth, every | stamped)
+    if held - own_pins or stamped - pinned - every:
+        return every
+    return set().union(*(vs for vs in joined if vs.isdisjoint(pinned | stamped)))
+
+
 def _put_cloth_records(obj, numbers, is_kept_on_joined):
     """Records the settings of the cloths `numbers` of `obj` on their vertices, but not on those of
-    a joined garment that has its file's settings, nor with `is_kept_on_joined` on one that has
-    a record of its own."""
+    a joined garment that has its file's settings, nor on one with a record of its own that the
+    panel doesn't show, or with `is_kept_on_joined` on any."""
     me = obj.data
     models = blender_export.values_in_any_mode(me, blender_export.MODEL_ATTR)
-    kept = (set().union(*blender_export.joined_cloth_records(obj).values()) if is_kept_on_joined
-            else set())
+    joined = set().union(*blender_export.joined_cloth_records(obj).values())
     for nth in numbers:
+        kept = joined if is_kept_on_joined else _vertices_joined_garments_keep(obj, nth)
         own = 0, me.get(blender_export.MODEL_ATTR), blender_export._model_of_settings(obj, nth)
         others = {vi for vi, number in enumerate(models) if number not in own}
         blender_export.put_cloth_record(obj, nth, _vertices_of_cloth(obj, nth), kept | (
             others and others - blender_export._recorded_vertices(obj)))
+        unrecorded = (others and not obj.get(CLOTH)
+                      and others - blender_export._recorded_vertices(obj))
+        if unrecorded:
+            blender_export.put_cloth_record(obj, nth, unrecorded, (),
+                                            blender_export.RECORD_OF_UNTICKED_GARMENT)
 
 
 @bpy.app.handlers.persistent
@@ -813,8 +863,7 @@ def record_cloth_settings_after_undo(*_args):
     obj = bpy.context.view_layer.objects.active
     names = obj.get(blender_export.CLOTH_RECORDS_KEY) if obj and obj.mode == "EDIT" else None
     if names and names[0] not in obj.data.attributes:
-        for nth in _numbers_of_cloths(obj):
-            blender_export.put_cloth_record(obj, nth, _vertices_of_cloth(obj, nth))
+        _put_cloth_records(obj, _numbers_of_cloths(obj), False)
 
 
 def _cloth_get(obj, key):
@@ -893,7 +942,7 @@ def _vertices_of_cloth(obj, nth):
     stamps = blender_export.values_in_any_mode(
         obj.data, blender_scratch.cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
     return {vi for vi, stamp in enumerate(stamps) if stamp} or (
-        blender_scratch.vertices_joined_to_pins(obj, nth))
+        blender_scratch.pins_and_vertices_they_join(obj, nth)[1])
 
 
 def _cloth_name(obj, name):
