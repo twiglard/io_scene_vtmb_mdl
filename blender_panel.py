@@ -1040,15 +1040,30 @@ def cloth_sigmas(obj):
     return (min(buf), max(buf), len(buf)) if buf else None
 
 
+def _settings_of_joined_garments(obj):
+    """`blender_export._settings_in_record`'s of each garment that a join brought to `obj`."""
+    own = obj.get(blender_export.CLOTH_RECORDS_KEY) or ()
+    return [blender_export._settings_in_record(obj, x)
+            for x in blender_export._cloth_records(obj.data)
+            if x not in own and x != blender_export.RECORD_OF_SEVERAL_OBJECTS]
+
+
 def _pin_count_inputs(obj, nth, pinned):
-    """What `blender_scratch.num_pinned_particles` reads, for comparison at the next redraw."""
+    """What the count of pins is made from, for comparison at the next redraw."""
     me = obj.data
+    groups = {settings["vtmb_cloth_pin_group"]
+              for settings, _is_box_on in _settings_of_joined_garments(obj)}
+    groups -= {None, _cloth_pin_group(obj)}
     in_file = map(obj.get, (
         "vtmb_orig_co", blender_export.HOME_UV_KEY,
         blender_scratch.cloth_mod.nth_cloth_name(blender_export.HOME_PARTICLE_KEY, nth)))
     marked_group = blender_scratch.cloth_mod.nth_cloth_name(blender_export.MARKED_GROUP_KEY, nth)
     return (nth, pinned, _cloth_pin_group(obj), obj.get(marked_group), len(me.polygons),
+            len(me.edges), len(_numbers_of_cloths(obj)),
             me.get(blender_export.MODEL_ATTR),
+            {k: v for k, v in obj.items()
+             if k.startswith("vtmb_cloth") and isinstance(v, (int, float, str))},
+            [(x, blender_export._vertices_in_group(obj, x)) for x in sorted(groups)],
             [bytes(memoryview(x)) if x else None for x in in_file],
             [(att.name, blender_export._read_attribute(att)[2].tobytes()) for att in me.attributes
              if att.name.startswith(("vtmb_", "position", ".corner_vert"))
@@ -1060,29 +1075,35 @@ _last_pin_count = [None, None]
 
 
 def cloth_pins(obj):
-    """(the particles pinned, those and the vertices that pin nothing, the pins with a vertex
-    taken out of the group), (None, vertices, 0) on a mesh over CLOTH_CAP or in Edit Mode, or
-    None where the object has no such group."""
+    """(the particles that the next export pins, those and the vertices that pin nothing, the pins
+    with a vertex taken out of the group, those on joined garments that get a cloth of their own),
+    (None, vertices, 0, 0) on a mesh over CLOTH_CAP or in Edit Mode, or None where the object has
+    no such group."""
     me = obj.data
     if obj.vertex_groups.get(_cloth_pin_group(obj)) is None:
         return None
     if len(me.vertices) > CLOTH_CAP or obj.mode == "EDIT":
-        return None, len(me.vertices), 0
+        return None, len(me.vertices), 0, 0
     nth = _shown_cloth(obj)
     pinned = blender_scratch._pinned_vertices(obj, nth)
     inputs = _pin_count_inputs(obj, nth, pinned)
     if _last_pin_count[0] != inputs:
-        _last_pin_count[:] = inputs, blender_scratch.num_pinned_particles(obj, nth, pinned)
-    n, num_taken_out = _last_pin_count[1]
-    on_it = _vertices_of_cloth(obj, nth)
-    num_free = len(me.vertices) - len(pinned) if on_it is None else len(on_it - pinned)
-    return n, n + num_free, num_taken_out
+        left_out, leaving = blender_export.pins_left_out_of_cloth(obj, nth, pinned)
+        on_it = _vertices_of_cloth(obj, nth)
+        _last_pin_count[:] = inputs, (
+            *blender_scratch.num_pinned_particles(obj, nth, pinned, left_out),
+            blender_scratch.num_pinned_particles(obj, nth, pinned, pinned - leaving)[0],
+            len(me.vertices) - len(pinned) if on_it is None else len(on_it - pinned))
+    n, num_taken_out, num_leaving, num_free = _last_pin_count[1]
+    return n, n + num_free, num_taken_out, num_leaving
 
 
 def draw_cloth(lay, obj):
     lay.prop(obj, "vtmb_cloth_on")
     if CLOTH in obj and not obj[CLOTH]:
-        lay.label(text="no cloth written; an imported model's cloth object is removed")
+        lay.label(text="the export writes the cloth of a joined garment that had its box ticked"
+                  if any(is_box_on for _settings, is_box_on in _settings_of_joined_garments(obj))
+                  else "no cloth written; an imported model's cloth object is removed")
     if not obj.get(CLOTH):
         return
     _drawn_cloth_numbers[:] = _cloth_numbers_key(obj), blender_scratch.numbers_of_cloths(obj)
@@ -1128,6 +1149,9 @@ def draw_cloth(lay, obj):
     elif pins[0] is None:
         lay.label(text="%r is not counted in Edit Mode" % group if obj.mode == "EDIT" else
                   "%r is not counted on a mesh over %d vertices" % (group, CLOTH_CAP))
+    elif pins[0] == 0 and blender_scratch._pinned_vertices(obj, _shown_cloth(obj)):
+        lay.label(text="%r pins nothing that moves, so this cloth isn't written" % group,
+                  icon="ERROR")
     elif pins[0] == 0:
         lay.label(text="%r is empty -- every particle would be free" % group, icon="ERROR")
     elif pins[0] == pins[1]:
@@ -1140,6 +1164,8 @@ def draw_cloth(lay, obj):
                       icon="ERROR")
             lay.label(text="a pin's vertices can lie up to 0.1 units apart")
         lay.label(text="a changed pin set regenerates the springs and the mass split")
+    if pins and pins[3]:
+        lay.label(text="%d more on joined garments, which get a cloth each at the export" % pins[3])
 
 
 class VTMB_PT_cloth(bpy.types.Panel):

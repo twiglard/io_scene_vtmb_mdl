@@ -124,7 +124,8 @@ that the old head's are written.
 
 *VTMB cloth*, in the *Object properties* of a mesh, has the *Cloth* box, a preset with its numbers,
 and the *Pin group*, the vertex group that holds the cloth to its bones. A part of the mesh needs
-both a pinned and a free vertex to move as cloth.
+both a pinned and a free vertex to move as cloth. The panel counts the pins that the next export
+writes in the cloth shown, and names those on joined garments, which get a cloth each.
 
 - An import puts every vertex of a pin into the group. A pin can have several vertices, up to 0.1
   units apart, and holds while any of them is in the group. To free it, take them all out: select

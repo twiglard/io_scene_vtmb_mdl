@@ -1327,11 +1327,12 @@ def particles_of_joined_pins(obj, nth, stamps, pinned, place):
     return {vi: stamp_of.get(at, at) for vi, at in out.items()}
 
 
-def num_pinned_particles(obj, nth, pinned):
-    """(how many particles of the `nth` cloth its pin group's vertices `pinned` are on, how many
-    of those have another vertex that was in the group at the import or the last export in place
-    and no longer is). Vertices at one place are on one particle, and so are those the file has
-    on one. Those a join brought from another model go by `particles_of_joined_pins`."""
+def num_pinned_particles(obj, nth, pinned, left_out=()):
+    """(how many particles of the `nth` cloth its pin group's vertices `pinned` without `left_out`
+    are on, how many of those have another vertex that was in the group at the import or the last
+    export in place and no longer is). Vertices at one place are on one particle, and so are those
+    the file has on one. Those a join brought from another model go by
+    `particles_of_joined_pins`."""
     own, stamps = cloth_mod.nth_cloth_name(PIN_GROUP, nth), _stamps_of_file_vertices(obj, nth)
     # The marks say nothing of a group chosen after they were made.
     marked, group = (str(obj.get(cloth_mod.nth_cloth_name(key, nth)) or own)
@@ -1347,7 +1348,7 @@ def num_pinned_particles(obj, nth, pinned):
     for vi, place in places.items():
         of[vi] = particle_at.setdefault(
             place, joined.get(vi) or stamps and stamps[vi] or place)
-    particles = {of[vi] for vi in pinned}
+    particles = {of[vi] for vi in pinned.difference(left_out)}
     return len(particles), len(particles & {of[vi] for vi in taken_out})
 
 
