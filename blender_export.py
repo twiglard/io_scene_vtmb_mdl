@@ -12952,7 +12952,7 @@ def cloth_edits(m, source, d, rebuilt=None, kept=()):
              "why": None, "scale": None, "sigma": None, "slack": None, "moved": 0,
              "springs": 0, "flattens": False, "sigma_edges": 0,
              "flips": [], "flips_other": [], "num_flips_on_others": 0,
-             "pins": None, "pins_why": None,
+             "pins": None, "pins_on_rigid_faces": 0, "pins_why": None,
              "repin": False, "scene": None, "nth": 0, "index": 0,
              "rebuilt": (bi, mi) in (rebuilt or {}), "kept": (bi, mi) in kept,
              "unmatched": False, "unpinned": 0}
@@ -13064,6 +13064,9 @@ def _edits_of_cloth(e, obj, cl, slot, ident):
     e["flips"], e["flips_other"] = cloth_flip_moves(cl, offsets, flips, col)
     e["num_flips_on_others"] = num_flips_on_other_cloths(cl, offsets, vertex, flips, col)
     e["pins"] = cloth_pin_set(obj, pv_b, npart, nth)
+    if e["pins"] is not None and e["pins"][1]:
+        e["pins_on_rigid_faces"] = len(
+            scratch_mod.vertices_on_rigid_faces(obj.data).intersection(e["pins"][1]))
     if e["pins"] is not None and e["pins"][0] != set(range(nfix)):
         e["pins_why"] = cloth_pin_why(cl, e["pins"][0], npart)
         e["repin"] = e["pins_why"] is None

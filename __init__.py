@@ -2358,7 +2358,9 @@ def _report_ignored_pins(op, r):
             op.report({"WARNING"}, "%s: %d of the vertices in its pin group are on faces that the "
                                    "file draws rigidly, and these stay rigid. To have them "
                                    "simulated, separate them from the cloth into an object of "
-                                   "their own" % (name, num))
+                                   "their own. A garment cut from such faces can be joined again "
+                                   "once you have unticked its Cloth box and ticked it"
+                      % (name, num))
 
 
 def _report_vertices_joined_by_face(op, r):
@@ -3876,7 +3878,9 @@ class EXPORT_OT_vtmb_mdl(_ReportsToCaller, bpy.types.Operator, ExportHelper):
                             "%s: the pin group names a different set of particles than "
                             "the file pins, and %s -- the file's own pins stay"
                             % (name, e["pins_why"]))
-            if e["pins"] is not None and e["pins"][1]:
+            num_rigid = e["pins_on_rigid_faces"]
+            _report_ignored_pins(self, {"ignored_pins": [(name, num_rigid)]})
+            if e["pins"] is not None and len(e["pins"][1]) > num_rigid:
                 self.report({"WARNING"},
                             "%s: %d vertex(es) of the pin group anchor no cloth particle "
                             "and are ignored -- %s"
