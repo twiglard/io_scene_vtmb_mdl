@@ -158,7 +158,8 @@ writes in the cloth shown, and names those on joined garments, which get a cloth
   warns too about pinned vertices that you add in Edit Mode, until you untick the box and tick it
   again.
 - Faces that the file draws rigidly stay rigid when you pin a vertex on them. To have them move,
-  separate them from the cloth into an object of their own.
+  separate them from the cloth into an object of their own. To join them to the body again as
+  cloth, untick their object's *Cloth* box and tick it first.
 
 ### Bone sets
 

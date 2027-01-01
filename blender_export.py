@@ -66,7 +66,8 @@ ANGLES_ATTR = "vtmb_corner_angles"
 LEFT_OUT_ANGLE = -32768
 # On a mesh whose faces the import shaded smooth. Earlier imports left them flat.
 SMOOTH_KEY = "vtmb_smooth"
-# 1 on a vertex an edit added before an export in place, whose normal and UV are the scene's.
+# 1 on a vertex an edit added before an export in place, whose normal and UV are the scene's, and 2
+# on one that came from faces that a file draws rigidly, as in a part cut from another body.
 ADDED_ATTR = "vtmb_added"
 # Against the import stash an untouched bone compares exactly -- until an edit happens.
 # Leaving Edit Mode recomposes every bone from head/tail/roll, and that reaches bones the
@@ -152,6 +153,9 @@ CLOTH_RECORD_PREFIX = "vtmb_cloth_set"
 RECORD_OF_SEVERAL_OBJECTS = CLOTH_RECORD_PREFIX + "_of_several_objects"
 # The record of a joined garment whose box was unticked after the join, with its file's settings.
 RECORD_OF_UNTICKED_GARMENT = CLOTH_RECORD_PREFIX + "0" * 49
+# On each vertex of an object whose Cloth box was ticked when it had nothing but faces that the file
+# draws rigidly, 1.
+CUT_ATTR = "vtmb_cloth_cut"
 # On an object, the names of the records that hold its own settings.
 CLOTH_RECORDS_KEY = "vtmb_cloth_records"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
@@ -4353,7 +4357,10 @@ def _restamp(obj, w, mo, unit, runs, dropped, wrote, objs, first, matrix, digest
                          if b is not None and b not in originals)
         if added and me.attributes.get(ADDED_ATTR) is None:
             me.attributes.new(ADDED_ATTR, "INT", "POINT")
-        _set_points(me, ADDED_ATTR, "value", 1, added, [[1]])
+        rigid = scratch_mod.vertices_on_rigid_faces(me) if added else ()
+        was_added = scratch_mod._point_ints(me, ADDED_ATTR) if added else ()
+        _set_points(me, ADDED_ATTR, "value", 1, {
+            b: was_added[b] or 1 + (b in rigid) for b in added}, [[0], [1], [2]])
     if rows is not None:
         obj["vtmb_meshes"] = rows
         gone = {int(spec[k][0]) for k in dropped if k < len(spec)}
@@ -11269,6 +11276,15 @@ def _particles_of_joined_vertices(obj, stamps, vertex, place, stamped_at, nth, p
     return out
 
 
+def _vertices_at_home(obj):
+    """The vertices of `obj` that are the file's own and stand where the file has them."""
+    from . import blender_scratch as scratch_mod
+    home, vertices = obj.get("vtmb_orig_co"), obj.data.vertices
+    return {vi for j, vi in (scratch_mod.identity_map(obj, obj.data) or {}).items()
+            if (j + 1) * 3 <= len(home) and max(abs(a - b) for a, b in zip(
+                vertices[vi].co, home[j * 3:j * 3 + 3])) <= scratch_mod.HOME_TOL}
+
+
 def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     """The cloth object the scene's Cloth box asks for, put on a written model that has none.
 
@@ -11314,9 +11330,13 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
     # some of those at a pin's.
     pin_places = set(place[vi] for vi in members)
     not_free = {0, None, *(stamps[vi] for vi in members if stamps)}
-    free_at = _find_by_position({
-        place[vi]: stamps[vi] for vi in vertex
-        if stamps and stamps[vi] not in not_free and place[vi] not in pin_places})
+    places_of_free = {place[vi]: stamps[vi] for vi in vertex if stamps
+                      and stamps[vi] not in not_free and place[vi] not in pin_places}
+    free_at = _find_by_position(places_of_free)
+    # An export in place can have written a garment that touches the body, which isn't bound there.
+    at_home = _vertices_at_home(obj) if places_of_free else set()
+    free_in_file_at = _find_by_position({
+        place[vi]: True for vi in at_home if place[vi] in places_of_free and stamps[vi]})
     on_cloth = scratch_mod.vertices_on_any_cloth(obj)
     stamped_at = _find_by_position({place[vi]: stamps[vi] for vi in vertex
                                     if stamps and stamps[vi]})
@@ -11330,7 +11350,8 @@ def author_cloth(d, bi, mi, obj, origins, tris, scale=1.0, nth=0):
             return joined[vi]
         if stamp is None:
             return stamped_at(place[vi]) or place[vi]
-        if stamp == 0 and vi not in on_cloth:
+        if stamp == 0 and vi not in on_cloth and not (
+                vi in at_home and free_in_file_at(place[vi])):
             stamp = free_at(place[vi]) or 0
         return stamp or ("rigid",) + place[vi]
 
@@ -12152,6 +12173,62 @@ def _has_settings_of_record(obj, nth, record, vertices):
         _numbers_in_record(obj, record) == _numbers_in_record(obj, _cloth_record(obj, nth)))
 
 
+def mark_as_cut_from_rigid_faces(obj):
+    """Puts `CUT_ATTR` on the mesh of `obj` where it has faces that the file draws rigidly and no
+    vertex of a cloth and its Cloth box is on, and takes it off where the box is off. A join
+    keeps it."""
+    me, is_on = obj.data, bool(obj.get("vtmb_cloth"))
+    if (FACE_ATTR not in me.attributes or (CUT_ATTR in me.attributes) == is_on
+            or any(any(values_in_any_mode(me, name)) for name in _particle_attributes(me))):
+        return
+    if not is_on:
+        me.attributes.remove(me.attributes[CUT_ATTR])
+        return
+    me.attributes.new(CUT_ATTR, "BOOLEAN", "POINT")
+    if me.is_editmode:
+        verts = bmesh.from_edit_mesh(me).verts
+        layer = verts.layers.bool[CUT_ATTR]
+        for v in verts:
+            v[layer] = True
+    else:
+        me.attributes[CUT_ATTR].data.foreach_set("value", [True] * len(me.vertices))
+
+
+def _garments_cut_from_rigid_faces(obj):
+    """The vertices of each part of `obj` that `mark_as_cut_from_rigid_faces` marked before a join
+    and that the file draws rigidly, with a pin and a free vertex. No face joins it to anything
+    else. A part can lie in the hole that it was cut from."""
+    from . import blender_scratch as scratch_mod
+    me = obj.data
+    marked = {vi for vi, x in enumerate(scratch_mod._point_ints(me, CUT_ATTR) or ()) if x}
+    marked = marked & scratch_mod.vertices_on_rigid_faces(me) if marked else marked
+    for name in _particle_attributes(me) if marked else ():
+        marked -= {vi for vi, x in enumerate(scratch_mod._point_ints(me, name)) if x}
+    if not marked:
+        return marked
+    groups = {_settings_in_record(obj, name)[0]["vtmb_cloth_pin_group"]
+              for name in _cloth_records(me) if name != RECORD_OF_SEVERAL_OBJECTS}
+    pinned = set().union(*(_vertices_in_group(obj, name) for name in groups - {None}), *(
+        scratch_mod._pinned_vertices(obj, nth) for nth in scratch_mod.numbers_of_cloths(obj)))
+    cut = set().union(*(part for part in scratch_mod._connected_parts(
+        me, range(len(me.vertices)), False) if part <= marked))
+    return set().union(*(part for part in scratch_mod._connected_parts(me, cut, True)
+                         if not part.isdisjoint(pinned) and not part <= pinned))
+
+
+def _mark_garments_cut_from_rigid_faces(obj):
+    """Marks `_garments_cut_from_rigid_faces` as made in Blender, so that they are simulated."""
+    me, cut = obj.data, _garments_cut_from_rigid_faces(obj)
+    if not cut:
+        return
+    if ADDED_ATTR not in me.attributes:
+        me.attributes.new(ADDED_ATTR, "INT", "POINT")
+    _set_points(me, ADDED_ATTR, "value", 1, dict.fromkeys(cut, 0), [[1]])
+    for p, x in zip(me.polygons, me.attributes[FACE_ATTR].data):
+        if cut.issuperset(p.vertices):
+            x.value = 0
+
+
 def _garments_made_here(obj):
     """[(`_cloth_record`, its pins, its vertices)] of each garment that was made in Blender, had
     its Cloth box ticked and was joined to `obj`: the parts with a pin and a free vertex that no
@@ -12161,7 +12238,7 @@ def _garments_made_here(obj):
     records.pop(RECORD_OF_SEVERAL_OBJECTS, None)
     if not records:
         return out
-    of_file = scratch_mod.vertices_on_rigid_faces(me)
+    of_file = scratch_mod.vertices_on_rigid_faces(me) - _garments_cut_from_rigid_faces(obj)
     for nth in itertools.count():
         stamps = scratch_mod._point_ints(
             me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
@@ -12253,6 +12330,7 @@ def give_joined_garments_own_cloths(objs, m=None):
         if obj.library is not None or me.library is not None or _mesh_sharers(obj):
             continue
         garments, moves, sigma_args = [], [], []
+        _mark_garments_cut_from_rigid_faces(obj)
         if _leave_out_garments_with_box_off(obj):
             rows.append((obj.name, None))
         _give_garments_made_here_own_cloths(obj, moves)
@@ -12293,6 +12371,8 @@ def pins_left_out_of_cloth(obj, nth, pinned):
         [None] * len(me.vertices) if leaving else None)
     if not stamps:
         return out, leaving
+    cut = _garments_cut_from_rigid_faces(obj)
+    stamps = [None if vi in cut else x for vi, x in enumerate(stamps)] if cut else stamps
     numbers = scratch_mod._point_ints(me, MODEL_ATTR) or [0] * len(me.vertices)
     raw = scratch_mod._point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
     joined = scratch_mod.vertices_of_other_models(me) if raw else ()

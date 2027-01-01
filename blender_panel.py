@@ -770,6 +770,7 @@ def _record_cloth_settings(setter, is_box=False):
     def set_and_record(obj, value):
         setter(obj, value)
         if obj.type == "MESH" and obj.library is None and obj.data.library is None:
+            blender_export.mark_as_cut_from_rigid_faces(obj)
             if is_box:
                 _put_box_in_cloth_records(obj)
                 _put_cloth_records(obj, _numbers_of_cloths(obj), True)

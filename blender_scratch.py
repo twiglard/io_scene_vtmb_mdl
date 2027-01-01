@@ -1072,8 +1072,8 @@ def _connected_parts(me, vertices, is_by_place):
 
 def _vertices_off_file_cloth(me, unstamped):
     """The vertices of each connected part made only of those in `unstamped` and those an export
-    marked as added, with none on the file's cloth. All of them on a mesh that has no vertex of
-    that cloth, as one separated from it."""
+    marked with 1 in `ADDED_ATTR`, with none on the file's cloth. All of them on a mesh that has
+    no vertex of that cloth, as one separated from it."""
     on_cloth, nth = set(), 0
     while (stamps := _point_ints(
             me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))) is not None:
@@ -1081,7 +1081,7 @@ def _vertices_off_file_cloth(me, unstamped):
         nth += 1
     if not on_cloth:
         return set(range(len(me.vertices)))
-    marked = {vi for vi, x in enumerate(_point_ints(me, export_mod.ADDED_ATTR) or ()) if x}
+    marked = {vi for vi, x in enumerate(_point_ints(me, export_mod.ADDED_ATTR) or ()) if x == 1}
     added = (unstamped | marked) - on_cloth
     if not added:
         return added
