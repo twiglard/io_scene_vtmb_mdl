@@ -1058,14 +1058,21 @@ def _pin_count_inputs(obj, nth, pinned):
         "vtmb_orig_co", blender_export.HOME_UV_KEY,
         blender_scratch.cloth_mod.nth_cloth_name(blender_export.HOME_PARTICLE_KEY, nth)))
     marked_group = blender_scratch.cloth_mod.nth_cloth_name(blender_export.MARKED_GROUP_KEY, nth)
+    # The settings say which joined garment gets a cloth, and nothing on a mesh without one.
+    has_joined = bool(blender_export.joined_cloth_records(obj) or {
+        *(blender_scratch._point_ints(me, blender_export.MODEL_ATTR) or ())}
+                      - {0, me.get(blender_export.MODEL_ATTR)})
     return (nth, pinned, _cloth_pin_group(obj), obj.get(marked_group), len(me.polygons),
             len(me.edges), len(_numbers_of_cloths(obj)),
-            me.get(blender_export.MODEL_ATTR),
-            {k: v for k, v in obj.items()
-             if k.startswith("vtmb_cloth") and isinstance(v, (int, float, str))},
+            me.get(blender_export.MODEL_ATTR), bool(obj.get(CLOTH)), {
+                k: v for k, v in obj.items() if has_joined and k.startswith("vtmb_cloth")
+                and isinstance(v, (int, float, str))},
             [(x, blender_export._vertices_in_group(obj, x)) for x in sorted(groups)],
             [bytes(memoryview(x)) if x else None for x in in_file],
-            [(att.name, blender_export._read_attribute(att)[2].tobytes()) for att in me.attributes
+            # The name of a record holds the settings.
+            [(att.name if has_joined or not att.name.startswith(blender_export.CLOTH_RECORD_PREFIX)
+              else "", blender_export._read_attribute(att)[2].tobytes())
+             for att in me.attributes
              if att.name.startswith(("vtmb_", "position", ".corner_vert"))
              and att.data_type in blender_export._ATTRIBUTE_FIELDS])
 
