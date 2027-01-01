@@ -160,8 +160,8 @@ CUT_ATTR = "vtmb_cloth_cut"
 CLOTH_RECORDS_KEY = "vtmb_cloth_records"
 # On an object with such records, its `cloth_settings` and `names_of_garments` as of the last one. A
 # script that sets a property, or an export that unticks the box, records nothing.
-RECORDED_SETTINGS_KEY = "vtmb_recorded_settings"
-RECORDED_GARMENTS_KEY = "vtmb_recorded_garments"
+RECORDED_SETTINGS_KEY = "vtmb_cloth_recorded_settings"
+RECORDED_GARMENTS_KEY = "vtmb_cloth_recorded_garments"
 # On the armature, {`_copy_name`: where it was written, what differs there} for each copy an
 # export wrote elsewhere since the file the armature came from was last written.
 COPIES_KEY = "vtmb_copies"
