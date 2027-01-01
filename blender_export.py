@@ -4530,7 +4530,7 @@ def _add_missing_cloth_settings(obj, of_file, nth, own):
         for key, value in of_file.items():
             if key not in obj and not (has_preset and key in (scale, slack)):
                 obj[key] = value
-    return own.isdisjoint(_recorded_vertices(obj)) and all(
+    return _recorded_vertices(obj).isdisjoint(own) and all(
         obj.get(key) == of_file.get(key) for key in (preset, scale, slack, sigma))
 
 
