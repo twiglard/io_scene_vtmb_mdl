@@ -640,8 +640,6 @@ def _alpha_of_tga(data):
 
 def _alpha_of_import(img, content):
     """`_alpha_in_file` of the `.tth` or `.tga` that the import read `img` from, or None."""
-    import numpy as np
-
     source = (img.get("vtmb_alpha_source") or img.get("vtmb_source")
               or bpy.path.abspath(img.filepath))
 
@@ -655,14 +653,39 @@ def _alpha_of_import(img, content):
         return _alpha_of_tga(data) if data else None
     if content is None or not source.endswith(".tth"):
         return None
+    return _alpha_of_tth(read(source), read(source[:-1] + "z"))
+
+
+def _alpha_of_tth(head, body):
+    """`_alpha_in_file` of the `.tth` and the `.ttz` whose bytes are these, or None."""
+    import numpy as np
 
     try:
-        t = tth.Tth(read(source))
-        _level, w, h, mip = t.top_mip(read(source[:-1] + "z"))
+        t = tth.Tth(head)
+        _level, w, h, mip = t.top_mip(body)
         rgba = np.frombuffer(tth.decode(w, h, t.format, mip), np.uint8)
     except (TypeError, ValueError, zlib.error, struct.error):
         return None
     return w, h, rgba[3::4].reshape(h, w)[::-1].ravel().astype(np.float32) / 255.0
+
+
+def _texture_with_lost_alpha(img, content):
+    """The game's `.tth` with the name of the `.tga` that `img` is from, where that `.tth` has an
+    alpha channel and Blender wrote the `.tga`, an opaque one, or None. A scene of an older addon
+    has no `vtmb_alpha_source`."""
+    path = bpy.path.abspath(img.filepath).replace("\\", "/")
+    data = _bytes_at(path) if path.lower().endswith(".tga") else None
+    rel = path.lower().rpartition("/%s/" % paths.MATERIALS_DIR)[2][:-4]
+    # Blender saves run-length encoded (type 10), and with 24 bits what had no alpha channel.
+    if (content is None or rel == path.lower()[:-4] or not data or len(data) < 18
+            or data[2] != 10 or data[16] != 32 or b"TRUEVISION-XFILE" not in data[-26:]):
+        return None
+    rel = "%s/%s" % (paths.MATERIALS_DIR, rel)
+    lost = _alpha_of_tth(content.read(rel + ".tth"), content.read(rel + ".ttz"))
+    now = _alpha_of_tga(data)
+    if lost is None or now is None or (lost[2] == 1.0).all() or (now[2] != 1.0).any():
+        return None
+    return content.where(rel + ".tth")
 
 
 def _dropped_alpha(img, content):
@@ -686,7 +709,11 @@ def _dropped_alpha(img, content):
                           "put the original file back to have it written"
                           % source.replace("\\", "/"))
     if (alpha == 1.0).all():
-        return None, ""
+        lost = None if source else _texture_with_lost_alpha(img, content)
+        return None, ("is opaque, since Image > Save wrote %s without the alpha channel that %s "
+                      "has: put the original file back to have it written"
+                      % (bpy.path.abspath(img.filepath).replace("\\", "/"),
+                         lost.replace("\\", "/"))) if lost else ""
     if (w, h) != size:
         return None, ("is opaque, since its alpha channel is %dx%d and the image is %dx%d"
                       % (w, h, *size))
