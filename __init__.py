@@ -227,9 +227,20 @@ def _lid_targets_text(name, has_lids):
 
 
 def _report_lid_targets_of_joined_head(op, rows):
-    for name, model in rows:
-        op.report({"INFO"}, "%s: its eyelids are those of model %r now, so that model's Upper aim "
-                            "and Lower aim are written" % (name, model))
+    for name, model, is_found in rows:
+        if model is not None:
+            op.report({"INFO"}, "%s: its eyelids are those of model %r now, so that model's Upper "
+                                "aim and Lower aim are written" % (name, model))
+        elif is_found:
+            op.report({"INFO"}, "%s: its eyelids are those of a joined mesh now, so the Upper aim "
+                                "and Lower aim are written that the windows of their shape keys "
+                                "give" % name)
+        else:
+            op.report({"WARNING"}, "%s: its eyelids are those of a joined mesh now, and neither a "
+                                   "file nor a shape key here says where that model's lids meet. "
+                                   "The Upper aim and Lower aim written are still those of the "
+                                   "old head. To change them, type others in the VTMB eyeball "
+                                   "panel" % name)
 
 
 def _record_only_text(names):

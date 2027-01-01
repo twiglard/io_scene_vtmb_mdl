@@ -14036,13 +14036,15 @@ IMPORTED_LID_TARGETS_KEY = "vtmb_eyeball_imported_targets"
 
 
 def _num_lid_vertices(obj, models, lids):
-    """{`MODEL_ATTR`: how many vertices of `obj` with it the flexes `lids` move}, by the file of
-    each model in `models`, `_models_by_number`'s, and by the shape keys for any other. The flexes
-    of 24 shipped eyes also move the mesh that draws the eyeball, which is left out."""
+    """{`MODEL_ATTR`, or None for an own model without one: how many vertices of `obj` with it the
+    flexes `lids` move}, by the file of each model in `models`, `_models_by_number`'s, and by the
+    shape keys for any other. The flexes of 24 shipped eyes also move the mesh that draws the
+    eyeball, which is left out."""
     from . import blender_scratch as scratch_mod
     own, others = vertices_by_model(obj)
     tags, out = scratch_mod._point_ints(obj.data, "vtmb_orig"), collections.Counter()
-    for number, vertices in ((obj.data.get(MODEL_ATTR) or 0, own), *others.items()):
+    eye_slots = {int(slot) for slot, _i in obj.get("vtmb_eye_slots") or ()}
+    for number, vertices in ((obj.data.get(MODEL_ATTR) or None, own), *others.items()):
         if number in models:
             meshes = models[number][1].meshes
             starts = itertools.accumulate((x.numvertices for x in meshes), initial=0)
@@ -14050,53 +14052,97 @@ def _num_lid_vertices(obj, models, lids):
                      for f in x.flexes if f.name in lids for v in f.verts}
             out[number] += sum(tags[vi] in moved for vi in vertices)
         elif vertices and has_shape_keys(obj):
-            base = [tuple(v.co) for v in obj.data.shape_keys.key_blocks[0].data]
-            for name, (flexdesc, _targets) in stamped_flex_keys(obj).items():
-                kb = obj.data.shape_keys.key_blocks.get(name)
-                if kb is not None and str(flexdesc) in lids:
-                    now = key_coordinates(obj, kb, base)
-                    out[number] += sum(tuple(now[vi]) != base[vi] for vi in vertices)
+            vertices = vertices & {vi for p in obj.data.polygons
+                                   if p.material_index not in eye_slots for vi in p.vertices}
+            for _name, _row, moved in _lid_keys(obj, lids):
+                out[number] += len(moved & vertices)
     return +out
+
+
+def _lid_keys(obj, lids):
+    """[(name, `_flex_rows` row, the vertices it moves)] of the shape keys with a flex of `lids`."""
+    blocks, out = obj.data.shape_keys.key_blocks, []
+    base = [tuple(v.co) for v in blocks[0].data]
+    for name, row in _flex_rows(stamped_flex_keys(obj)).items():
+        if name in blocks and row[0] in lids:
+            now = key_coordinates(obj, blocks[name], base)
+            out.append((name, row, {vi for vi, co in enumerate(base) if tuple(now[vi]) != co}))
+    return out
+
+
+def _lid_targets_of_keys(obj, number, lids):
+    """The Upper aim and Lower aim in one tuple that the windows of the lids' shape keys give for
+    the vertices whose `MODEL_ATTR` is `number`, or None where a window can be another model's. One
+    that the user set isn't.
+    In all 376 shipped eyes whose lids have flexes, a lid's two windows are
+    (-11, -10, aim 0, aim 1) and (aim 1, aim 2, 10, 11)."""
+    from . import blender_panel
+    vertices = vertices_by_model(obj)[1].get(number)
+    if not vertices or not has_shape_keys(obj):
+        return None
+    out = []
+    unsure = {*_unsure_flexes(obj).get("unread", ())} - {*obj.get(blender_panel.FLEX_AUTHORED, ())}
+    keys = [(name, row) for name, row, moved in _lid_keys(obj, lids) if moved & vertices]
+    for lid in lids:
+        windows = sorted({row[1] for _name, row in keys if row[0] == lid})
+        if len(windows) != 2 or windows[0][3] != windows[1][0] or any(
+                name in unsure for name, _row in keys):
+            return None
+        out += [*windows[0][2:], windows[1][1]]
+    return tuple(out)
 
 
 def give_eyes_lid_targets_of_joined_head(arm_obj, objs, m=None):
     """Gives each eyeball whose mesh has only another model's eyelids that model's Upper aim and
     Lower aim, unless the user changed the eyeball's. They are the heights where the ranges of a
-    lid's two flexes meet, so they go with the lid's vertices. Answers [(eyeball empty, model
-    name)]. `m` is the donor. Runs before the vertices get the numbers of the file written."""
-    from . import blender_scratch as scratch_mod
+    lid's two flexes meet, so they go with the lid's vertices. Without that model's file, the
+    windows of the shape keys give them, if they are known. Answers [(eyeball empty, model name or
+    None, whether the aims were found)]. `m` is the donor. Runs after `attach_joined_flex_keys`
+    and before the vertices get the numbers of the file written."""
+    eyes_by_model = {model: [eye for eye in eyes if eye.library is None
+                             and any(eye.get("vtmb_eyeball_lidflexes") or ())]
+                     for model, eyes in eyeball_objects(arm_obj).items()}
     objs_by_model, numbers = collections.defaultdict(list), set()
     for obj in objs:
-        own = obj.data.get(MODEL_ATTR) or 0
-        found = set(scratch_mod._point_ints(obj.data, MODEL_ATTR) or ()) - {0}
-        if found - {own}:
-            objs_by_model[str(obj.get("vtmb_model") or obj.name + ".smd")].append(obj)
-            numbers |= found | {own}
-    eyes = [(eye, objs_by_model[model]) for model, eyes in eyeball_objects(arm_obj).items()
-            for eye in eyes if model in objs_by_model and eye.library is None
-            and any(eye.get("vtmb_eyeball_lidflexes") or ())]
+        model = str(obj.get("vtmb_model") or obj.name + ".smd")
+        joined = vertices_by_model(obj)[1] if eyes_by_model.get(model) else ()
+        if joined:
+            objs_by_model[model].append(obj)
+            numbers |= {*joined, obj.data.get(MODEL_ATTR) or 0}
+    eyes = [(eye, objs_by_model[model]) for model, eyes in eyes_by_model.items()
+            for eye in eyes if model in objs_by_model]
     if not eyes:
         return []
     models = _models_by_number(numbers, m)
     targets = {number: {e.lidflexes[6:]: (*e.uppertarget, *e.lowertarget)
                         for e in mo.eyeballs if e.lidflexes} for number, (_x, mo) in models.items()}
+    known = {row for rows in targets.values() for row in rows.values()}
+    if not all(IMPORTED_LID_TARGETS_KEY in eye for eye, _own in eyes):
+        with contextlib.suppress(OSError, ValueError):
+            known |= {(*e.uppertarget, *e.lowertarget) for _bi, _mi, _bp, mo in mesh_mod.models_of(
+                m or mdl_mod.Mdl(arm_obj.get("vtmb_source") or "")) for e in mo.eyeballs}
     out = []
     for eye, own in eyes:
         lids = tuple(map(str, eye["vtmb_eyeball_lidflexes"]))[6:]
         now = tuple(float(c) for k in ("vtmb_eyeball_uppertarget", "vtmb_eyeball_lowertarget")
                     for c in eye.get(k) or (0.0, 0.0, 0.0))
         in_files = ([tuple(eye[IMPORTED_LID_TARGETS_KEY])] if IMPORTED_LID_TARGETS_KEY in eye
-                    else [row for rows in targets.values() for row in rows.values()])
+                    else known)
         num_moved = sum((_num_lid_vertices(o, models, lids) for o in own), collections.Counter())
-        if not num_moved or now not in in_files:
+        if (not num_moved or None in num_moved or in_files and now not in in_files
+                or any(targets.get(x, {}).get(lids) == now for x in num_moved)):
             continue
         number = num_moved.most_common(1)[0][0]
         want = targets.get(number, {}).get(lids)
-        if want is None or any(targets.get(x, {}).get(lids) == now for x in num_moved):
+        model = None if want is None else models[number][1].name
+        if want is None:
+            want = next(filter(None, (_lid_targets_of_keys(o, number, lids) for o in own)), None)
+        if want == now:
             continue
-        eye["vtmb_eyeball_uppertarget"], eye["vtmb_eyeball_lowertarget"] = want[:3], want[3:]
-        eye[IMPORTED_LID_TARGETS_KEY] = want
-        out.append((eye.name, models[number][1].name))
+        if want is not None:
+            eye["vtmb_eyeball_uppertarget"], eye["vtmb_eyeball_lowertarget"] = want[:3], want[3:]
+            eye[IMPORTED_LID_TARGETS_KEY] = want
+        out.append((eye.name, model, want is not None))
     return out
 
 

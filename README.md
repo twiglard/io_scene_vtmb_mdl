@@ -85,8 +85,8 @@ procedural bones, IK chains and bone controllers. A shape key holds no normals, 
 computes those of every morph from the moved mesh. The vertices are numbered anew. If you write
 over the file you imported, import it again before exporting onto it. In a scene that version
 0.2.52 or older exported this way, with one of two meshes of the same name deleted, the export with
-a donor asks what to do with the deleted one's cloth capsules and spheres. Where it can't tell which of
-several models of one name a remaining mesh is, it asks the same about that mesh's own.
+a donor asks what to do with the deleted one's cloth capsules and spheres. Where it can't tell
+which of several models of one name a remaining mesh is, it asks the same about that mesh's own.
 
 ### Questions during an export
 
@@ -116,6 +116,8 @@ as a VTMB model* is pressed on your own armature:
 
 Eyelids joined into a mesh from another model's head bring that model's *Upper aim* and *Lower aim*
 to the eyeballs that were kept. The export says so, and leaves the numbers you typed as they are.
+Where neither that model's file nor windows you set on the lids' shape keys give them, it warns
+that the old head's are written.
 
 ### Cloth
 
