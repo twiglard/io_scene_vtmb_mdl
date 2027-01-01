@@ -11943,7 +11943,11 @@ def _keep_own_cloths_of_garments():
                     obj.pop(key, None)
                 for key, value in values.items():
                     obj[key] = value
-            if numbers and vi is not None and numbers[vi] != _model_of_settings(obj, nth):
+            # An export gave a garment its file's settings where `obj` still has its own.
+            has_these = all(_plain(obj.get(key)) == values.get(key) for key in (
+                cloth_mod.nth_cloth_name(key, nth) for key in CLOTH_NUMBER_KEYS))
+            if (has_these and numbers and vi is not None
+                    and numbers[vi] != _model_of_settings(obj, nth)):
                 # A copy of the file numbers its models otherwise.
                 obj[cloth_mod.nth_cloth_name(SETTINGS_MODEL_KEY, nth)] = numbers[vi]
     _garments_made_cloths.clear()
