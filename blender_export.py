@@ -12281,6 +12281,7 @@ def pins_left_out_of_cloth(obj, nth, pinned):
     # As in `give_joined_garments_own_cloths`.
     if obj.library is None and me.library is None and not _mesh_sharers(obj):
         pins_off, off_cloth, _is_another_on, _has_never_ticked = _garments_with_box_off(obj)
+        leaving.update(*pins_off.values())
         if not nth:
             _give_garments_made_here_own_cloths(obj, [], leaving)
         if MODEL_ATTR in me.attributes:
@@ -12295,7 +12296,7 @@ def pins_left_out_of_cloth(obj, nth, pinned):
     numbers = scratch_mod._point_ints(me, MODEL_ATTR) or [0] * len(me.vertices)
     raw = scratch_mod._point_ints(me, cloth_mod.nth_cloth_name("vtmb_cloth_particle", nth))
     joined = scratch_mod.vertices_of_other_models(me) if raw else ()
-    left = pinned - out - off_cloth
+    left = pinned - left_out - off_cloth
 
     def place(vi):
         return tuple(round(c, 3) for c in me.vertices[vi].co)
@@ -12306,8 +12307,9 @@ def pins_left_out_of_cloth(obj, nth, pinned):
     moving = {numbers[vi] for vi in free}
     beside = {vi for p in me.polygons if not free.isdisjoint(p.vertices) for vi in p.vertices}
     # `author_cloth` also takes a stamped pin that no face with a free vertex has.
-    return pinned - {vi for vi in left if stamps[vi] != 0 and vi in beside or numbers[vi] in moving
-                     and (stamps[vi] or vi in joined and raw[vi])}, leaving & beside
+    kept = {vi for vi in left if stamps[vi] != 0 and vi in beside or numbers[vi] in moving
+            and (stamps[vi] or vi in joined and raw[vi])}
+    return pinned - (kept - leaving), kept & leaving
 
 
 def _give_garments_own_cloths(obj, nth, m, moves, sigma_args, leaving=None):
@@ -12335,6 +12337,9 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args, leaving=None):
     else:
         found, props = _models_with_cloth_as_last_read({own, *by_model}), dict(obj.items())
     of_user = scratch_mod.vertices_on_unstamped_cloth(obj, nth)
+    if leaving:
+        of_user = of_user.difference(*(part for part in scratch_mod._connected_parts(
+            me, of_user, True) if not part.isdisjoint(leaving)))
     has_no_settings = needs_settings = nth > 0 and not any(
         cloth_mod.nth_cloth_name(key, nth) in obj for key in (
             HOME_PARTICLE_KEY, *CLOTH_SETTING_KEYS))
@@ -12347,7 +12352,10 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args, leaving=None):
     if not needs_settings and own not in by_model and not of_user:
         _name, row0, verts = found.get(own, (None, (), ()))
         c = dict(zip(scratch_mod.numbers_of_file_cloths(obj, len(row0)), row0)).get(nth)
-        needs_settings = _has_settings_from_before_join(obj, nth)
+        # The box of `obj` is on here for a garment that a join brought.
+        boxes = [_settings_in_record(obj, x)[1] for x in obj.get(CLOTH_RECORDS_KEY) or ()
+                 if x != RECORD_OF_SEVERAL_OBJECTS]
+        needs_settings = _has_settings_from_before_join(obj, nth) or bool(boxes) and not any(boxes)
         # Settings other than those of the object's own file were set for what is on it now.
         if not needs_settings and (
                 c is None or _has_other_settings(c, verts, *_settings_of_cloth(obj, nth))):
@@ -12395,14 +12403,14 @@ def _give_garments_own_cloths(obj, nth, m, moves, sigma_args, leaving=None):
         if len(in_use) + num_leaving >= MAX_CLOTHS_PER_MODEL or is_own and sum(
                 k.startswith(HOME_PARTICLE_KEY) for k in obj.keys()) > 1:
             continue
+        # The model's rigid faces have copies of its pins.
+        garment |= {vi for vi, x in enumerate(numbers) if x == number}
         if leaving is not None:
             leaving |= pins & garment
             num_leaving += 1
             continue
         new_nth = next(x for x in itertools.count(1) if x not in in_use
                        and cloth_mod.nth_cloth_name(HOME_PARTICLE_KEY, x) not in obj)
-        # The model's rigid faces have copies of its pins.
-        garment |= {vi for vi, x in enumerate(numbers) if x == number}
         moves.append(_make_own_cloth(
             obj, garment, nth, new_nth, vertices[0], name_of_pins, pins & garment))
         _give_settings_of_file(obj, new_nth, number, c, verts, garment)
